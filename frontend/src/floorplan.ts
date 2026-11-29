@@ -1,12 +1,14 @@
 import {LitElement,html,svg,css,nothing} from "lit";
+import {importFloor,inspectSvg} from "./floor-import";
 export type Point=[number,number];
-export type Feature={id:string;kind:string;name:string;points:Point[];device_id:string|null;zone_id:string|null};
-export type Plan={id:string;name:string;revision:number;width:number;height:number;features:Feature[]};
+export type Feature={id:string;kind:string;name:string;points:Point[];device_id:string|null;zone_id:string|null;related_device_ids?:string[]};
+type SourceScale={view_box:number[];meters_per_unit:number;measured:false};
+export type Plan={id:string;name:string;revision:number;width:number;height:number;features:Feature[];source_scale?:SourceScale};
 export type SpatialPath={floorplan_id:string;path_id:string;name:string;zone_id:string;positions:Record<string,number>|null;missing:string[]};
-type Zone={id:string;name:string;devices:string[]};
+export type Zone={id:string;name:string;devices:string[]};
 type Library={revision:number;floorplans?:Plan[];zones:Zone[];fault:boolean};
-type Light={id:string;name:string};
-type Draft={name:string;width:number;height:number;features:Feature[]};
+export type Light={id:string;name:string;entity_id?:string;available?:boolean;observation?:{source:string;status:string;power:boolean|null;rgb:number[]|null;brightness:number|null;kelvin?:number|null;hs?:number[]|null}};
+export type Draft={name:string;width:number;height:number;features:Feature[];source_scale?:SourceScale;new_zones?:Zone[]};
 const polygon=(kind:string)=>["room","zone","furniture"].includes(kind);
 const lamp=(kind:string)=>["lamp","strip"].includes(kind);
 const zoned=(kind:string)=>["zone","effect_path"].includes(kind);
@@ -17,7 +19,7 @@ const kinds:Record<string,string>={room:"Room outline",zone:"Functional zone",fu
 
 class FloorplanEditor extends LitElement {
   static properties={library:{attribute:false},lights:{attribute:false},disabled:{type:Boolean},targetColors:{attribute:false},instanceId:{attribute:false},
-    draft:{state:true},selected:{state:true},planId:{state:true},kind:{state:true},featureName:{state:true},device:{state:true},zone:{state:true},points:{state:true},snap:{state:true},message:{state:true},dirty:{state:true},zoom:{state:true},viewX:{state:true},viewY:{state:true},panMode:{state:true},showGrid:{state:true}};
+    draft:{state:true},selected:{state:true},planId:{state:true},kind:{state:true},featureName:{state:true},device:{state:true},zone:{state:true},points:{state:true},snap:{state:true},message:{state:true},dirty:{state:true},zoom:{state:true},viewX:{state:true},viewY:{state:true},panMode:{state:true},showGrid:{state:true},importOpen:{state:true},importSvg:{state:true},importJson:{state:true},importMapping:{state:true},importScale:{state:true},importName:{state:true},importReport:{state:true},actualMode:{state:true},selectionDisabled:{type:Boolean}};
   declare library?:Library;
   declare lights:Light[];
   declare disabled:boolean;
@@ -39,6 +41,9 @@ class FloorplanEditor extends LitElement {
   declare viewY:number;
   declare panMode:boolean;
   declare showGrid:boolean;
+  declare importOpen:boolean; declare importSvg:string; declare importJson:string; declare importMapping:string;
+  declare importScale:number; declare importName:string; declare importReport:string;
+  declare actualMode:boolean; declare selectionDisabled:boolean;
   private panDrag?:{pointer:number;start:DOMPoint;inverse:DOMMatrix;x:number;y:number};
   private baseRevision=-1;
   private baseInstance="";
@@ -48,12 +53,13 @@ class FloorplanEditor extends LitElement {
   constructor(){
     super();this.lights=[];this.disabled=false;this.targetColors={};this.instanceId="";
     this.draft=blank();this.planId="";this.selected="";this.kind="room";this.featureName="";this.device="";this.zone="";this.points=[];this.snap=.1;this.message="";this.dirty=false;this.zoom=1;this.viewX=0;this.viewY=0;this.panMode=false;this.showGrid=true;
+    this.importOpen=false;this.importSvg="";this.importJson="";this.importMapping="[]";this.importScale=NaN;this.importName="";this.importReport="";this.actualMode=false;this.selectionDisabled=false;
   }
   private load(id:string){
     const p=this.library?.floorplans?.find(p=>p.id===id);
     if(id&&!p)return;
     if(this.dirty||this.points.length){this.message="Discard draft first before loading another floor.";return;}
-    this.draft=p?clone({name:p.name,width:p.width,height:p.height,features:p.features}):blank();
+    this.draft=p?clone({name:p.name,width:p.width,height:p.height,features:p.features,...(p.source_scale?{source_scale:p.source_scale}:{})}):blank();
     this.planId=id;this.baseRevision=this.library?.revision??-1;this.baseInstance=this.instanceId;this.selected="";this.points=[];this.undoStack=[];this.redoStack=[];this.dirty=false;this.message="";this.fit();this.panMode=false;
   }
   private change(next:Draft){
@@ -92,6 +98,45 @@ class FloorplanEditor extends LitElement {
     const v=new DOMPoint(e.clientX,e.clientY).matrixTransform(m.inverse());
     const limit=(n:number,max:number)=>Math.max(0,Math.min(max,this.snap>0?Math.round(n/this.snap)*this.snap:n));
     return [limit(v.x,this.draft.width),limit(v.y,this.draft.height)];
+  }
+  private async readImport(e:Event,kind:"svg"|"json"){
+    const input=e.target as HTMLInputElement,file=input.files?.[0];if(!file)return;
+    try{const contents=await file.text();if(kind==="svg"){this.importReport=inspectSvg(contents);this.importSvg=contents;}else this.importJson=contents;}
+    catch(error){if(kind==="svg")this.importSvg="";else this.importJson="";this.importReport=error instanceof Error?error.message:"Invalid local file";}
+    finally{input.value="";}
+  }
+  private prepareImport(){
+    if(this.disabled||this.dirty||this.points.length||this.planId||!this.library)return;
+    try{const next=importFloor(this.importSvg,this.importJson,this.importMapping,this.importScale,this.importName,this.lights,this.library.zones);
+      this.change(next);this.fit();this.importReport="Draft prepared — review geometry and save explicitly. No commands sent.";
+      this.importSvg="";this.importJson="";this.importMapping="[]";
+    }catch(error){this.importReport=error instanceof Error?error.message:"Invalid local import";}
+  }
+  private selectGeometry(f:Feature){
+    if(this.selectionDisabled)return;
+    let ids:string[]=[];
+    if(f.device_id)ids=[f.device_id];
+    else if(f.zone_id)ids=[...(this.library?.zones??[]),...(this.draft.new_zones??[])].find(z=>z.id===f.zone_id)?.devices??[];
+    else if(f.kind==="room"){
+      const inside=(p:Point)=>{let result=false;for(let i=0,j=f.points.length-1;i<f.points.length;j=i++){
+        const a=f.points[i],b=f.points[j];if((a[1]>p[1])!==(b[1]>p[1])&&p[0]<(b[0]-a[0])*(p[1]-a[1])/(b[1]-a[1])+a[0])result=!result;
+      }return result;};
+      ids=this.draft.features.filter(g=>g.device_id&&g.points.every(inside)).map(g=>g.device_id!);
+    }
+    if(ids.length&&ids.every(id=>this.lights.some(l=>l.id===id)))this.dispatchEvent(new CustomEvent("floorplan-selection",{detail:{devices:ids,zone_id:f.zone_id,name:f.name},bubbles:true,composed:true}));
+    else this.message="No complete registered primary-light selection for this geometry.";
+  }
+  private actualColor(id:string){
+    const l=this.lights.find(l=>l.id===id),o=l?.observation;
+    if(!l?.available||o?.power!==true)return "var(--disabled-text-color,#777)";
+    if(o.status==="cached_rgb"&&o.rgb?.length===3)return "rgb("+o.rgb.join(",")+")";
+    return "var(--secondary-text-color,#aaa)";
+  }
+  private actualLabel(id:string){
+    const l=this.lights.find(l=>l.id===id),o=l?.observation;
+    if(!l||!l.available)return "Unavailable / missing";
+    if(!o)return "No HA cached state";
+    return (o.power===null?"Unknown":o.power?"On":"Off")+" · "+o.status+(o.brightness===null?"":" · "+Math.round(o.brightness/255*100)+"%")+(o.kelvin!=null?" · "+o.kelvin+" K":"")+(o.hs?" · "+o.hs.join(" / "):"");
   }
   private draw(e:PointerEvent){
     if(e.button!==0||this.drag||this.panDrag)return;
@@ -173,6 +218,19 @@ class FloorplanEditor extends LitElement {
 
     return html`
       <div class="editor-controls">
+        <button aria-expanded=${String(this.importOpen)} @click=${()=>this.importOpen=!this.importOpen}>Local schematic import</button>
+        ${this.importOpen?html`<section aria-label="Local schematic import">
+          <p>Import local SVG and confirmed position JSON. Classify every shape by index; ignore only decoration or geometry already in the position file. Scale is schematic, not measured.</p>
+          <label>Architecture SVG<input aria-label="Architecture SVG" type="file" accept=".svg,image/svg+xml" @change=${(e:Event)=>void this.readImport(e,"svg")}></label>
+          <label>Position JSON<input aria-label="Position JSON" type="file" accept=".json,application/json" @change=${(e:Event)=>void this.readImport(e,"json")}></label>
+          <label>Imported floor name<input aria-label="Imported floor name" .value=${this.importName} @input=${(e:Event)=>this.importName=(e.target as HTMLInputElement).value}></label>
+          <label>Meters per SVG unit<input aria-label="Meters per SVG unit" type="number" min="0" step="any" .value=${Number.isFinite(this.importScale)?String(this.importScale):""} @input=${(e:Event)=>this.importScale=(e.target as HTMLInputElement).valueAsNumber}></label>
+          <label>Shape mapping JSON<textarea aria-label="Shape mapping JSON" rows="5" style="width:100%;box-sizing:border-box" .value=${this.importMapping} @input=${(e:Event)=>this.importMapping=(e.target as HTMLTextAreaElement).value}></textarea></label>
+          <p>Fields: index (1-based), kind, name, zone for zone/effect_path. Ignore needs index and kind. Unsupported paths/transforms must be flattened explicitly.</p>
+          <pre role="status" style="white-space:pre-wrap;overflow-wrap:anywhere">${this.importReport}</pre>
+          <button ?disabled=${this.disabled||this.dirty||!!this.points.length||!!this.planId||!this.importSvg||!this.importJson} @click=${()=>this.prepareImport()}>Prepare imported draft</button>
+        </section>`:nothing}
+        ${this.draft.source_scale?html`<p>Imported schematic scale: ${this.draft.source_scale.meters_per_unit} m/unit · not measured.</p>`:nothing}
         <label>Saved floor <select aria-label="Saved floor" .value=${this.planId} ?disabled=${this.disabled||this.dirty||!!this.points.length} @change=${(e:Event)=>this.load((e.target as HTMLSelectElement).value)}><option value="">New floor</option>${this.library?.floorplans?.map(p=>html`<option value=${p.id}>${p.name}</option>`)}</select></label>
         <button ?disabled=${this.disabled} @click=${()=>{this.dirty=false;this.points=[];this.load(this.library?.floorplans?.some(p=>p.id===this.planId)?this.planId:"");}}>Discard draft / reload</button>
         <label>Floor name <input aria-label="Floor name" .value=${this.draft.name} ?disabled=${this.disabled} @input=${(e:Event)=>this.change({...this.draft,name:(e.target as HTMLInputElement).value})}></label>
@@ -192,6 +250,7 @@ class FloorplanEditor extends LitElement {
         <button @click=${()=>this.fit()}>Fit floor</button>
         <button aria-pressed=${String(this.panMode)} @click=${()=>{if(!this.drag&&!this.panDrag)this.panMode=!this.panMode;}}>Pan mode</button>
         <button aria-pressed=${String(this.showGrid)} @click=${()=>this.showGrid=!this.showGrid}>Grid</button>
+        <button aria-pressed=${String(this.actualMode)} @click=${()=>this.actualMode=!this.actualMode}>HA cached states</button>
         ${([[ -1,0,"Pan left"],[1,0,"Pan right"],[0,-1,"Pan up"],[0,1,"Pan down"]] as const).map(([x,y,label])=>html`<button aria-label=${label} ?disabled=${this.zoom<=1} @click=${()=>this.nudge(x,y)}>${label}</button>`)}
       </div>
       <p role="status">View ${Math.round(this.zoom*100)}% · ${this.panMode?"Pan: drag the view":"Draw: tap vertices"} · ${this.showGrid?"Grid "+gridStep.toPrecision(2)+" m":"Grid hidden"}</p>
@@ -200,14 +259,16 @@ class FloorplanEditor extends LitElement {
         <rect width=${w} height=${h} fill="var(--primary-background-color,#202735)" stroke="var(--divider-color,#8290a2)" stroke-width=".025"/>
         ${this.showGrid?svg`<rect width=${w} height=${h} fill=${"url(#"+gridId+")"} pointer-events="none"/>`:nothing}
         ${this.draft.features.map(g=>svg`<g class=${"geometry "+g.kind} pointer-events="none">
-          ${g.kind==="lamp"?svg`<circle cx=${g.points[0][0]} cy=${g.points[0][1]} r=${radius*2} fill=${this.targetColors[g.device_id??""]??"var(--primary-color,#448bd0)"}/>`:polygon(g.kind)?svg`<polygon points=${pts(g.points)} vector-effect="non-scaling-stroke"/>`:svg`<polyline points=${pts(g.points)} vector-effect="non-scaling-stroke" style=${g.kind==="strip"?"stroke:"+(this.targetColors[g.device_id??""]??"var(--primary-color,#448bd0)"):""}/>`}
+          ${g.kind==="lamp"?svg`<circle cx=${g.points[0][0]} cy=${g.points[0][1]} r=${radius*2} fill=${this.actualMode?this.actualColor(g.device_id??""):this.targetColors[g.device_id??""]??"var(--primary-color,#448bd0)"}/>`:polygon(g.kind)?svg`<polygon points=${pts(g.points)} vector-effect="non-scaling-stroke"/>`:svg`<polyline points=${pts(g.points)} vector-effect="non-scaling-stroke" style=${g.kind==="strip"?"stroke:"+(this.actualMode?this.actualColor(g.device_id??""):this.targetColors[g.device_id??""]??"var(--primary-color,#448bd0)"):""}/>`}
           ${g.points.length?svg`<text x=${g.points[0][0]} y=${g.points[0][1]+radius*3} font-size=${radius*2.5}>${g.name}</text>`:nothing}</g>`)}
         ${this.points.length?svg`<polyline class="draft-line" points=${pts(this.points)} vector-effect="non-scaling-stroke"/>`:nothing}
         ${this.points.map(p=>svg`<circle cx=${p[0]} cy=${p[1]} r=${radius} fill="var(--primary-color,#448bd0)" pointer-events="none"/>`)}
         ${f?.points.map((p,i)=>svg`<circle class="vertex" cx=${p[0]} cy=${p[1]} r=${radius*2} @pointerdown=${(e:PointerEvent)=>this.dragStart(e,f.id,i)}/>`)}
       </svg>`:html`<p role="alert">Enter positive floor dimensions.</p>`}
+      ${this.actualMode?html`<p>HA cache, not optical feedback. Kelvin and HS values are shown numerically; related entities share one placement.</p>
+        ${this.draft.features.filter(g=>g.device_id).map(g=>html`<p>${g.name}: ${this.actualLabel(g.device_id!)}${g.related_device_ids?.map(id=>html`<span> · Related ${this.lights.find(l=>l.id===id)?.name??id}: ${this.actualLabel(id)}</span>`)}</p>`)}`:nothing}
       <label>Selected geometry <select aria-label="Selected geometry" .value=${this.selected} @change=${(e:Event)=>this.selected=(e.target as HTMLSelectElement).value}><option value="">Select shape</option>${this.draft.features.map(g=>html`<option value=${g.id}>${g.name}</option>`)}</select></label>
-      ${f?html`<label>Selected geometry name <input aria-label="Selected geometry name" .value=${f.name} ?disabled=${this.disabled} @change=${(e:Event)=>{const name=(e.target as HTMLInputElement).value.trim();if(name)this.change({...this.draft,features:this.draft.features.map(g=>g.id===f.id?{...g,name}:g)});}}></label><div class="vertices">${f.points.map((p,i)=>html`<div class="pair">${p.map((n,a)=>html`<label>Vertex ${i+1} ${a?"Y":"X"}<input aria-label=${"Vertex "+(i+1)+(a?" Y":" X")} type="number" step=".1" .value=${String(n)} ?disabled=${this.disabled} @change=${(e:Event)=>this.vertex(f.id,i,a,(e.target as HTMLInputElement).valueAsNumber)}></label>`)}${f.kind!=="lamp"?html`<div class="buttons"><button aria-label=${"Insert vertex after "+(i+1)} ?disabled=${this.disabled||(!polygon(f.kind)&&i===f.points.length-1)} @click=${()=>this.editVertex(f.id,i,true)}>Insert midpoint</button><button aria-label=${"Remove vertex "+(i+1)} ?disabled=${this.disabled||f.points.length<=(polygon(f.kind)?3:2)} @click=${()=>this.editVertex(f.id,i,false)}>Remove vertex</button></div>`:nothing}</div>`)}</div><button ?disabled=${this.disabled} @click=${()=>{this.change({...this.draft,features:this.draft.features.filter(g=>g.id!==f.id)});this.selected="";}}>Delete geometry</button>`:nothing}
+      ${f?html`<button ?disabled=${this.selectionDisabled} @click=${()=>this.selectGeometry(f)}>Select geometry lights</button><label>Selected geometry name <input aria-label="Selected geometry name" .value=${f.name} ?disabled=${this.disabled} @change=${(e:Event)=>{const name=(e.target as HTMLInputElement).value.trim();if(name)this.change({...this.draft,features:this.draft.features.map(g=>g.id===f.id?{...g,name}:g)});}}></label><div class="vertices">${f.points.map((p,i)=>html`<div class="pair">${p.map((n,a)=>html`<label>Vertex ${i+1} ${a?"Y":"X"}<input aria-label=${"Vertex "+(i+1)+(a?" Y":" X")} type="number" step=".1" .value=${String(n)} ?disabled=${this.disabled} @change=${(e:Event)=>this.vertex(f.id,i,a,(e.target as HTMLInputElement).valueAsNumber)}></label>`)}${f.kind!=="lamp"?html`<div class="buttons"><button aria-label=${"Insert vertex after "+(i+1)} ?disabled=${this.disabled||(!polygon(f.kind)&&i===f.points.length-1)} @click=${()=>this.editVertex(f.id,i,true)}>Insert midpoint</button><button aria-label=${"Remove vertex "+(i+1)} ?disabled=${this.disabled||f.points.length<=(polygon(f.kind)?3:2)} @click=${()=>this.editVertex(f.id,i,false)}>Remove vertex</button></div>`:nothing}</div>`)}</div><button ?disabled=${this.disabled} @click=${()=>{this.change({...this.draft,features:this.draft.features.filter(g=>g.id!==f.id)});this.selected="";}}>Delete geometry</button>`:nothing}
       <div class="buttons"><button ?disabled=${this.disabled||!this.undoStack.length} @click=${()=>this.history(false)}>Undo</button><button ?disabled=${this.disabled||!this.redoStack.length} @click=${()=>this.history(true)}>Redo</button><button ?disabled=${this.disabled||!this.dirty} @click=${()=>this.save()}>Save floor</button><button ?disabled=${this.disabled||!this.planId||this.dirty} @click=${()=>this.save(true)}>Delete floor</button></div>
       <p role="status">${this.message|| (this.dirty?"Unsaved geometry":"No unsaved geometry")}</p>`;
   }

@@ -81,3 +81,41 @@ class SpatialTests(unittest.TestCase):
                 self.assertEqual(reopened.snapshot(),snapshot)
             finally:
                 reopened.close()
+
+    def test_import_atomic_scale_aliases_and_zones(self):
+        import uuid
+        from copy import deepcopy
+        with tempfile.TemporaryDirectory() as directory:
+            lib = ProjectLibrary(directory)
+            zone = str(uuid.uuid4())
+            value = plan(zone)
+            value["features"][1]["related_device_ids"] = ["related"]
+            value["source_scale"] = {"view_box": [10, 20, 100, 100], "meters_per_unit": .1, "measured": False}
+            value["new_zones"] = [{"id": zone, "name": "Imported zone", "devices": ["a", "b", "c"]}]
+            for mutation in ("alias", "scale", "zone"):
+                bad = deepcopy(value)
+                if mutation == "alias":
+                    bad["features"][1]["related_device_ids"] = ["b"]
+                elif mutation == "scale":
+                    bad["source_scale"]["measured"] = True
+                else:
+                    bad["new_zones"][0]["devices"] = ["related"]
+                with self.assertRaises(ValueError):
+                    lib.command(command(0, "floorplans", bad))
+                self.assertEqual(lib.snapshot()["revision"], 0)
+                self.assertEqual(lib.snapshot()["zones"], [])
+            lib.command(command(0, "floorplans", value))
+            snapshot = lib.snapshot()
+            self.assertEqual(snapshot["revision"], 1)
+            self.assertEqual(snapshot["zones"][0]["devices"], ["a", "b", "c"])
+            self.assertEqual(snapshot["floorplans"][0]["features"][1]["related_device_ids"], ["related"])
+            self.assertNotIn("new_zones", snapshot["floorplans"][0])
+            self.assertEqual(snapshot["spatial_paths"][0]["positions"], {"a":0., "b":.75, "c":.25})
+            with self.assertRaises(StaleRevision):
+                lib.command(command(0, "floorplans", value))
+            lib.close()
+            reopened = ProjectLibrary(directory)
+            try:
+                self.assertEqual(reopened.snapshot(), snapshot)
+            finally:
+                reopened.close()

@@ -15,12 +15,22 @@ def geometry(plan, zones):
     width, height = number(plan["width"]), number(plan["height"])
     if width <= 0 or height <= 0 or not isfinite(hypot(width, height)):
         raise ValueError("invalid floor dimensions")
+    if "source_scale" in plan:
+        scale = plan["source_scale"]
+        if (not isinstance(scale, dict) or set(scale) != {"view_box", "meters_per_unit", "measured"}
+                or scale["measured"] is not False or number(scale["meters_per_unit"]) <= 0
+                or not isinstance(scale["view_box"], list) or len(scale["view_box"]) != 4
+                or any(number(v) <= 0 for v in scale["view_box"][2:])):
+            raise ValueError("explicit schematic scale required")
+        if not all(isfinite(number(v) * scale["meters_per_unit"]) for v in scale["view_box"]):
+            raise ValueError("unrepresentable source scale")
     features = plan["features"]
     if not isinstance(features, list):
         raise ValueError("invalid features")
     ids, devices = set(), set()
     for item in features:
-        if not isinstance(item, dict) or set(item) != {"id", "kind", "name", "points", "device_id", "zone_id"}:
+        required = {"id", "kind", "name", "points", "device_id", "zone_id"}
+        if not isinstance(item, dict) or not required <= item.keys() or not item.keys() <= required | {"related_device_ids"}:
             raise ValueError("invalid feature fields")
         key, kind = item["id"], item["kind"]
         if (not isinstance(key, str) or not key.strip() or key in ids or
@@ -50,7 +60,13 @@ def geometry(plan, zones):
             if not isinstance(device, str) or not device.strip() or device in devices:
                 raise ValueError("unique registry device per floor required")
             devices.add(device)
-        elif item["device_id"] is not None:
+            related = item.get("related_device_ids", [])
+            if (not isinstance(related, list)
+                    or any(not isinstance(d, str) or not d.strip() or d in devices for d in related)
+                    or len(set(related)) != len(related)):
+                raise ValueError("unique explicit related light identities required")
+            devices.update(related)
+        elif item["device_id"] is not None or "related_device_ids" in item:
             raise ValueError("unexpected device reference")
         if kind in ("zone", "effect_path"):
             if not isinstance(item["zone_id"], str) or item["zone_id"] not in zones:

@@ -111,13 +111,22 @@ class LightCadencePanel extends LitElement {
   declare pendingManual?: Manual;
   private entry?: string;
   private refreshing = false;
+  private lastCatalogRefresh=0;
+  private selectFloor(e:CustomEvent<{devices:string[];zone_id:string|null;name:string}>){
+    if(this.busy||!this.online||this.pendingStart||this.pendingManual)return;
+    const d=e.detail;
+    if(!d.devices.length||!d.devices.every(id=>this.catalog?.lights.some(l=>l.id===id)))return;
+    this.chosen=[...d.devices];this.zone=d.name;this.spatialPath="";this.selectedScene="";
+    const zone=this.snapshot?.library?.zones.find(z=>z.id===d.zone_id);
+    this.selectedZone=zone?.id??"";this.loadedLibraryRevision=this.snapshot?.library?.revision??-1;
+  }
   constructor() {
     super(); this.calibrationOpen=false; this.nativeScenes=[];this.nativeSelected="";this.nativeName="";this.chosen=[]; this.zone=""; this.effect="rainbow"; this.effectKelvin=3000; this.layers=[];this.tracks=[];this.timing={};this.timelineLoop=true;this.timelineAutoEnd=false; this.audioSource=""; this.selectedZone="";this.spatialPath="";this.floorplanOpen=false;this.selectedScene="";this.sceneName=""; this.period=4;
     this.brightness=1; this.stopPolicy="restore"; this.manualDevice=""; this.manualColor="#ffffff"; this.manualBrightness=50; this.manualKelvin=4000; this.busy=false; this.status="Connecting to local engine…"; this.online=false;
   }
   connectedCallback() {
     super.connectedCallback(); this.epoch++;
-    this.timer=window.setInterval(()=>{void this.refresh();},500);
+    this.timer=window.setInterval(()=>{void this.refresh(this.floorplanOpen&&this.catalog!==undefined&&Date.now()-this.lastCatalogRefresh>=2000);},500);
     void this.refresh(true);
   }
   disconnectedCallback() {
@@ -143,7 +152,7 @@ class LightCadencePanel extends LitElement {
         const cat=await this.hass.callWS<Catalog>({type:"lightcadence/catalog"});
         if(epoch!==this.epoch) return;
         if(cat.schema_version!==1 || typeof cat.physical_output_enabled!=="boolean" || cat.entries.length!==1) throw new Error("engine entry unavailable");
-        this.catalog=cat; this.entry=cat.entries[0];
+        this.catalog=cat; this.entry=cat.entries[0];this.lastCatalogRefresh=Date.now();
         this.chosen=this.chosen.filter(id=>cat.lights.some(l=>l.id===id));
       }
       const state=await this.hass.callWS<Snapshot>({type:"lightcadence/state",entry_id:this.entry});
@@ -386,7 +395,7 @@ class LightCadencePanel extends LitElement {
         </details>`:nothing}
 
         ${lib?.floorplans?html`<button aria-expanded=${String(this.floorplanOpen)} @click=${()=>this.floorplanOpen=!this.floorplanOpen}>${this.floorplanOpen?"Hide floorplan editor":"Open floorplan editor"}</button>`:nothing}
-        ${lib?.floorplans?html`<section ?hidden=${!this.floorplanOpen} aria-labelledby="floorplan"><h2 id="floorplan">Floorplan editor</h2><lightcadence-floorplan .library=${lib} .lights=${this.catalog?.lights??[]} .instanceId=${this.snapshot?.instance_id??""} .disabled=${libraryLocked} .targetColors=${Object.fromEntries(Object.entries(this.snapshot?.targets??{}).map(([id,v])=>[id,color(v.target)]))} @floorplan-command=${(e:CustomEvent<LibraryCommand>)=>this.send(e.detail)}></lightcadence-floorplan></section>`:nothing}
+        ${lib?.floorplans?html`<section ?hidden=${!this.floorplanOpen} aria-labelledby="floorplan"><h2 id="floorplan">Floorplan editor</h2><lightcadence-floorplan .library=${lib} .lights=${this.catalog?.lights??[]} .instanceId=${this.snapshot?.instance_id??""} .disabled=${libraryLocked} .targetColors=${Object.fromEntries(Object.entries(this.snapshot?.targets??{}).map(([id,v])=>[id,color(v.target)]))} .selectionDisabled=${formLocked||!this.online} @floorplan-selection=${(e:CustomEvent<{devices:string[];zone_id:string|null;name:string}>)=>this.selectFloor(e)} @floorplan-command=${(e:CustomEvent<LibraryCommand>)=>this.send(e.detail)}></lightcadence-floorplan></section>`:nothing}
         ${physical&&lib?.calibrations&&this.snapshot?.calibration_bindings?html`<button aria-expanded=${String(this.calibrationOpen)} @click=${()=>this.calibrationOpen=!this.calibrationOpen}>${this.calibrationOpen?"Hide calibration":"Open calibration assistant"}</button><section ?hidden=${!this.calibrationOpen} aria-labelledby="calibration-title"><h2 id="calibration-title">Calibration assistant</h2><lightcadence-calibration .lights=${this.catalog?.lights??[]} .snapshot=${this.snapshot} .projection=${this.calibrationProjection} .disabled=${formLocked||!this.online||!!this.pendingManual} @calibration-command=${(e:CustomEvent<CalibrationCommand>)=>this.send(e.detail)}></lightcadence-calibration></section>`:nothing}
         <div class="workspace">
           <section aria-labelledby="setup"><h2 id="setup">${physical?"New zone show":"New zone preview"}</h2>

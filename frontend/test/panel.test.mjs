@@ -689,4 +689,52 @@ try {
     assert.deepEqual(errors,[]);
     await page.close();
   });
+
+  await test("local schematic import preserves confirmed aliases and makes no commands before save",async()=>{
+    const page=await browser.newPage({viewport:{width:390,height:844}});
+    await page.goto(origin);
+    await page.evaluate(async()=>{
+      await customElements.whenDefined("lightcadence-panel");
+      const panel=document.querySelector("lightcadence-panel");window.importCalls=[];
+      const lights=["a","b","alias"].map(id=>({id,name:"Lamp "+id,entity_id:"light."+id,available:id!=="b",area_id:null}));
+      const state={schema_version:1,instance_id:"import",output_mode:"preview",physical_output_enabled:false,sessions:[],targets:{},library:{revision:0,zones:[],scenes:[],floorplans:[],spatial_paths:[],persistent:false,fault:false}};
+      panel.hass={callWS:async msg=>{
+        if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["entry"],physical_output_enabled:false,lights};
+        if(msg.payload){const p=msg.payload;window.importCalls.push(structuredClone(p));const {new_zones,...floor}=p.value;state.library.zones=new_zones;state.library.floorplans=[{...floor,id:"floor",revision:1}];state.library.revision++;}
+        return structuredClone(state);
+      }};
+    });
+    await page.getByText("Connected",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Open floorplan editor"}).click();
+    await page.getByRole("button",{name:"Local schematic import"}).click();
+    const svg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="10 20 100 80"><rect x="10" y="20" width="100" height="80"/><line x1="10" y1="20" x2="110" y2="20"/></svg>';
+    const source={schema:"spatial-position-review.v1",coordinate_system:{viewBox:[10,20,100,80],units:"schematic_svg_units",measured:false},furniture:[{name:"Table",path:"M20 30H30V40H20Z"}],devices:[{number:1,name:"Screen",zone:"Zone",entity_id:"light.a",related_entity_ids:["light.alias"],x:50,y:50,confirmed:true},{number:2,name:"Strip",zone:"Zone",entity_id:"light.b",kind:"strip",points:[[60,60],[90,60]],confirmed:true}]};
+    await page.getByLabel("Architecture SVG").setInputFiles({name:"test.svg",mimeType:"image/svg+xml",buffer:Buffer.from(svg)});
+    await page.getByLabel("Position JSON").setInputFiles({name:"test.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(source))});
+    await page.getByLabel("Imported floor name").fill("Imported floor");
+    await page.getByLabel("Meters per SVG unit").fill("0.1");
+    await page.getByLabel("Shape mapping JSON").fill(JSON.stringify([{index:1,kind:"room",name:"Room"}]));
+    await page.getByRole("button",{name:"Prepare imported draft"}).click();
+    await page.getByText("Classify or explicitly ignore every SVG shape",{exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>window.importCalls.length),0);
+    await page.getByLabel("Shape mapping JSON").fill(JSON.stringify([{index:1,kind:"room",name:"Room"},{index:2,kind:"wall",name:"Wall"}]));
+    await page.getByRole("button",{name:"Prepare imported draft"}).click();
+    await page.getByText("Draft prepared — review geometry and save explicitly. No commands sent.",{exact:true}).waitFor();
+    await page.getByLabel("Selected geometry",{exact:true}).selectOption({label:"Screen"});
+    await page.getByRole("button",{name:"Select geometry lights"}).click();
+    assert.equal(await page.getByLabel("Zone name",{exact:true}).inputValue(),"Screen");
+    assert.equal(await page.evaluate(()=>window.importCalls.length),0);
+    await page.getByRole("button",{name:"HA cached states"}).click();
+    await page.getByText("Strip: Unavailable / missing",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Save floor",exact:true}).click();
+    await page.getByText("Floor library updated.",{exact:true}).waitFor();
+    const calls=await page.evaluate(()=>window.importCalls);
+    assert.equal(calls.length,1);const v=calls[0].value;
+    assert.deepEqual([v.width,v.height],[10,8]);
+    assert.deepEqual(v.features[0].points,[[4,3]]);
+    assert.deepEqual(v.features[0].related_device_ids,["alias"]);
+    assert.deepEqual(v.new_zones[0].devices,["a","b"]);
+    assert.equal(v.features.filter(f=>f.kind==="strip").length,1);
+    await page.close();
+  });
 } finally {await browser.close();await new Promise(resolve=>server.close(resolve));}

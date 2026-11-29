@@ -87,7 +87,13 @@ def validate_preview_selection(hass, payload):
         features = value.get("features") if isinstance(value, dict) else None
         if not isinstance(features, list) or not all(isinstance(f, dict) for f in features):
             raise ValueError("invalid geometry")
-        devices = [f.get("device_id") for f in features if f.get("kind") in ("lamp", "strip")]
+        devices = []
+        for f in features:
+            if f.get("kind") in ("lamp", "strip"):
+                related = f.get("related_device_ids", [])
+                if not isinstance(related, list):
+                    raise ValueError("invalid related light identities")
+                devices.extend([f.get("device_id"), *related])
         if not devices:
             return
     elif payload.get("op") == "library_save" and payload.get("kind") == "calibrations":

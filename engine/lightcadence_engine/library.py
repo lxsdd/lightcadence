@@ -86,7 +86,7 @@ class ProjectLibrary:
                 raise ValueError("invalid library collection")
             for obj in doc[kind]:
                 keys = ("schema_version", "id", "revision", "updated_at", "name")
-                exact(obj, keys + (("devices",) if kind == "zones" else ("zone_id", "effect", "stop_policy") + (("ha_source",) if isinstance(obj, dict) and "ha_source" in obj else ()) if kind == "scenes" else PROFILE_FIELDS[1:] + (("white_points",) if isinstance(obj, dict) and "white_points" in obj else ()) if kind == "calibrations" else ("width", "height", "features")))
+                exact(obj, keys + (("devices",) if kind == "zones" else ("zone_id", "effect", "stop_policy") + (("ha_source",) if isinstance(obj, dict) and "ha_source" in obj else ()) if kind == "scenes" else PROFILE_FIELDS[1:] + (("white_points",) if isinstance(obj, dict) and "white_points" in obj else ()) if kind == "calibrations" else ("width", "height", "features") + (("source_scale",) if isinstance(obj, dict) and "source_scale" in obj else ())))
                 if (type(obj["schema_version"]) is not int or obj["schema_version"] != 1 or
                         type(obj["revision"]) is not int or obj["revision"] < 1 or
                         not isinstance(obj["id"], str) or str(UUID(obj["id"])) != obj["id"] or obj["id"] in ids):
@@ -152,9 +152,31 @@ class ProjectLibrary:
                 item = deepcopy(value)
                 item["name"] = name(item["name"])
             else:
-                exact(value, ("name", "width", "height", "features"))
+                if not isinstance(value, dict):
+                    raise ValueError("invalid floorplan")
+                exact(value, ("name", "width", "height", "features") +
+                      (("source_scale",) if "source_scale" in value else ()) +
+                      (("new_zones",) if "new_zones" in value else ()))
                 item = deepcopy(value)
                 item["name"] = name(item["name"])
+                new_zones = item.pop("new_zones", [])
+                if not isinstance(new_zones, list) or (new_zones and old is not None):
+                    raise ValueError("new zones require a new floor")
+                if new_zones:
+                    if not isinstance(item["features"], list) or not all(isinstance(f, dict) for f in item["features"]):
+                        raise ValueError("invalid features")
+                    placed = {f.get("device_id") for f in item["features"] if f.get("kind") in ("lamp", "strip")}
+                    known_names = {z["name"].casefold() for z in doc["zones"]}
+                    for zone in new_zones:
+                        exact(zone, ("id", "name", "devices"))
+                        title = name(zone["name"])
+                        selected = members(zone["devices"])
+                        if title.casefold() in known_names or not set(selected) <= placed:
+                            raise ValueError("zone name conflict or unplaced primary light")
+                        known_names.add(title.casefold())
+                        doc["zones"].append({"schema_version": 1, "id": zone["id"], "revision": 1,
+                            "updated_at": datetime.now(timezone.utc).isoformat(), "name": title,
+                            "devices": selected})
             if kind == "scenes" and old is not None and "ha_source" in old:
                 item["ha_source"] = deepcopy(old["ha_source"])
             item.update(schema_version=1, id=key or str(uuid4()), revision=1 if old is None else old["revision"] + 1,

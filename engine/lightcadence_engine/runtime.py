@@ -109,7 +109,31 @@ class PreviewRuntime:
         return {d: validate_raw(t, self.device_transports[d])
                 for d,t in raw_targets(value, devices).items()}
 
+    def validate_primary_devices(self, devices):
+        if not isinstance(devices, (list, tuple)) or not all(isinstance(d, str) for d in devices):
+            raise ValueError("select primary light identities")
+        if set(devices) & self.library.related_lights().keys():
+            raise ValueError("related light entity must not be controlled independently")
+
     def library_command(self, body):
+        if body.get("op") == "library_import":
+            self.validate_primary_devices(body.get("devices"))
+        if body.get("kind") == "zones" and body.get("op") == "library_save":
+            value = body.get("value")
+            if isinstance(value, dict):
+                self.validate_primary_devices(value.get("devices"))
+        if body.get("kind") == "floorplans":
+            old = next((p for p in self.library.data["floorplans"] if p["id"] == body.get("id")), None)
+            new = body.get("value")
+            def has_aliases(plan):
+                return (isinstance(plan, dict) and isinstance(plan.get("features"), list)
+                        and any(isinstance(f, dict) and f.get("related_device_ids") for f in plan["features"]))
+            if has_aliases(old) or has_aliases(new):
+                physical = getattr(self, "physical", None)
+                journal = getattr(physical, "journal", None)
+                if (any(s.phase is not Phase.STOPPED for s in self.manager.snapshots())
+                        or getattr(physical, "_reserved", set()) or getattr(journal, "records", {})):
+                    raise ValueError("stop shows and resolve recovery before editing related light placements")
         if body.get("kind") == "calibrations":
             # No ordinary running show may change calibration under its feet.
             # Raw comparisons are explicitly exempt because they bypass correction.
@@ -123,6 +147,8 @@ class PreviewRuntime:
                 sel = body["value"].get("selector")
                 selector(sel)
                 device = sel.get("device_id")
+                if device is not None:
+                    self.validate_primary_devices([device])
                 if device is not None and self.device_bindings.get(device) != {k:v for k,v in sel.items() if k != "device_id"}:
                     raise ValueError("calibration binding mismatch")
                 if device is None and sel not in self.device_bindings.values():
@@ -193,6 +219,7 @@ class PreviewRuntime:
             replay, launch = self.scene_launches.prepare(body, self.library)
             if replay is None:
                 request, zone, devices, effect, _policy, positions, origin = launch
+                self.validate_primary_devices(devices)
                 self.validate_audio(effect)
                 self.scene_launches.begin(body)
                 session = self.manager.start(request, zone,
@@ -226,6 +253,7 @@ class PreviewRuntime:
         if op == "start":
             fields(body, ("op", "request_id", "zone_id", "devices", "effect"), ("positions",))
             devices, effect, positions = parse_start(body)
+            self.validate_primary_devices(devices)
             self.validate_audio(effect)
             self.manager.start(identity(body["request_id"]), identity(body["zone_id"]),
                                {d: DeviceState(False, LightTarget(0, 0, 0, 0)) for d in devices},
@@ -369,6 +397,7 @@ class PhysicalRuntime(PreviewRuntime):
             devices = body["devices"]
             if not isinstance(devices, list) or not devices or not all(isinstance(d,str) and d in self.device_bindings for d in devices) or len(set(devices)) != len(devices):
                 raise ValueError("select unique enrolled lights")
+            self.validate_primary_devices(devices)
             from .chroma import scene_parameters
             from .tuya_lan import project_state
             requested = raw_targets(body["targets"], devices)
@@ -403,6 +432,7 @@ class PhysicalRuntime(PreviewRuntime):
             devices = body["devices"]
             if not isinstance(devices, list) or len(devices) < 2 or not all(isinstance(d, str) and d in self.device_bindings for d in devices) or len(set(devices)) != len(devices) or body["reference"] not in devices:
                 raise ValueError("select distinct enrolled comparison lamps")
+            self.validate_primary_devices(devices)
             targets = self.comparison_targets(body["targets"], devices)
             await self.physical.start(identity(body["request_id"]), "Calibration comparison", devices,
                 Effect(EffectKind.STATIC), StopPolicy.RESTORE, comparison=targets, reference=body["reference"])
@@ -419,6 +449,7 @@ class PhysicalRuntime(PreviewRuntime):
             replay, launch = self.scene_launches.prepare(body, self.library)
             if replay is None:
                 request, zone, devices, effect, policy, positions, origin = launch
+                self.validate_primary_devices(devices)
                 self.validate_audio(effect)
                 self.scene_launches.begin(body)
                 session = await self.physical.start(request, zone, devices, effect, policy, positions)
@@ -452,6 +483,7 @@ class PhysicalRuntime(PreviewRuntime):
             fields(body, ("op", "request_id", "zone_id", "devices", "effect"),
                    ("positions", "stop_policy"))
             devices, effect, positions = parse_start(body)
+            self.validate_primary_devices(devices)
             self.validate_audio(effect)
             await self.physical.start(identity(body["request_id"]), identity(body["zone_id"]),
                                       devices, effect, StopPolicy(body.get("stop_policy", "restore")),
@@ -475,6 +507,7 @@ class PhysicalRuntime(PreviewRuntime):
                    ("op", "request_id", "device_id"))
             request_id = identity(body["request_id"])
             device = identity(body["device_id"])
+            self.validate_primary_devices([device])
             state = parse_manual_state(body["state"]) if op == "manual_set" else None
             fingerprint = (op, device, state)
             previous = self._manual.get(request_id)

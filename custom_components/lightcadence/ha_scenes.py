@@ -18,7 +18,7 @@ def _linear(channel):
     return v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4
 
 
-def inspect_scene(hass, scene_id, enrolled=None):
+def inspect_scene(hass, scene_id, enrolled=None, related=()):
     registry = er.async_get(hass)
     entry = next((e for e in registry.entities.values() if e.id == scene_id and e.domain == "scene"), None)
     if entry is None or entry.hidden or entry.disabled or entry.platform != "homeassistant":
@@ -37,6 +37,8 @@ def inspect_scene(hass, scene_id, enrolled=None):
         rgb, brightness = attrs.get("rgb_color"), attrs.get("brightness")
         if device is None:
             reason = "Not a visible registered light"
+        elif device in related:
+            reason = "Related light entity requires explicit primary-device scene review"
         elif enrolled is not None and device not in enrolled:
             reason = "Not enrolled in physical engine"
         elif state.state != "on":

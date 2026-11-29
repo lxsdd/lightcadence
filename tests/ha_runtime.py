@@ -503,8 +503,32 @@ async def main():
                             payload={"op": "stop", "session_id": snapshot["id"], "revision": snapshot["revision"]})
                         assert stopped["success"] and stopped["result"]["sessions"][0]["phase"] == "stopped"
                         assert stopped["result"]["targets"] == {}
+                        # A local related light remains visible in the read-only catalog,
+                        # but cannot acquire an independent show lease, even after a rename.
+                        registry.async_update_entity(renamed.entity_id, disabled_by=None)
+                        alias = registry.async_get_or_create("light", "demo", "synthetic-related",
+                                                            suggested_object_id="synthetic_related")
+                        grouped = {**floor, "revision": 3, "value": {"name":"Grouped floor", "width":10,"height":8,
+                            "features":[{**feature("primary","lamp",[[1,1]],a.id),"related_device_ids":[alias.id]}]}}
+                        rejected = await command(ws, 3, "lightcadence/preview", entry_id=entry_id,
+                            payload={**grouped,"value":{**grouped["value"],"features":[
+                                {**grouped["value"]["features"][0],"related_device_ids":[disabled.id]}]}})
+                        assert not rejected["success"] and rejected["error"]["code"] == "invalid_selection", rejected
+                        added = await command(ws, 4, "lightcadence/preview", entry_id=entry_id, payload=grouped)
+                        assert added["success"] and added["result"]["library"]["revision"] == 4, added
+                        alias2 = registry.async_update_entity(alias.entity_id, new_entity_id="light.synthetic_related_renamed")
+                        assert alias2.id == alias.id
+                        hass.states.async_set(alias2.entity_id,"on",{"color_mode":"hs","hs_color":(90.,50.),"brightness":100})
+                        cache = await command(ws, 5, "lightcadence/catalog")
+                        row = next(x for x in cache["result"]["lights"] if x["id"] == alias.id)
+                        assert row["observation"]["status"] == "cached_hs", row
+                        rejected = await command(ws, 6, "lightcadence/preview", entry_id=entry_id,
+                            payload={**payload,"request_id":"related","devices":[alias.id]})
+                        assert not rejected["success"] and rejected["error"]["code"] == "invalid_request", rejected
+                        before = await command(ws, 7, "lightcadence/state", entry_id=entry_id)
+                        assert before["result"]["sessions"] == stopped["result"]["sessions"]
                         assert await hass.config_entries.async_unload(entry_id)
-                        missing = await command(ws, 3, "lightcadence/state", entry_id=entry_id)
+                        missing = await command(ws, 8, "lightcadence/state", entry_id=entry_id)
                         assert not missing["success"] and missing["error"]["code"] == "not_found"
                     await physical_path(hass, session, admin, ordinary, entry_id, registry, renamed, b)
                 print("HA_RUNTIME_CONFIG_FLOW_AUTH_REGISTRY_RENAME_RECONNECT_STOP=PASS\\nHA_RUNTIME_ADMIN_PANEL_ASSET=PASS")

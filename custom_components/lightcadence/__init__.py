@@ -121,7 +121,9 @@ async def _ha_scene(hass, connection, msg, save=False):
     try:
         state = await client.state()
         enrolled = set(state["enrolled_devices"]) if client.physical else None
-        inspected = inspect_scene(hass, msg["scene_id"], enrolled)
+        related = {alias for floor in state.get("library", {}).get("floorplans", [])
+                   for feature in floor["features"] for alias in feature.get("related_device_ids", [])}
+        inspected = inspect_scene(hass, msg["scene_id"], enrolled, related)
         if save:
             if inspected["fingerprint"] != msg["fingerprint"]:
                 raise EngineError("stale_revision")
@@ -167,6 +169,7 @@ async def ws_catalog(hass, connection, msg):
     lights = light_catalog(hass)
     physical = len(clients) == 1 and next(iter(clients.values())).physical
     enrollment = None
+    spatial_lights = lights
     if physical:
         try:
             state = await next(iter(clients.values())).state()
@@ -183,5 +186,5 @@ async def ws_catalog(hass, connection, msg):
         "entries": sorted(clients),
         "lights": lights,
         "physical_output_enabled": physical,
-        **({"enrollment": enrollment} if enrollment is not None else {}),
+        **({"enrollment": enrollment, "spatial_lights": spatial_lights} if enrollment is not None else {}),
     })

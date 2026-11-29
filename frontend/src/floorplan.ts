@@ -19,7 +19,7 @@ const kinds:Record<string,string>={room:"Room outline",zone:"Functional zone",fu
 
 class FloorplanEditor extends LitElement {
   static properties={library:{attribute:false},lights:{attribute:false},disabled:{type:Boolean},targetColors:{attribute:false},instanceId:{attribute:false},
-    draft:{state:true},selected:{state:true},planId:{state:true},kind:{state:true},featureName:{state:true},device:{state:true},zone:{state:true},points:{state:true},snap:{state:true},message:{state:true},dirty:{state:true},zoom:{state:true},viewX:{state:true},viewY:{state:true},panMode:{state:true},showGrid:{state:true},importOpen:{state:true},importSvg:{state:true},importJson:{state:true},importMapping:{state:true},importScale:{state:true},importName:{state:true},importReport:{state:true},actualMode:{state:true},selectionDisabled:{type:Boolean}};
+    draft:{state:true},selected:{state:true},planId:{state:true},kind:{state:true},featureName:{state:true},device:{state:true},zone:{state:true},points:{state:true},snap:{state:true},message:{state:true},dirty:{state:true},zoom:{state:true},viewX:{state:true},viewY:{state:true},panMode:{state:true},showGrid:{state:true},importOpen:{state:true},importSvg:{state:true},importJson:{state:true},importMapping:{state:true},importScale:{state:true},importName:{state:true},importReport:{state:true},actualMode:{state:true},selectMode:{state:true},selectionDisabled:{type:Boolean}};
   declare library?:Library;
   declare lights:Light[];
   declare disabled:boolean;
@@ -43,7 +43,7 @@ class FloorplanEditor extends LitElement {
   declare showGrid:boolean;
   declare importOpen:boolean; declare importSvg:string; declare importJson:string; declare importMapping:string;
   declare importScale:number; declare importName:string; declare importReport:string;
-  declare actualMode:boolean; declare selectionDisabled:boolean;
+  declare actualMode:boolean; declare selectMode:boolean; declare selectionDisabled:boolean;
   private panDrag?:{pointer:number;start:DOMPoint;inverse:DOMMatrix;x:number;y:number};
   private baseRevision=-1;
   private baseInstance="";
@@ -53,7 +53,7 @@ class FloorplanEditor extends LitElement {
   constructor(){
     super();this.lights=[];this.disabled=false;this.targetColors={};this.instanceId="";
     this.draft=blank();this.planId="";this.selected="";this.kind="room";this.featureName="";this.device="";this.zone="";this.points=[];this.snap=.1;this.message="";this.dirty=false;this.zoom=1;this.viewX=0;this.viewY=0;this.panMode=false;this.showGrid=true;
-    this.importOpen=false;this.importSvg="";this.importJson="";this.importMapping="[]";this.importScale=NaN;this.importName="";this.importReport="";this.actualMode=false;this.selectionDisabled=false;
+    this.importOpen=false;this.importSvg="";this.importJson="";this.importMapping="[]";this.importScale=NaN;this.importName="";this.importReport="";this.actualMode=false;this.selectMode=false;this.selectionDisabled=false;
   }
   private load(id:string){
     const p=this.library?.floorplans?.find(p=>p.id===id);
@@ -130,6 +130,9 @@ class FloorplanEditor extends LitElement {
     const l=this.lights.find(l=>l.id===id),o=l?.observation;
     if(!l?.available||o?.power!==true)return "var(--disabled-text-color,#777)";
     if(o.status==="cached_rgb"&&o.rgb?.length===3)return "rgb("+o.rgb.join(",")+")";
+    if(o.status==="cached_hs"&&o.hs?.length===2){
+      const [h,s]=o.hs;const l=100-s/2;return "hsl("+h+" "+(s===0?0:100)+"% "+l+"%)";
+    }
     return "var(--secondary-text-color,#aaa)";
   }
   private actualLabel(id:string){
@@ -147,7 +150,7 @@ class FloorplanEditor extends LitElement {
       this.panDrag={pointer:e.pointerId,start:new DOMPoint(e.clientX,e.clientY).matrixTransform(inverse),inverse,x:v.x,y:v.y};
       canvas.setPointerCapture(e.pointerId);return;
     }
-    if(this.disabled)return;
+    if(this.disabled||this.selectMode)return;
     const p=this.point(e);if(!p)return;
     this.points=this.kind==="lamp"?[p]:[...this.points,p];
   }
@@ -159,7 +162,7 @@ class FloorplanEditor extends LitElement {
     this.change({...this.draft,features:[...this.draft.features,f]});this.selected=f.id;this.points=[];this.featureName="";this.message="";
   }
   private dragStart(e:PointerEvent,id:string,index:number){
-    if(this.panMode)return;
+    if(this.panMode||this.selectMode)return;
     e.stopPropagation();if(this.disabled||e.button!==0||this.drag||this.panDrag)return;
     this.drag={id,index,pointer:e.pointerId,before:clone(this.draft)};
     (e.currentTarget as SVGElement).setPointerCapture(e.pointerId);
@@ -215,6 +218,8 @@ class FloorplanEditor extends LitElement {
     const radius=valid?Math.min(view.w,view.h)/65:.1;
     const gridStep=valid?Math.max(this.snap||.1,Math.pow(10,Math.floor(Math.log10(Math.max(view.w,view.h)/20)))):1;
     const gridId="floor-grid";
+    const order=["room","furniture","wall","opening","zone","effect_path","strip","lamp"];
+    const visible=[...this.draft.features].sort((a,b)=>order.indexOf(a.kind)-order.indexOf(b.kind));
 
     return html`
       <div class="editor-controls">
@@ -248,24 +253,26 @@ class FloorplanEditor extends LitElement {
         <button aria-label="Zoom in" ?disabled=${this.zoom>=32} @click=${()=>this.magnify(2)}>Zoom +</button>
         <button aria-label="Zoom out" ?disabled=${this.zoom<=1} @click=${()=>this.magnify(.5)}>Zoom −</button>
         <button @click=${()=>this.fit()}>Fit floor</button>
-        <button aria-pressed=${String(this.panMode)} @click=${()=>{if(!this.drag&&!this.panDrag)this.panMode=!this.panMode;}}>Pan mode</button>
+        <button aria-pressed=${String(this.panMode)} @click=${()=>{if(!this.drag&&!this.panDrag){this.panMode=!this.panMode;this.selectMode=false;}}}>Pan mode</button>
         <button aria-pressed=${String(this.showGrid)} @click=${()=>this.showGrid=!this.showGrid}>Grid</button>
         <button aria-pressed=${String(this.actualMode)} @click=${()=>this.actualMode=!this.actualMode}>HA cached states</button>
+        <button aria-pressed=${String(this.selectMode)} @click=${()=>{if(!this.drag&&!this.panDrag){this.selectMode=!this.selectMode;this.panMode=false;}}}>Select on floor</button>
         ${([[ -1,0,"Pan left"],[1,0,"Pan right"],[0,-1,"Pan up"],[0,1,"Pan down"]] as const).map(([x,y,label])=>html`<button aria-label=${label} ?disabled=${this.zoom<=1} @click=${()=>this.nudge(x,y)}>${label}</button>`)}
       </div>
-      <p role="status">View ${Math.round(this.zoom*100)}% · ${this.panMode?"Pan: drag the view":"Draw: tap vertices"} · ${this.showGrid?"Grid "+gridStep.toPrecision(2)+" m":"Grid hidden"}</p>
+      <p role="status">View ${Math.round(this.zoom*100)}% · ${this.panMode?"Pan: drag the view":this.selectMode?"Select: tap a room, zone or light":"Draw: tap vertices"} · ${this.showGrid?"Grid "+gridStep.toPrecision(2)+" m":"Grid hidden"}</p>
       <svg aria-label="Floor drawing surface" class=${this.panMode?"panning":""} style=${"aspect-ratio:"+w+"/"+h} viewBox=${[view.x,view.y,view.w,view.h].join(" ")} @pointerdown=${this.draw} @pointermove=${this.move} @pointerup=${(e:PointerEvent)=>this.end(e)} @pointercancel=${(e:PointerEvent)=>this.end(e,true)} @lostpointercapture=${(e:PointerEvent)=>this.end(e,true)}>
         <defs><pattern id=${gridId} patternUnits="userSpaceOnUse" width=${gridStep} height=${gridStep}><path d=${"M"+gridStep+" 0H0V"+gridStep} fill="none" stroke="var(--divider-color,#8290a2)" stroke-opacity=".45" stroke-width=".75" vector-effect="non-scaling-stroke"/></pattern></defs>
         <rect width=${w} height=${h} fill="var(--primary-background-color,#202735)" stroke="var(--divider-color,#8290a2)" stroke-width=".025"/>
         ${this.showGrid?svg`<rect width=${w} height=${h} fill=${"url(#"+gridId+")"} pointer-events="none"/>`:nothing}
-        ${this.draft.features.map(g=>svg`<g class=${"geometry "+g.kind} pointer-events="none">
+        ${visible.map(g=>svg`<g class=${"geometry "+g.kind} pointer-events=${this.selectMode&&(g.device_id||g.zone_id||g.kind==="room")?"visiblePainted":"none"} role=${this.selectMode&&(g.device_id||g.zone_id||g.kind==="room")?"button":"presentation"} tabindex=${this.selectMode&&(g.device_id||g.zone_id||g.kind==="room")?"0":"-1"} aria-label=${"Select "+g.name} @pointerdown=${(e:PointerEvent)=>{if(this.selectMode&&e.button===0)e.stopPropagation();}} @click=${()=>{if(this.selectMode){this.selected=g.id;this.selectGeometry(g);}}} @keydown=${(e:KeyboardEvent)=>{if(this.selectMode&&(e.key==="Enter"||e.key===" ")){e.preventDefault();this.selected=g.id;this.selectGeometry(g);}}}>
+          ${this.selectMode&&g.kind==="lamp"?svg`<circle cx=${g.points[0][0]} cy=${g.points[0][1]} r=${radius*4} fill="transparent"/>`:nothing}
           ${g.kind==="lamp"?svg`<circle cx=${g.points[0][0]} cy=${g.points[0][1]} r=${radius*2} fill=${this.actualMode?this.actualColor(g.device_id??""):this.targetColors[g.device_id??""]??"var(--primary-color,#448bd0)"}/>`:polygon(g.kind)?svg`<polygon points=${pts(g.points)} vector-effect="non-scaling-stroke"/>`:svg`<polyline points=${pts(g.points)} vector-effect="non-scaling-stroke" style=${g.kind==="strip"?"stroke:"+(this.actualMode?this.actualColor(g.device_id??""):this.targetColors[g.device_id??""]??"var(--primary-color,#448bd0)"):""}/>`}
           ${g.points.length?svg`<text x=${g.points[0][0]} y=${g.points[0][1]+radius*3} font-size=${radius*2.5}>${g.name}</text>`:nothing}</g>`)}
         ${this.points.length?svg`<polyline class="draft-line" points=${pts(this.points)} vector-effect="non-scaling-stroke"/>`:nothing}
         ${this.points.map(p=>svg`<circle cx=${p[0]} cy=${p[1]} r=${radius} fill="var(--primary-color,#448bd0)" pointer-events="none"/>`)}
-        ${f?.points.map((p,i)=>svg`<circle class="vertex" cx=${p[0]} cy=${p[1]} r=${radius*2} @pointerdown=${(e:PointerEvent)=>this.dragStart(e,f.id,i)}/>`)}
+        ${!this.selectMode?f?.points.map((p,i)=>svg`<circle class="vertex" cx=${p[0]} cy=${p[1]} r=${radius*2} @pointerdown=${(e:PointerEvent)=>this.dragStart(e,f.id,i)}/>`):nothing}
       </svg>`:html`<p role="alert">Enter positive floor dimensions.</p>`}
-      ${this.actualMode?html`<p>HA cache, not optical feedback. Kelvin and HS values are shown numerically; related entities share one placement.</p>
+      ${this.actualMode?html`<p>HA cache, not optical feedback. Kelvin is shown numerically; RGB and HS swatches represent cached colour, not measured light. Related entities share one placement.</p>
         ${this.draft.features.filter(g=>g.device_id).map(g=>html`<p>${g.name}: ${this.actualLabel(g.device_id!)}${g.related_device_ids?.map(id=>html`<span> · Related ${this.lights.find(l=>l.id===id)?.name??id}: ${this.actualLabel(id)}</span>`)}</p>`)}`:nothing}
       <label>Selected geometry <select aria-label="Selected geometry" .value=${this.selected} @change=${(e:Event)=>this.selected=(e.target as HTMLSelectElement).value}><option value="">Select shape</option>${this.draft.features.map(g=>html`<option value=${g.id}>${g.name}</option>`)}</select></label>
       ${f?html`<button ?disabled=${this.selectionDisabled} @click=${()=>this.selectGeometry(f)}>Select geometry lights</button><label>Selected geometry name <input aria-label="Selected geometry name" .value=${f.name} ?disabled=${this.disabled} @change=${(e:Event)=>{const name=(e.target as HTMLInputElement).value.trim();if(name)this.change({...this.draft,features:this.draft.features.map(g=>g.id===f.id?{...g,name}:g)});}}></label><div class="vertices">${f.points.map((p,i)=>html`<div class="pair">${p.map((n,a)=>html`<label>Vertex ${i+1} ${a?"Y":"X"}<input aria-label=${"Vertex "+(i+1)+(a?" Y":" X")} type="number" step=".1" .value=${String(n)} ?disabled=${this.disabled} @change=${(e:Event)=>this.vertex(f.id,i,a,(e.target as HTMLInputElement).valueAsNumber)}></label>`)}${f.kind!=="lamp"?html`<div class="buttons"><button aria-label=${"Insert vertex after "+(i+1)} ?disabled=${this.disabled||(!polygon(f.kind)&&i===f.points.length-1)} @click=${()=>this.editVertex(f.id,i,true)}>Insert midpoint</button><button aria-label=${"Remove vertex "+(i+1)} ?disabled=${this.disabled||f.points.length<=(polygon(f.kind)?3:2)} @click=${()=>this.editVertex(f.id,i,false)}>Remove vertex</button></div>`:nothing}</div>`)}</div><button ?disabled=${this.disabled} @click=${()=>{this.change({...this.draft,features:this.draft.features.filter(g=>g.id!==f.id)});this.selected="";}}>Delete geometry</button>`:nothing}

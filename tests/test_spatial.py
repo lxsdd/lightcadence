@@ -119,3 +119,37 @@ class SpatialTests(unittest.TestCase):
                 self.assertEqual(reopened.snapshot(), snapshot)
             finally:
                 reopened.close()
+
+    def test_related_entities_are_not_independent_show_leases(self):
+        runtime = PreviewRuntime(clock=lambda: 0.)
+        runtime.command(command(0, "zones", {"name": "Old zone", "devices": ["related"]}))
+        zone = runtime.library.snapshot()["zones"][0]["id"]
+        runtime.command(command(1, "scenes", {"name": "Old scene", "zone_id": zone,
+            "effect": {"kind":"static", "period_seconds":4., "brightness":.5, "color":[1,0,0], "width":.25},
+            "stop_policy":"restore"}))
+        floor = {"name":"Group", "width":10, "height":8, "features":[
+            {**feature("primary", "lamp", [[1,1]], "a"), "related_device_ids":["related"]}]}
+        start = dict(op="start", request_id="independent", zone_id="Zone", devices=["related"], effect={"kind":"static"})
+        begun = runtime.command(start)["sessions"][0]
+        with self.assertRaises(ValueError):
+            runtime.command(command(2, "floorplans", floor))
+        runtime.command(dict(op="stop", session_id=begun["id"], revision=begun["revision"]))
+        runtime.command(command(2, "floorplans", floor))
+        before = runtime.library.snapshot()
+        for devices in (["related"], ["a", "related"]):
+            with self.assertRaises(ValueError):
+                runtime.command({**start,"request_id":"bad-"+str(devices), "devices":devices})
+        with self.assertRaises(ValueError):
+            runtime.command(dict(op="scene_start", request_id="old-scene", scene_id=before["scenes"][0]["id"],
+                library_revision=3, devices=["related"]))
+        with self.assertRaises(ValueError):
+            runtime.command(command(3, "floorplans", {"name":"Conflicting", "width":1, "height":1,
+                "features":[feature("alias","lamp",[[0,0]],"related")]}))
+        with self.assertRaises(ValueError):
+            runtime.command(command(3, "zones", {"name":"Invalid","devices":["related"]}))
+        self.assertEqual(runtime.library.snapshot(), before)
+        running = runtime.command({**start,"request_id":"primary","devices":["a"]})["sessions"][-1]
+        self.assertEqual(running["phase"],"running")
+        with self.assertRaises(ValueError):
+            runtime.command(command(3,"floorplans",None,before["floorplans"][0]["id"],"library_delete"))
+        self.assertIsNone(runtime.manager.owner("related"))

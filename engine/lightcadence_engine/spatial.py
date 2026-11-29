@@ -77,6 +77,24 @@ def geometry(plan, zones):
             segments(points)
 
 
+def related_lights(plans):
+    """One explicit primary per related registry entity across all saved floors."""
+    aliases, primaries = {}, set()
+    for plan in plans:
+        for item in plan["features"]:
+            if item["kind"] not in ("lamp", "strip"):
+                continue
+            primary = item["device_id"]
+            primaries.add(primary)
+            for alias in item.get("related_device_ids", []):
+                if alias in aliases and aliases[alias] != primary:
+                    raise ValueError("conflicting related light mappings")
+                aliases[alias] = primary
+    if primaries & aliases.keys():
+        raise ValueError("a related light cannot be a separate primary placement")
+    return aliases
+
+
 def segments(points):
     result = []
     total = 0.

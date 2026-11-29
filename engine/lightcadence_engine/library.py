@@ -13,7 +13,7 @@ from uuid import UUID, uuid4
 from .chroma import _unique_pairs
 from .effects import decode_effect, encode_preset
 from .sessions import StaleRevision, StopPolicy
-from .spatial import geometry, spatial_paths
+from .spatial import geometry, spatial_paths, related_lights
 from .calibration import Correction, compile_profiles, PROFILE_FIELDS
 
 
@@ -111,7 +111,11 @@ class ProjectLibrary:
                             raise ValueError("invalid HA import provenance")
                 elif kind == "floorplans":
                     geometry(obj, zones)
+        related_lights(doc["floorplans"])
         compile_profiles(doc["calibrations"])
+
+    def related_lights(self):
+        return related_lights(self.data["floorplans"])
 
     def snapshot(self):
         return {**deepcopy(self.data), "persistent": self.directory is not None, "fault": self.fault,

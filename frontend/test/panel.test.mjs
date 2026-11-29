@@ -720,8 +720,8 @@ try {
     await page.getByLabel("Shape mapping JSON").fill(JSON.stringify([{index:1,kind:"room",name:"Room"},{index:2,kind:"wall",name:"Wall"}]));
     await page.getByRole("button",{name:"Prepare imported draft"}).click();
     await page.getByText("Draft prepared — review geometry and save explicitly. No commands sent.",{exact:true}).waitFor();
-    await page.getByLabel("Selected geometry",{exact:true}).selectOption({label:"Screen"});
-    await page.getByRole("button",{name:"Select geometry lights"}).click();
+    await page.getByRole("button",{name:"Select on floor",exact:true}).click();
+    await page.getByRole("button",{name:"Select Screen",exact:true}).press("Enter");
     assert.equal(await page.getByLabel("Zone name",{exact:true}).inputValue(),"Screen");
     assert.equal(await page.evaluate(()=>window.importCalls.length),0);
     await page.getByRole("button",{name:"HA cached states"}).click();
@@ -735,6 +735,14 @@ try {
     assert.deepEqual(v.features[0].related_device_ids,["alias"]);
     assert.deepEqual(v.new_zones[0].devices,["a","b"]);
     assert.equal(v.features.filter(f=>f.kind==="strip").length,1);
+    assert.equal(await page.getByText("Related light entities are represented with their primary device on the floor, not as separate show targets.",{exact:true}).count(),1);
+    await page.getByLabel("Saved floor",{exact:true}).selectOption("floor");
+    await page.getByRole("button",{name:"Select on floor",exact:true}).click();
+    // Selection mode may already be active after loading. Explicitly activate it if needed.
+    if(await page.getByRole("button",{name:"Select on floor",exact:true}).getAttribute("aria-pressed")==="false")await page.getByRole("button",{name:"Select on floor",exact:true}).click();
+    await page.getByRole("button",{name:"Select Room",exact:true}).press("Enter");
+    assert.equal(await page.getByLabel("Zone name",{exact:true}).inputValue(),"Room");
+    assert.equal(await page.evaluate(()=>window.importCalls.length),1);
     await page.close();
   });
 } finally {await browser.close();await new Promise(resolve=>server.close(resolve));}

@@ -216,3 +216,26 @@ class WhiteSceneTests(unittest.IsolatedAsyncioTestCase):
             await runtime.command(dict(op="stop",session_id=session["id"],revision=session["revision"]))
             self.assertEqual(auth.states,{"a":ORIGINAL,"b":ORIGINAL})
         finally: await runtime.close()
+
+    async def test_related_light_commands_reject_before_any_hardware_read(self):
+        class NoIO(Authority):
+            async def read(self,p):
+                raise AssertionError("unexpected state read")
+            async def write(self,p,s):
+                raise AssertionError("unexpected state write")
+        profiles=[ChromaProfile(d,d,"synthetic","test","127.0.0.1",0,port) for d,port in (("a",10001),("b",10002))]
+        runtime=PhysicalRuntime(profiles,NoIO(),enabled=True,transport_factory=lambda p,c:Adapter(p))
+        try:
+            await runtime.command(dict(op="library_save",revision=0,kind="floorplans",id=None,value={
+                "name":"Group","width":10,"height":10,"features":[{"id":"a","name":"Primary","kind":"lamp",
+                    "points":[[1,1]],"device_id":"a","zone_id":None,"related_device_ids":["b"]}]}))
+            raw={"rgb":[255,0,0],"brightness":.5}
+            for body in (
+                dict(op="start",request_id="bad",zone_id="test",devices=["b"],effect={"kind":"static"}),
+                dict(op="manual_off",request_id="manual",device_id="b"),
+                dict(op="calibration_start",request_id="compare",reference="a",devices=["a","b"],targets={"a":raw,"b":raw}),
+                dict(op="calibration_project",revision=1,devices=["b"],targets={"b":raw})):
+                with self.assertRaisesRegex(ValueError,"related light"):
+                    await runtime.command(body)
+            self.assertEqual(runtime.manager.snapshots(),())
+        finally: await runtime.close()

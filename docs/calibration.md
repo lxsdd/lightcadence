@@ -112,3 +112,23 @@ profile; it is not a measurement of optical quality or safe operating ranges.
 Unsaved anchors remain browser-local. Invalid monotone curves, black anchors
 and incompatible white anchors are flagged before saving. No new device
 communication or storage surface is introduced.
+
+
+## Explicit inactive calibration checkpoints
+
+The owner-local v1 library migrates additively to a separate calibration_drafts
+collection. One draft per ordered lamp pair (maximum 64), with exact enrollment
+bindings, staged raw targets, profile anchors and optional active source profile
+ID/revision. Drafts are not compiled into active corrections or exclusions and
+never create/adjust a comparison or send a lamp command. Checkpoints require a
+named, structurally valid partial profile; invalid unfinished anchor edits are
+not saved. They use the existing authenticated library CAS and atomic storage;
+volatile deployments lose drafts on engine restart. Reopen explicitly in another
+browser, inspect staged values, apply and record using existing transport fences.
+A changed enrollment blocks reopening; a changed/missing source profile blocks
+active profile save until the user loads the current profile or starts a new
+editor draft. Saving an active profile is separate and retains the checkpoint;
+update or delete it explicitly. The source revision and whole-library fence
+prevent silent UI overwrite. No autosave, no inferred measurement, no new
+network or device privileges. Native capability and safety validation remains
+mandatory at activation and output. Draft deletion never deletes an active profile.

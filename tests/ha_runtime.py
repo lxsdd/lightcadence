@@ -277,6 +277,20 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             assert proposal["success"], proposal
             assert proposal["result"]["calibration_projection"]["targets"][a.id]["ha"]["rgb_color"] == [255,255,255]
             assert len(authority.writes) == before_projection
+            bindings=runtime.device_bindings
+            profile={"name":"Synthetic draft","selector":{**bindings[b.id],"device_id":b.id},
+                     "points":[],"brightness":[],"minimum":0}
+            draft={"op":"library_save","kind":"calibration_drafts","instance_id":runtime.instance_id,
+                   "revision":runtime.library.data["revision"],"id":None,
+                   "value":{"name":profile["name"],"reference":a.id,"device":b.id,
+                            "reference_binding":bindings[a.id],"profile":profile,"targets":comparison["targets"],"source":None}}
+            async with await auth(session, ordinary) as nonadmin:
+                denied=await command(nonadmin,1,"lightcadence/physical",entry_id=entry_id,payload=draft)
+                assert not denied["success"],denied
+            saved=await command(ws, 29,"lightcadence/physical",entry_id=entry_id,payload=draft)
+            assert saved["success"],saved
+            assert saved["result"]["library"]["calibration_drafts"][0]["profile"] == profile
+            assert len(authority.writes) == before_projection
             stopped = await command(ws, 20, "lightcadence/physical",entry_id=entry_id,
                 payload={"op":"stop","instance_id":runtime.instance_id,"session_id":compare["id"],
                          "revision":runtime.manager.snapshot(compare["id"]).revision})

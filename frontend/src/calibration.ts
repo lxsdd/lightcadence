@@ -9,26 +9,30 @@ const colourGoals=[["Neutral RGB white","#ffffff"],["Warm RGB","#ffb070"],["Cool
 const rangeKeys=["kelvin_min","kelvin_max","brightness_min","brightness_max"] as const;
 export type CalibrationRow={id:string;name:string;selector:Binding;points:Point[];brightness:Level[];minimum:number;revision:number;white_points?:WhitePoint[];excluded_ct?:CtRange[]};
 type Raw=({rgb:number[]}|{kelvin:number})&{brightness:number};
+type Source={id:string;revision:number};
+type ProfileValue=Omit<CalibrationRow,"id"|"revision">;
+export type CalibrationDraft={id:string;revision:number;name:string;reference:string;device:string;reference_binding:Binding;profile:ProfileValue;targets:Record<string,Raw>;source:Source|null};
+const sameBinding=(a:Binding|undefined,b:Binding|undefined)=>!!a&&!!b&&a.model===b.model&&a.firmware===b.firmware&&a.transport===b.transport;
 type Target={red:number;green:number;blue:number;brightness:number;kelvin?:number};
 type Comparison={reference:string;targets:Record<string,Target>};
 type Session={id:string;phase:string;revision:number;generation?:number;devices:string[];comparison?:Comparison};
 export type TransportStatus={session_id:string;generation:number;outcome:string;sequence?:number|null};
-type Snap={transport_status?:Record<string,TransportStatus>;instance_id:string;calibration_bindings?:Record<string,Binding>;sessions:Session[];library?:{revision:number;calibrations?:CalibrationRow[];fault:boolean;persistent:boolean}};
+type Snap={transport_status?:Record<string,TransportStatus>;instance_id:string;calibration_bindings?:Record<string,Binding>;sessions:Session[];library?:{revision:number;calibrations?:CalibrationRow[];calibration_drafts?:CalibrationDraft[];fault:boolean;persistent:boolean}};
 type Lamp={id:string;name:string;entity_id?:string;transport?:{kind?:string;white_kelvin?:number;ct_min_kelvin?:number;ct_max_kelvin?:number}|null};
 export type Projection={instance_id:string;revision:number;targets:Record<string,{ha:Record<string,unknown>;native:Record<string,unknown>}>};
 export type CalibrationCommand=
   {op:"calibration_project";instance_id:string;revision:number;devices:string[];targets:Record<string,Raw>}|
   {op:"calibration_start";request_id:string;instance_id:string;devices:string[];reference:string;targets:Record<string,Raw>}|
   {op:"calibration_adjust";instance_id:string;session_id:string;revision:number;targets:Record<string,Raw>}|
-  {op:"library_save"|"library_delete";kind:"calibrations";instance_id:string;revision:number;id:string|null;value:Record<string,unknown>|null};
+  {op:"library_save"|"library_delete";kind:"calibrations"|"calibration_drafts";instance_id:string;revision:number;id:string|null;value:Record<string,unknown>|null};
 const hex=(rgb:number[])=>"#"+rgb.map(v=>v.toString(16).padStart(2,"0")).join("");
 const rgb=(value:string)=>[1,3,5].map(i=>parseInt(value.slice(i,i+2),16));
 const toHex=(t:Target)=>hex([t.red,t.green,t.blue].map(v=>Math.round(255*(v<=.0031308?12.92*v:1.055*v**(1/2.4)-.055))));
 class CalibrationAssistant extends LitElement {
-  static properties={lights:{attribute:false},snapshot:{attribute:false},projection:{attribute:false},disabled:{type:Boolean},reference:{state:true},device:{state:true},goal:{state:true},command:{state:true},level:{state:true},outLevel:{state:true},points:{state:true},curve:{state:true},minimum:{state:true},title:{state:true},model:{state:true},selected:{state:true},draftRevision:{state:true},draftInstance:{state:true},projectionGoal:{state:true},whiteMode:{state:true},goalKelvin:{state:true},outKelvin:{state:true},whitePoints:{state:true},excludedCt:{state:true}};
+  static properties={lights:{attribute:false},snapshot:{attribute:false},projection:{attribute:false},disabled:{type:Boolean},reference:{state:true},device:{state:true},goal:{state:true},command:{state:true},level:{state:true},outLevel:{state:true},points:{state:true},curve:{state:true},minimum:{state:true},title:{state:true},model:{state:true},selected:{state:true},draftRevision:{state:true},draftInstance:{state:true},projectionGoal:{state:true},whiteMode:{state:true},goalKelvin:{state:true},outKelvin:{state:true},whitePoints:{state:true},excludedCt:{state:true},checkpoint:{state:true},source:{state:true}};
   declare lights:Lamp[];declare snapshot?:Snap;declare projection?:Projection;declare disabled:boolean;
-  declare reference:string;declare device:string;declare goal:string;declare command:string;declare level:number;declare outLevel:number;declare points:Point[];declare curve:Level[];declare minimum:number;declare title:string;declare model:boolean;declare selected:string;declare draftRevision:number;declare draftInstance:string;declare projectionGoal:string;declare whiteMode:boolean;declare goalKelvin:number;declare outKelvin:number;declare whitePoints:WhitePoint[];declare excludedCt:CtRange[];
-  constructor(){super();this.lights=[];this.disabled=false;this.reference="";this.device="";this.goal="#ffffff";this.command="#ffffff";this.level=50;this.outLevel=50;this.points=[];this.curve=[];this.minimum=1;this.title="";this.model=false;this.selected="";this.draftRevision=-1;this.draftInstance="";this.projectionGoal="";this.whiteMode=false;this.goalKelvin=3000;this.outKelvin=3000;this.whitePoints=[];this.excludedCt=[];}
+  declare reference:string;declare device:string;declare goal:string;declare command:string;declare level:number;declare outLevel:number;declare points:Point[];declare curve:Level[];declare minimum:number;declare title:string;declare model:boolean;declare selected:string;declare draftRevision:number;declare draftInstance:string;declare projectionGoal:string;declare whiteMode:boolean;declare goalKelvin:number;declare outKelvin:number;declare whitePoints:WhitePoint[];declare excludedCt:CtRange[];declare checkpoint:string;declare source:Source|null;
+  constructor(){super();this.lights=[];this.disabled=false;this.reference="";this.device="";this.goal="#ffffff";this.command="#ffffff";this.level=50;this.outLevel=50;this.points=[];this.curve=[];this.minimum=1;this.title="";this.model=false;this.selected="";this.draftRevision=-1;this.draftInstance="";this.projectionGoal="";this.whiteMode=false;this.goalKelvin=3000;this.outKelvin=3000;this.whitePoints=[];this.excludedCt=[];this.checkpoint="";this.source=null;}
   private emit(command:CalibrationCommand){this.dispatchEvent(new CustomEvent("calibration-command",{detail:command,bubbles:true,composed:true}));}
   private get comparisons(){return this.snapshot?.sessions.filter(s=>s.phase==="running"&&s.comparison&&s.devices.length===2&&s.devices.includes(s.comparison.reference)&&s.devices.every(id=>this.snapshot?.calibration_bindings?.[id]&&s.comparison?.targets[id]))??[];}
   private get active(){return this.comparisons.find(s=>s.comparison!.reference===this.reference&&s.devices.includes(this.device));}
@@ -84,16 +88,39 @@ class CalibrationAssistant extends LitElement {
     const ids=[this.reference,this.device],t:Raw={...(this.whiteMode?{kelvin:this.goalKelvin}:{rgb:rgb(this.goal)}),brightness:this.level/100};
     this.projectionGoal=this.goalKey;
     this.emit({op:"calibration_project",instance_id:s.instance_id,revision:s.library.revision,devices:ids,targets:Object.fromEntries(ids.map(d=>[d,t]))});}
-  private choose(device:string){this.device=device;this.selected="";this.points=[];this.curve=[];this.whitePoints=[];this.excludedCt=[];this.minimum=1;this.title="";this.model=false;this.draftRevision=this.snapshot?.library?.revision??-1;this.draftInstance=this.snapshot?.instance_id??"";this.projectionGoal="";}
-  private load(id:string){const row=this.snapshot?.library?.calibrations?.find(p=>p.id===id);if(!row)return;this.selected=id;this.title=row.name;this.model=!row.selector.device_id;this.points=structuredClone(row.points);this.curve=structuredClone(row.brightness);this.whitePoints=structuredClone(row.white_points??[]);this.excludedCt=structuredClone(row.excluded_ct??[]);this.minimum=row.minimum*100;this.draftRevision=this.snapshot?.library?.revision??-1;this.draftInstance=this.snapshot?.instance_id??"";}
+  private choose(device:string){this.device=device;this.selected="";this.checkpoint="";this.source=null;this.points=[];this.curve=[];this.whitePoints=[];this.excludedCt=[];this.minimum=1;this.title="";this.model=false;this.draftRevision=this.snapshot?.library?.revision??-1;this.draftInstance=this.snapshot?.instance_id??"";this.projectionGoal="";}
+  private load(id:string){const row=this.snapshot?.library?.calibrations?.find(p=>p.id===id);if(!row)return;this.checkpoint="";this.source={id:row.id,revision:row.revision};this.selected=id;this.title=row.name;this.model=!row.selector.device_id;this.points=structuredClone(row.points);this.curve=structuredClone(row.brightness);this.whitePoints=structuredClone(row.white_points??[]);this.excludedCt=structuredClone(row.excluded_ct??[]);this.minimum=row.minimum*100;this.draftRevision=this.snapshot?.library?.revision??-1;this.draftInstance=this.snapshot?.instance_id??"";}
+  private draftCompatible(row:CalibrationDraft){const bindings=this.snapshot?.calibration_bindings;return this.lights.some(l=>l.id===row.reference)&&this.lights.some(l=>l.id===row.device)&&sameBinding(bindings?.[row.reference],row.reference_binding)&&sameBinding(bindings?.[row.device],row.profile.selector);}
+  private get sourceConflict(){return !!this.source&&!this.snapshot?.library?.calibrations?.some(p=>p.id===this.source!.id&&p.revision===this.source!.revision);}
+  private reopen(row:CalibrationDraft){if(this.disabled||!this.draftCompatible(row))return;
+    this.choose(row.device);this.reference=row.reference;this.checkpoint=row.id;this.source=row.source?{...row.source}:null;this.selected=row.source?.id??"";
+    const profile=row.profile;this.title=profile.name;this.model=!profile.selector.device_id;this.points=structuredClone(profile.points);this.curve=structuredClone(profile.brightness);this.whitePoints=structuredClone(profile.white_points??[]);this.excludedCt=structuredClone(profile.excluded_ct??[]);this.minimum=profile.minimum*100;
+    const ref=row.targets[row.reference],target=row.targets[row.device];this.whiteMode="kelvin" in ref;this.level=ref.brightness*100;this.outLevel=target.brightness*100;
+    if("kelvin" in ref)this.goalKelvin=ref.kelvin;else this.goal=hex(ref.rgb);
+    if("kelvin" in target)this.outKelvin=target.kelvin;else this.command=hex(target.rgb);
+  }
+  private profileValue(b:Binding){return {name:this.title.trim(),selector:{...b,...(this.model?{}:{device_id:this.device})},points:this.points,brightness:this.curve,minimum:this.minimum/100,...(this.whitePoints.length?{white_points:this.whitePoints}:{}),...(this.excludedCt.length?{excluded_ct:this.excludedCt}:{})};}
+  private saveCheckpoint(remove=false){const s=this.snapshot,b=s?.calibration_bindings?.[this.device],ref=s?.calibration_bindings?.[this.reference],lib=s?.library;if(!s||!lib||this.disabled||lib.fault||s.instance_id!==this.draftInstance||lib.revision!==this.draftRevision)return;
+    if(remove){if(!this.checkpoint)return;this.emit({op:"library_delete",kind:"calibration_drafts",instance_id:s.instance_id,revision:this.draftRevision,id:this.checkpoint,value:null});return;}
+    if(!b||!ref||!this.valid||!this.title.trim()||!this.validExclusions||!this.validAnchors)return;
+    const old=lib.calibration_drafts?.find(d=>d.id===this.checkpoint);if(old&&(old.reference!==this.reference||old.device!==this.device))return;
+    const profile=this.profileValue(b);this.emit({op:"library_save",kind:"calibration_drafts",instance_id:s.instance_id,revision:this.draftRevision,id:this.checkpoint||null,value:{name:profile.name,reference:this.reference,device:this.device,reference_binding:ref,profile,targets:this.targets,source:this.source}});
+  }
   // Only an acknowledged mutation may advance the draft fence. Polls and failed writes never do.
-  confirmed(command:CalibrationCommand,s:Snap){if((command.op!=="library_save"&&command.op!=="library_delete")||!s.library||s.instance_id!==this.draftInstance||command.instance_id!==this.draftInstance||command.revision!==this.draftRevision||s.library.revision!==command.revision+1||command.id!==(this.selected||null))return;
-    if(command.op==="library_delete"){this.selected="";this.title="";this.points=[];this.curve=[];this.whitePoints=[];this.excludedCt=[];this.minimum=1;this.model=false;this.draftRevision=s.library.revision;return;}
+  confirmed(command:CalibrationCommand,s:Snap){if((command.op!=="library_save"&&command.op!=="library_delete")||!s.library||s.instance_id!==this.draftInstance||command.instance_id!==this.draftInstance||command.revision!==this.draftRevision||s.library.revision!==command.revision+1 )return;
+    if(command.kind==="calibration_drafts"){
+      if(command.id!==(this.checkpoint||null))return;
+      if(command.op==="library_delete"){this.checkpoint="";this.draftRevision=s.library.revision;return;}
+      const row=s.library.calibration_drafts?.find(d=>(!command.id||d.id===command.id)&&d.reference===command.value?.reference&&d.device===command.value?.device);
+      if(row&&row.reference===this.reference&&row.device===this.device){this.checkpoint=row.id;this.draftRevision=s.library.revision;}return;
+    }
+    if(command.id!==(this.selected||null))return;
+    if(command.op==="library_delete"){this.selected="";this.source=null;this.title="";this.points=[];this.curve=[];this.whitePoints=[];this.excludedCt=[];this.minimum=1;this.model=false;this.draftRevision=s.library.revision;return;}
     const selector=command.value?.selector as Binding|undefined,b=s.calibration_bindings?.[this.device];if(!selector||!b||selector.model!==b.model||selector.firmware!==b.firmware||selector.transport!==b.transport||(selector.device_id??null)!==(this.model?null:this.device))return;
-    const row=s.library.calibrations?.find(p=>(!command.id||p.id===command.id)&&p.selector.model===selector.model&&p.selector.firmware===selector.firmware&&p.selector.transport===selector.transport&&p.selector.device_id===selector.device_id);if(!row)return;this.selected=row.id;this.draftRevision=s.library.revision;}
+    const row=s.library.calibrations?.find(p=>(!command.id||p.id===command.id)&&p.selector.model===selector.model&&p.selector.firmware===selector.firmware&&p.selector.transport===selector.transport&&p.selector.device_id===selector.device_id);if(!row)return;this.selected=row.id;this.source={id:row.id,revision:row.revision};this.draftRevision=s.library.revision;}
   private get validExclusions(){const t=this.native(this.device);return this.excludedCt.every(r=>!!t&&rangeKeys.every(k=>Number.isInteger(r[k]))&&r.kelvin_min>=t.ct_min_kelvin!&&r.kelvin_min<=r.kelvin_max&&r.kelvin_max<=t.ct_max_kelvin!&&r.brightness_min>=1&&r.brightness_min<=r.brightness_max&&r.brightness_max<=100)&&new Set(this.excludedCt.map(r=>JSON.stringify(r))).size===this.excludedCt.length;}
-  private save(remove=false){const s=this.snapshot,b=s?.calibration_bindings?.[this.device],lib=s?.library;if(!s||!b||!lib||this.disabled||s.instance_id!==this.draftInstance||lib.revision!==this.draftRevision||(!remove&&(!this.validExclusions||!this.validAnchors)))return;
-    const value={name:this.title,selector:{...b,...(this.model?{}:{device_id:this.device})},points:this.points,brightness:this.curve,minimum:this.minimum/100,...(this.whitePoints.length?{white_points:this.whitePoints}:{}),...(this.excludedCt.length?{excluded_ct:this.excludedCt}:{})};
+  private save(remove=false){const s=this.snapshot,b=s?.calibration_bindings?.[this.device],lib=s?.library;if(!s||!b||!lib||this.disabled||s.instance_id!==this.draftInstance||lib.revision!==this.draftRevision||this.sourceConflict||(!remove&&(!this.validExclusions||!this.validAnchors)))return;
+    const value=this.profileValue(b);
     this.emit({op:remove?"library_delete":"library_save",kind:"calibrations",instance_id:s.instance_id,revision:this.draftRevision,id:this.selected||null,value:remove?null:value});}
   render(){const s=this.snapshot,lib=s?.library,b=s?.calibration_bindings?.[this.device],active=this.active;
     const lamps=this.lights.filter(l=>s?.calibration_bindings?.[l.id]&&(this.whiteMode||l.transport?.white_kelvin===undefined));
@@ -102,6 +129,8 @@ class CalibrationAssistant extends LitElement {
     const refStatus=this.transportState(active,this.reference),deviceStatus=this.transportState(active,this.device);
     const confirmed=!!accepted&&refStatus==="ready"&&deviceStatus==="ready";
     const stale=this.draftRevision!==lib?.revision||this.draftInstance!==s?.instance_id;
+    const storedDraft=lib?.calibration_drafts?.find(d=>d.id===this.checkpoint),pairDraft=lib?.calibration_drafts?.find(d=>d.reference===this.reference&&d.device===this.device);
+    const checkpointMismatch=!!storedDraft&&(storedDraft.reference!==this.reference||storedDraft.device!==this.device);
     const steps=this.guideSteps,remaining=steps.filter(step=>!step.recorded);
     return html`<p>Visual comparison — RGB or explicit native Kelvin reference. Compare sends real light commands only after pressing Start/Apply. Raw test targets bypass calibration. Stop the comparison in Running shows to restore originals. Other HA/LAN clients are not intercepted.</p>
     ${this.comparisons.length?html`<p>Running comparisons on the server — reopen without sending commands. Switching pairs resets the unsaved profile draft.</p>${this.comparisons.map(a=>html`<button ?disabled=${this.disabled} @click=${()=>this.resume(a.id)}>Resume comparison: ${a.devices.map(id=>this.lights.find(l=>l.id===id)?.name??id).join(" / ")}</button>`)}`:null}
@@ -125,6 +154,12 @@ class CalibrationAssistant extends LitElement {
     ${this.whitePoints.map((p,i)=>html`<div>${p.goal} K → ${typeof p.command==="number"?p.command+" K":hex(p.command)} <button @click=${()=>this.whitePoints=this.whitePoints.filter((_,j)=>i!==j)}>Remove white point</button></div>`)}
     ${this.points.map((p,i)=>html`<div>${hex(p.goal)} → ${hex(p.command)} <button @click=${()=>this.points=this.points.filter((_,j)=>i!==j)}>Remove colour point</button></div>`)}
     ${this.curve.map((p,i)=>html`<div>${p.goal*100}% → ${p.command*100}% <button @click=${()=>this.curve=this.curve.filter((_,j)=>i!==j)}>Remove brightness point</button></div>`)}
+    ${lib?.calibration_drafts?html`<details><summary>Saved calibration drafts · ${lib.calibration_drafts.length}</summary><p>Explicit checkpoints are inactive and do not send lamp commands. Reopen on another browser; review and apply the staged comparison separately. Saving an active profile is a separate action. ${lib.persistent?"Stored locally across engine restart.":"Volatile library — drafts lost on engine restart."}</p>
+    ${lib.calibration_drafts.map(d=>html`<button ?disabled=${this.disabled||!this.draftCompatible(d)} @click=${()=>this.reopen(d)}>Reopen draft: ${d.name} (${this.lights.find(l=>l.id===d.reference)?.name??d.reference} / ${this.lights.find(l=>l.id===d.device)?.name??d.device})</button>`)}
+    ${pairDraft&&!this.checkpoint?html`<p>Saved draft already exists for this pair; reopen it before updating.</p>`:null}
+    <button ?disabled=${this.disabled||stale||!!lib.fault||!this.valid||!this.title.trim()||!this.validAnchors||!this.validExclusions||checkpointMismatch|| (!!pairDraft&&!this.checkpoint)} @click=${()=>this.saveCheckpoint()}>Save inactive draft</button>
+    <button ?disabled=${this.disabled||stale||!!lib.fault||!this.checkpoint} @click=${()=>this.saveCheckpoint(true)}>Delete saved draft</button></details>`:null}
+    ${this.sourceConflict?html`<p role="alert">Source profile changed or was removed. Active profile save is blocked. Load the current active profile or start a new draft; the saved checkpoint is retained.</p>`:null}
     <label>Load existing profile<select aria-label="Load existing profile" .value=${this.selected} @change=${(e:Event)=>{const id=(e.target as HTMLSelectElement).value;if(id)this.load(id);else this.choose(this.device);}}><option value="">New profile</option>${profiles.map(p=>html`<option value=${p.id}>${p.name}</option>`)}</select></label>
     <label>Profile name<input .value=${this.title} @input=${(e:Event)=>this.title=(e.target as HTMLInputElement).value}></label>
     <label><input type="checkbox" .checked=${this.model} ?disabled=${!!this.selected} @change=${(e:Event)=>this.model=(e.target as HTMLInputElement).checked}> Reusable model / firmware / transport profile (otherwise this lamp only)</label>
@@ -135,10 +170,10 @@ class CalibrationAssistant extends LitElement {
     ${!this.validExclusions?html`<p role="alert">Complete ordered ranges within the enrolled native capability before saving.</p>`:null}`:null}
     <p>${lib?.persistent?"Owner-local persistent library":"Volatile library — profiles lost on restart"}. ${stale?"Library changed: reload the profile or start a new draft.":""} Stop ordinary shows before saving.</p>
     ${!this.validAnchors?html`<p role="alert">Resolve invalid anchors before saving: nonblack colours, ordered nondecreasing brightness and native white commands, and minimum not above the maximum output.</p>`:null}
-    <button ?disabled=${this.disabled||!b||!this.title.trim()||stale||!!lib?.fault||!this.validExclusions||!this.validAnchors||!Number.isFinite(this.minimum)||this.minimum<0||this.minimum>100} @click=${()=>this.save()}>Save calibration profile</button>
+    <button ?disabled=${this.disabled||!b||!this.title.trim()||stale||!!lib?.fault||!this.validExclusions||!this.validAnchors||this.sourceConflict||!Number.isFinite(this.minimum)||this.minimum<0||this.minimum>100} @click=${()=>this.save()}>Save calibration profile</button>
     <button ?disabled=${this.disabled||!this.valid||!!lib?.fault} @click=${()=>this.project()}>Calculate common-goal HA targets</button>
     ${this.projection&&this.projectionGoal===this.goalKey&&this.projection.instance_id===s?.instance_id&&this.projection.revision===lib?.revision?html`<label>Proposed HA scene entities<textarea aria-label="Common-goal HA targets" readonly rows="8" style="width:100%;box-sizing:border-box" .value=${JSON.stringify(Object.fromEntries(Object.entries(this.projection.targets).map(([id,value])=>[this.lights.find(l=>l.id===id)?.entity_id??id,value.ha])),null,2)}></textarea></label><p>Proposal only, not physical feedback or a scene write. Recalculate after editing the goal.</p>`:null}
-    <button ?disabled=${this.disabled||!this.selected||stale} @click=${()=>this.save(true)}>Delete calibration profile</button>`;
+    <button ?disabled=${this.disabled||!this.selected||stale||this.sourceConflict} @click=${()=>this.save(true)}>Delete calibration profile</button>`;
   }
   static styles=css`:host{display:block;min-width:0}.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));gap:12px}label{display:block;margin:8px 0}select,input:not([type=checkbox]){display:block;width:100%;box-sizing:border-box}button,input,select{font:inherit;min-height:44px;color:var(--primary-text-color);background:var(--card-background-color);border:1px solid var(--divider-color);border-radius:6px;padding:6px}button{margin:4px}button:disabled{opacity:.5}.guide{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr));gap:4px}.guide button{margin:0}progress{width:100%}summary{cursor:pointer;padding:8px 0}input[type=color]{padding:4px}p{color:var(--secondary-text-color)}`;
 }

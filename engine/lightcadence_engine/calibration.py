@@ -7,6 +7,7 @@ manual native state never pass through this correction.
 """
 from dataclasses import dataclass
 from math import isfinite
+from uuid import UUID
 from .effects import LightTarget, KelvinTarget, linear_channel
 
 
@@ -232,3 +233,38 @@ def raw_targets(value, devices):
         result[device] = (KelvinTarget(1,1,1,level,kelvin(item["kelvin"])) if "kelvin" in item
                           else LightTarget(*rgb(item["rgb"]), level))
     return result
+
+
+
+DRAFT_FIELDS = ("name", "reference", "device", "reference_binding", "profile", "targets", "source")
+
+
+def decode_draft(value):
+    """Inactive checkpoint: validate content, never compile it as a correction."""
+    if not isinstance(value, dict) or set(value) != set(DRAFT_FIELDS):
+        raise ValueError("invalid calibration draft fields")
+    ref, device = value["reference"], value["device"]
+    if (not all(isinstance(d, str) and d.strip() for d in (ref, device)) or ref == device):
+        raise ValueError("distinct draft lamps required")
+    binding = value["reference_binding"]
+    selector(binding)
+    if "device_id" in binding:
+        raise ValueError("invalid reference binding")
+    profile = value["profile"]
+    Correction.decode(profile)
+    if value["name"] != profile["name"] or not isinstance(value["name"], str):
+        raise ValueError("draft name must match profile")
+    if profile["selector"].get("device_id", device) != device:
+        raise ValueError("draft device binding mismatch")
+    if any(len(profile.get(key, [])) > 256 for key in ("points", "brightness", "white_points", "excluded_ct")):
+        raise ValueError("draft anchor limit exceeded")
+    targets = raw_targets(value["targets"], (ref, device))
+    if any(t.brightness <= 0 for t in targets.values()):
+        raise ValueError("positive comparison brightness required")
+    source = value["source"]
+    if source is not None:
+        if (not isinstance(source, dict) or set(source) != {"id", "revision"}
+                or not isinstance(source["id"], str) or str(UUID(source["id"])) != source["id"]
+                or type(source["revision"]) is not int or source["revision"] < 1):
+            raise ValueError("invalid draft source revision")
+    return targets

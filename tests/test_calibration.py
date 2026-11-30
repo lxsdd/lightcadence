@@ -342,3 +342,50 @@ class NativeCtExclusionTests(unittest.IsolatedAsyncioTestCase):
             end=await runtime.command(dict(op="stop",session_id=state["sessions"][0]["id"],revision=state["sessions"][0]["revision"]))
             self.assertEqual(end["sessions"][0]["phase"],"stopped")
         finally: await runtime.close()
+
+
+class CalibrationDraftTests(unittest.IsolatedAsyncioTestCase):
+    async def test_inactive_checkpoint_migration_persistence_and_cas(self):
+        import json
+        from pathlib import Path
+        class NoIO(Authority):
+            async def read(self,p): raise AssertionError("draft may not read lamp")
+            async def write(self,p,s): raise AssertionError("draft may not write lamp")
+        profiles=[ChromaProfile(d,d,"synthetic","test","127.0.0.1",0,port)
+                  for d,port in (("a",10001),("b",10002))]
+        runtime=PhysicalRuntime(profiles,NoIO(),enabled=True,transport_factory=lambda p,c:Adapter(p))
+        with tempfile.TemporaryDirectory() as path:
+            try:
+                legacy={"schema_version":1,"revision":0,"zones":[],"scenes":[],"floorplans":[],"calibrations":[]}
+                Path(path,"library-v1.json").write_text(json.dumps(legacy))
+                runtime.library.close()
+                runtime.library=ProjectLibrary(path)
+                self.assertEqual(runtime.library.snapshot()["calibration_drafts"],[])
+                profile={**VALUE,"selector":{**BIND,"device_id":"b"}}
+                raw={"rgb":[255,100,0],"brightness":.5}
+                value=dict(name=profile["name"],reference="a",device="b",reference_binding=BIND,
+                           profile=profile,targets={"a":raw,"b":raw},source=None)
+                body=dict(op="library_save",kind="calibration_drafts",id=None,revision=0,value=value)
+                state=await runtime.command(body)
+                draft=state["library"]["calibration_drafts"][0]
+                self.assertEqual(state["library"]["calibrations"],[])
+                self.assertEqual(runtime.manager.snapshots(),())
+                self.assertIsNone(runtime.correction("b"))
+                with self.assertRaises(StaleRevision): await runtime.command(body)
+                for bad in ({**value,"reference_binding":{**BIND,"firmware":"wrong"}},
+                            {**value,"device":"a"}, {**value,"source":{"id":"not-uuid","revision":1}}):
+                    with self.assertRaises(ValueError):
+                        await runtime.command({**body,"revision":1,"value":bad})
+                with self.assertRaises(ValueError): await runtime.command({**body,"revision":1})
+                await runtime.command({**body,"id":draft["id"],"revision":1})
+                snapshot=runtime.library.snapshot();runtime.library.close()
+                runtime.library=ProjectLibrary(path)
+                self.assertEqual(runtime.library.snapshot(),snapshot)
+                self.assertIsNone(runtime.correction("b"))
+                # Explicit activation is independent of the stored draft.
+                await runtime.command(dict(op="library_save",kind="calibrations",id=None,revision=2,value=profile))
+                self.assertIsNotNone(runtime.correction("b"))
+                await runtime.command(dict(op="library_delete",kind="calibration_drafts",id=draft["id"],revision=3,value=None))
+                self.assertEqual(runtime.library.snapshot()["calibration_drafts"],[])
+                self.assertIsNotNone(runtime.correction("b"))
+            finally: await runtime.close()

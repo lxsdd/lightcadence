@@ -5,7 +5,7 @@ from time import monotonic
 from uuid import uuid4
 
 from .effects import LightTarget, KelvinTarget, linear_channel, decode_effect, Effect, EffectKind
-from .calibration import compile_profiles, raw_targets, selector, supports_native_white, validate_raw, Correction, native_ct_command
+from .calibration import compile_profiles, raw_targets, selector, supports_native_white, validate_raw, Correction, native_ct_command, decode_draft
 from .sessions import DeviceState, Phase, SessionManager, StopPolicy
 from .enrollment import PhysicalSessions
 from .audio import AudioHub
@@ -158,6 +158,23 @@ class PreviewRuntime:
                 if (any(s.phase is not Phase.STOPPED for s in self.manager.snapshots())
                         or getattr(physical, "_reserved", set()) or getattr(journal, "records", {})):
                     raise ValueError("stop shows and resolve recovery before editing related light placements")
+        if body.get("kind") == "calibration_drafts":
+            fields(body, ("op", "revision", "kind", "id", "value"))
+            if not hasattr(self, "physical"):
+                raise ValueError("drafts require enrolled physical candidate")
+            if body["op"] == "library_save":
+                value = body["value"]
+                targets = decode_draft(value)
+                self.validate_primary_devices(list(targets))
+                ref, device = value["reference"], value["device"]
+                sel = value["profile"]["selector"]
+                if (self.device_bindings.get(ref) != value["reference_binding"] or
+                        self.device_bindings.get(device) != {k:v for k,v in sel.items() if k != "device_id"}):
+                    raise ValueError("draft enrollment binding changed")
+                for d, target in targets.items():
+                    validate_raw(target, self.device_transports[d])
+                # Draft content is deliberately inactive; full native profile
+                # capability validation still happens on explicit profile save.
         if body.get("kind") == "calibrations":
             # No ordinary running show may change calibration under its feet.
             # Raw comparisons are explicitly exempt because they bypass correction.

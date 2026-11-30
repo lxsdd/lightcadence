@@ -96,6 +96,9 @@ def validate_preview_selection(hass, payload):
                 devices.extend([f.get("device_id"), *related])
         if not devices:
             return
+    elif payload.get("op") == "library_save" and payload.get("kind") == "calibration_drafts":
+        value = payload.get("value")
+        devices = [value.get("reference"), value.get("device")] if isinstance(value, dict) else None
     elif payload.get("op") == "library_save" and payload.get("kind") == "calibrations":
         value = payload.get("value")
         sel = value.get("selector") if isinstance(value, dict) else None

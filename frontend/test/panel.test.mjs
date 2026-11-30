@@ -619,7 +619,7 @@ try {
       await customElements.whenDefined("lightcadence-panel");
       const panel=document.querySelector("lightcadence-panel");
       const binding={model:"synthetic",firmware:"1",transport:"chroma_v2"};
-      const state={schema_version:1,instance_id:"calibration",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a","b"],sessions:[],targets:{},calibration_bindings:{a:{...binding,transport:"yeelight_tcp"},b:binding},library:{revision:0,zones:[],scenes:[],calibrations:[],persistent:true,fault:false}};
+      const state={schema_version:1,instance_id:"calibration",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a","b"],sessions:[],targets:{},calibration_bindings:{a:{...binding,transport:"yeelight_tcp"},b:binding},library:{revision:0,zones:[],scenes:[],calibrations:[],calibration_drafts:[],persistent:true,fault:false}};
       window.calibrationCalls=[];window.calibrationState=state;state.transport_status={};
       const linear=v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;};
       panel.hass={callWS:async msg=>{
@@ -629,7 +629,8 @@ try {
           if(p.op==="calibration_adjust"){state.sessions[0].revision++;state.sessions[0].generation++;}
           if(p.op==="calibration_start"||p.op==="calibration_adjust")state.sessions[0].comparison.targets=Object.fromEntries(Object.entries(p.targets).map(([id,t])=>[id,t.kelvin?{red:1,green:1,blue:1,brightness:t.brightness,kelvin:t.kelvin}:{red:linear(t.rgb[0]),green:linear(t.rgb[1]),blue:linear(t.rgb[2]),brightness:t.brightness}]));
           if(p.op==="calibration_start"||p.op==="calibration_adjust"){const a=state.sessions[0];state.transport_status=Object.fromEntries(a.devices.map(id=>[id,{session_id:a.id,generation:a.generation,outcome:"submitted_unverified"}]));if(p.op==="calibration_adjust")state.transport_status.b.generation--;}
-          if(p.op==="library_save"){state.library.revision++;state.library.calibrations=[{id:"profile",revision:1,...p.value}];}
+          if(p.op==="library_save"){state.library.revision++;if(p.kind==="calibration_drafts"){state.library.calibration_drafts=[{id:"draft",revision:1,...p.value}];}else{state.library.calibrations=[{id:"profile",revision:(state.library.calibrations[0]?.revision??0)+1,...p.value}];}}
+          if(p.op==="library_delete"&&p.kind==="calibration_drafts"){state.library.revision++;state.library.calibration_drafts=[];}
           if(p.op==="calibration_project")return {...structuredClone(state),calibration_projection:{instance_id:"calibration",revision:state.library.revision,targets:{a:{ha:{state:"on",rgb_color:[255,255,255],brightness:128},native:{}},b:{ha:{state:"on",rgb_color:[240,245,255],brightness:128},native:{}}}}};
           if(p.op==="stop"){state.sessions=[];}
         }return structuredClone(state);
@@ -728,6 +729,29 @@ try {
     assert.equal(await page.getByLabel("Calibration goal Kelvin",{exact:true}).inputValue(),"4600");
     assert.equal(await page.getByLabel("Calibration command colour",{exact:true}).inputValue(),rgbSeed);
     assert.equal(await page.evaluate(()=>window.calibrationCalls.length),beforeWhiteGuide);
+    await page.getByLabel("Profile name",{exact:true}).fill("Incomplete warm profile");
+    await page.getByText("Saved calibration drafts · 0",{exact:true}).click();
+    await page.getByRole("button",{name:"Save inactive draft",exact:true}).click();
+    await page.getByText("Library updated — no lamp commands sent",{exact:true}).waitFor();
+    await page.getByText("Saved calibration drafts · 1",{exact:true}).waitFor();
+    const checkpoint=await page.evaluate(()=>window.calibrationCalls.at(-1));
+    assert.equal(checkpoint.kind,"calibration_drafts");assert.equal(checkpoint.value.targets.a.kelvin,4600);
+    assert.deepEqual(checkpoint.value.profile.points,[{goal:[255,176,112],command:[255,176,112]}]);
+    const afterSave=await page.evaluate(()=>window.calibrationCalls.length);
+    await page.evaluate(()=>{const old=document.querySelector("lightcadence-panel");const panel=document.createElement("lightcadence-panel");panel.hass=old.hass;old.replaceWith(panel);});
+    await page.getByText("Connected",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Open calibration assistant"}).click();
+    await page.getByText("Saved calibration drafts · 1",{exact:true}).click();
+    await page.getByRole("button",{name:"Reopen draft: Incomplete warm profile (Lamp a / Lamp b)",exact:true}).click();
+    assert.equal(await page.getByLabel("Calibration goal Kelvin",{exact:true}).inputValue(),"4600");
+    assert.equal(await page.getByLabel("Profile name",{exact:true}).inputValue(),"Incomplete warm profile");
+    await page.getByText("Colour anchors: 1; brightness anchors: 0; white anchors: 0",{exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>window.calibrationCalls.length),afterSave);
+    await page.getByRole("button",{name:"Save inactive draft",exact:true}).click();
+    await page.getByText("Library updated — no lamp commands sent",{exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>window.calibrationCalls.at(-1).id),"draft");
+    await page.getByRole("button",{name:"Delete saved draft",exact:true}).click();
+    await page.getByText("Saved calibration drafts · 0",{exact:true}).waitFor();
     assert.deepEqual(errors,[]);
     await page.close();
   });

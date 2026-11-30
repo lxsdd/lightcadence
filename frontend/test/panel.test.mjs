@@ -552,7 +552,7 @@ try {
     await page.evaluate(async()=>{
       await customElements.whenDefined("lightcadence-panel");
       const el=document.querySelector("lightcadence-panel");window.sceneReviewCalls=[];
-      const state={schema_version:1,instance_id:"review",output_mode:"physical_candidate",physical_output_enabled:true,sessions:[],targets:{},library:{revision:0,zones:[],scenes:[],persistent:true,fault:false}};
+      const state={schema_version:1,instance_id:"review",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a","b"],sessions:[],targets:{},library:{revision:0,zones:[],scenes:[],persistent:true,fault:false}};
       window.sceneReviewComplete=false;
       el.hass={callWS:async msg=>{
         if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["entry"],physical_output_enabled:true,lights:["a","b"].map(id=>({id,name:"Lamp "+id,entity_id:"light."+id,available:true,area_id:null}))};

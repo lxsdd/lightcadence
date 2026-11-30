@@ -271,6 +271,10 @@ class MixedStatePort:
     def __init__(self, yeelight, tuya):
         self.yeelight, self.tuya = yeelight, tuya
 
+    def set_ct_guard(self, guard):
+        if self.yeelight is not None:
+            self.yeelight.set_ct_guard(guard)
+
     def port(self, profile):
         return self.tuya if profile.transport == "tuya_v35" else self.yeelight
 

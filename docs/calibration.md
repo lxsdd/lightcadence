@@ -89,3 +89,8 @@ refused; an unconfirmed restore retains ownership. No external HA/LAN clients
 are intercepted. Stop a flickering comparison immediately; do not intentionally
 reproduce unsafe combinations. Actual native BLE support and real hardware
 qualification require a separate approved integration and evidence.
+
+The original TCP state transaction also guards an energizing intermediate
+`set_scene` during an OFF restore. If the excluded attributes differ, that
+transaction returns unconfirmed rather than briefly energizing the excluded
+combination. A pure power-off of already matching attributes remains allowed.

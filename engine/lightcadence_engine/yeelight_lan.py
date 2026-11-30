@@ -195,6 +195,10 @@ class YeelightLanStatePort:
         self._bindings = {b.profile.device_id: b for b in bindings}
         self._locks = {d: asyncio.Lock() for d in self._bindings}
         self._timeout = timeout
+        self._ct_allowed = None
+
+    def set_ct_guard(self, guard):
+        self._ct_allowed = guard
 
     def _binding(self, profile):
         b = self._bindings.get(profile.device_id)
@@ -247,6 +251,10 @@ class YeelightLanStatePort:
                 # Do not flash an already-off lamp to change hidden attributes.
                 return False
             if state.power or current.target != state.target or current.kelvin != state.kelvin:
+                # An OFF target can still require set_scene first. Guard the
+                # actual energizing command, not just the final power flag.
+                if params[0] == "ct" and self._ct_allowed is not None and not self._ct_allowed(profile.device_id, (params[1], params[2])):
+                    return False
                 await conn.apply("set_scene", params)
             if not state.power:
                 await conn.apply("set_power", ["off", "sudden", 0])

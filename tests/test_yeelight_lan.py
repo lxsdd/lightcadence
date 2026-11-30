@@ -404,6 +404,34 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([m for m, _ in self.commands if m != "get_prop"],
                          ["set_scene", "set_power"])
 
+    async def test_excluded_ct_never_energizes_for_off_restore(self):
+        from engine.lightcadence_engine.sessions import DeviceState
+        from engine.lightcadence_engine.effects import LightTarget
+        profile = ChromaProfile("dual", "ha-dual", "synthetic", "1",
+                                "127.0.0.1", 1., self.tcp_port,
+                                "yeelight_tcp", None, 2700, 6500)
+        binding = LanBinding(profile, "0x1234", self.tcp_port,
+                             self.discovery.get_extra_info("sockname")[1])
+        runtime = compose_lan_candidate([binding], enabled=True, timeout=.5)
+        try:
+            value = {"name":"Synthetic exclusion","selector":{"model":"synthetic",
+                     "firmware":"1","transport":"yeelight_tcp"},"points":[],"brightness":[],
+                     "minimum":0,"excluded_ct":[{"kelvin_min":3100,"kelvin_max":3100,
+                                                  "brightness_min":25,"brightness_max":25}]}
+            await runtime.command(dict(op="library_save",kind="calibrations",id=None,
+                                       revision=0,value=value))
+            port = runtime.physical._adapters["dual"].state_port
+            target = DeviceState(False, LightTarget(1,1,1,.25),3100)
+            self.assertFalse(await port.write(profile,target))
+            self.assertTrue(all(m == "get_prop" for m, _ in self.commands))
+            # Pure power-off is still possible if the unsafe state is already
+            # present; no set_scene is allowed to reproduce that state.
+            self.properties[:4] = ["on","25","3100","2"]
+            self.assertTrue(await port.write(profile,target))
+            self.assertEqual([m for m,_ in self.commands if m != "get_prop"],["set_power"])
+        finally:
+            await runtime.close()
+
     async def test_explicit_composition_and_duplicate_identity(self):
         with self.assertRaises(ValueError):
             compose_lan_candidate([self.binding])

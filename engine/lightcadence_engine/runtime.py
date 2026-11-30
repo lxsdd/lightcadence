@@ -365,6 +365,8 @@ class PhysicalRuntime(PreviewRuntime):
                 if p.dual_mode else {})} for p in profiles}
         self.physical.output.frame_allowed = self.output_allowed
         self.physical.state_allowed = self.state_allowed
+        if hasattr(state_port, "set_ct_guard"):
+            state_port.set_ct_guard(self.ct_allowed)
         for adapter in self.physical._adapters.values():
             adapter.state_allowed = self.state_allowed
 

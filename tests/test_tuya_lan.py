@@ -98,6 +98,9 @@ class TuyaTests(unittest.IsolatedAsyncioTestCase):
             runtime.tick()
             await runtime.physical.output.drain()
             self.assertEqual(len(peer.writes), 1)
+            metrics = runtime.state()["transport_metrics"]["tuya"]
+            self.assertEqual((metrics["submitted"], metrics["deduplicated"]), (1, 1))
+            self.assertEqual(runtime.state()["transport_status"]["tuya"]["outcome"], "deduplicated_unverified")
             session = state["sessions"][0]
             end = await runtime.command({"op": "stop", "session_id": session["id"],
                                          "revision": session["revision"]})

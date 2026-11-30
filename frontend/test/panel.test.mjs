@@ -620,14 +620,15 @@ try {
       const panel=document.querySelector("lightcadence-panel");
       const binding={model:"synthetic",firmware:"1",transport:"chroma_v2"};
       const state={schema_version:1,instance_id:"calibration",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a","b"],sessions:[],targets:{},calibration_bindings:{a:binding,b:binding},library:{revision:0,zones:[],scenes:[],calibrations:[],persistent:true,fault:false}};
-      window.calibrationCalls=[];
+      window.calibrationCalls=[];window.calibrationState=state;state.transport_status={};
       const linear=v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;};
       panel.hass={callWS:async msg=>{
         if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["entry"],physical_output_enabled:true,lights:["a","b"].map(id=>({id,name:"Lamp "+id,entity_id:"light."+id,available:true,area_id:null,...(id==="a"?{transport:{kind:"yeelight_tcp",ct_min_kelvin:2700,ct_max_kelvin:6500}}:{})}))};
         if(msg.payload){const p=msg.payload;window.calibrationCalls.push(structuredClone(p));
-          if(p.op==="calibration_start")state.sessions=[{id:"compare",zone_id:"Calibration comparison",phase:"running",revision:1,devices:p.devices,effect:{kind:"static"},comparison:{reference:p.reference,targets:{}}}];
-          if(p.op==="calibration_adjust")state.sessions[0].revision++;
+          if(p.op==="calibration_start")state.sessions=[{id:"compare",zone_id:"Calibration comparison",phase:"running",revision:1,generation:1,devices:p.devices,effect:{kind:"static"},comparison:{reference:p.reference,targets:{}}}];
+          if(p.op==="calibration_adjust"){state.sessions[0].revision++;state.sessions[0].generation++;}
           if(p.op==="calibration_start"||p.op==="calibration_adjust")state.sessions[0].comparison.targets=Object.fromEntries(Object.entries(p.targets).map(([id,t])=>[id,t.kelvin?{red:1,green:1,blue:1,brightness:t.brightness,kelvin:t.kelvin}:{red:linear(t.rgb[0]),green:linear(t.rgb[1]),blue:linear(t.rgb[2]),brightness:t.brightness}]));
+          if(p.op==="calibration_start"||p.op==="calibration_adjust"){const a=state.sessions[0];state.transport_status=Object.fromEntries(a.devices.map(id=>[id,{session_id:a.id,generation:a.generation,outcome:"submitted_unverified"}]));if(p.op==="calibration_adjust")state.transport_status.b.generation--;}
           if(p.op==="library_save"){state.library.revision++;state.library.calibrations=[{id:"profile",revision:1,...p.value}];}
           if(p.op==="calibration_project")return {...structuredClone(state),calibration_projection:{instance_id:"calibration",revision:state.library.revision,targets:{a:{ha:{state:"on",rgb_color:[255,255,255],brightness:128},native:{}},b:{ha:{state:"on",rgb_color:[240,245,255],brightness:128},native:{}}}}};
           if(p.op==="stop"){state.sessions=[];}
@@ -642,7 +643,13 @@ try {
     await page.getByRole("button",{name:"Apply comparison targets",exact:true}).waitFor();
     await page.getByLabel("Calibration command colour",{exact:true}).fill("#f0f5ff");
     await page.getByRole("button",{name:"Apply comparison targets",exact:true}).click();
-    await page.getByText("Engine targets accepted — visually check both lamps before recording.",{exact:true}).waitFor();
+    await page.getByText("Waiting for current-generation transport submission — recording blocked.",{exact:true}).waitFor();
+    assert.equal(await page.getByRole("button",{name:"Record colour point",exact:true}).isDisabled(),true);
+    await page.evaluate(()=>{const s=window.calibrationState;s.transport_status.b={session_id:"compare",generation:s.sessions[0].generation,outcome:"transport_error"};});
+    await page.getByText("Transport error — recording blocked. Inspect both lamps and stop safely.",{exact:true}).waitFor();
+    assert.equal(await page.getByRole("button",{name:"Record brightness point",exact:true}).isDisabled(),true);
+    await page.evaluate(()=>{window.calibrationState.transport_status.b.outcome="deduplicated_unverified";});
+    await page.getByText("Transport submitted — visually check both lamps before recording.",{exact:true}).waitFor();
     await page.getByRole("button",{name:"Record colour point",exact:true}).click();
     await page.getByRole("button",{name:"Record brightness point",exact:true}).click();
     await page.getByLabel("Profile name",{exact:true}).fill("Visual correction");
@@ -662,7 +669,7 @@ try {
     await page.getByText("Connected",{exact:true}).waitFor();
     await page.getByRole("button",{name:"Open calibration assistant"}).click();
     await page.getByRole("button",{name:"Resume comparison: Lamp a / Lamp b",exact:true}).click();
-    await page.getByText("Engine targets accepted — visually check both lamps before recording.",{exact:true}).waitFor();
+    await page.getByText("Transport submitted — visually check both lamps before recording.",{exact:true}).waitFor();
     assert.equal(await page.getByLabel("Calibration command colour",{exact:true}).inputValue(),"#f0f5ff");
     assert.equal(await page.evaluate(()=>window.calibrationCalls.length),beforeReconnect);
     await page.getByLabel("Load existing profile",{exact:true}).selectOption("profile");
@@ -678,7 +685,7 @@ try {
     await page.getByLabel("Native Kelvin comparison",{exact:true}).check();
     await page.getByLabel("Calibration reference",{exact:true}).selectOption("a");
     await page.getByRole("button",{name:"Start comparison",exact:true}).click();
-    await page.getByText("Engine targets accepted — visually check both lamps before recording.",{exact:true}).waitFor();
+    await page.getByText("Transport submitted — visually check both lamps before recording.",{exact:true}).waitFor();
     await page.getByRole("button",{name:"Record white point",exact:true}).click();
     await page.getByText("white anchors: 1",{exact:false}).waitFor();
     const white=await page.evaluate(()=>window.calibrationCalls.at(-1));

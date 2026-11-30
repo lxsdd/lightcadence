@@ -239,3 +239,42 @@ class WhiteSceneTests(unittest.IsolatedAsyncioTestCase):
                     await runtime.command(body)
             self.assertEqual(runtime.manager.snapshots(),())
         finally: await runtime.close()
+
+
+class ComparisonTransportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_comparison_generation_status_never_claims_optical_confirmation(self):
+        class SwitchableAdapter(Adapter):
+            def __init__(self,p):
+                super().__init__(p)
+                self.fail = False
+            async def send_frame(self, frame):
+                if self.fail:
+                    raise OSError("synthetic disconnected transport")
+                await super().send_frame(frame)
+        profiles=[ChromaProfile(d,d,"synthetic","test","127.0.0.1",0,port)
+                  for d,port in (("a",10001),("b",10002))]
+        runtime=PhysicalRuntime(profiles,Authority(),enabled=True,
+                                transport_factory=lambda p,c:SwitchableAdapter(p))
+        try:
+            raw={"rgb":[255,100,0],"brightness":.5}
+            start=dict(op="calibration_start",request_id="compare",devices=["a","b"],
+                       reference="a",targets={"a":raw,"b":raw})
+            state=await runtime.command(start)
+            session=state["sessions"][0]
+            self.assertEqual(state["transport_status"],{})
+            await runtime.physical.output.drain()
+            self.assertEqual({v["outcome"] for v in runtime.state()["transport_status"].values()},
+                             {"submitted_unverified"})
+            runtime.physical._adapters["b"].transport.fail=True
+            adjust=dict(op="calibration_adjust",session_id=session["id"],revision=session["revision"],
+                        targets={"a":raw,"b":{"rgb":[220,120,10],"brightness":.4}})
+            state=await runtime.command(adjust)
+            self.assertEqual(state["transport_status"],{})
+            await runtime.physical.output.drain()
+            status=runtime.state()["transport_status"]
+            self.assertEqual(status["a"]["outcome"],"submitted_unverified")
+            self.assertEqual(status["b"]["outcome"],"transport_error")
+            self.assertEqual(status["b"]["generation"],state["sessions"][0]["generation"])
+            self.assertFalse(runtime.state()["hardware_qualified"])
+        finally:
+            await runtime.close()

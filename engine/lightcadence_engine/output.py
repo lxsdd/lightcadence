@@ -15,8 +15,12 @@ from .sessions import Frame, Phase, SessionManager, SessionSnapshot, StaleRevisi
 
 
 class Adapter(Protocol):
-    async def send_frame(self, frame: Frame) -> None:
-        """Return after transport submission, not after verified light output."""
+    async def send_frame(self, frame: Frame) -> bool | None:
+        """False for native duplicate suppression; True/None for submission.
+
+        Neither outcome verifies physical light output. None preserves the
+        existing adapter contract for transports that always submit.
+        """
 
     async def apply_stop(self, intent: StopIntent) -> bool:
         """Return True only for a positively confirmed stop/restore operation."""
@@ -52,6 +56,7 @@ class OutputStatus:
 @dataclass(slots=True)
 class TransportMetrics:
     submitted: int = 0
+    deduplicated: int = 0
     errors: int = 0
     prepare_errors: int = 0
     stop_unconfirmed: int = 0
@@ -159,14 +164,18 @@ class OutputCoordinator:
                 return
             started = self.clock()
             try:
-                await profile.adapter.send_frame(frame)
+                submitted = await profile.adapter.send_frame(frame)
             except Exception:
                 self._metrics[device].errors += 1
                 outcome = "transport_error"
             else:
-                self._metrics[device].record_submission(
-                    max(0., self.clock() - started), max(0., started - frame.target_time))
-                outcome = "submitted_unverified"
+                if submitted is False:
+                    self._metrics[device].deduplicated += 1
+                    outcome = "deduplicated_unverified"
+                else:
+                    self._metrics[device].record_submission(
+                        max(0., self.clock() - started), max(0., started - frame.target_time))
+                    outcome = "submitted_unverified"
             # An old completed send must not become current-session telemetry.
             if self.manager.owner(device) == frame.session_id:
                 snapshot = self.manager.snapshot(frame.session_id)

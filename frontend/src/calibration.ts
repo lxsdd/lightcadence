@@ -7,8 +7,9 @@ export type CalibrationRow={id:string;name:string;selector:Binding;points:Point[
 type Raw=({rgb:number[]}|{kelvin:number})&{brightness:number};
 type Target={red:number;green:number;blue:number;brightness:number;kelvin?:number};
 type Comparison={reference:string;targets:Record<string,Target>};
-type Session={id:string;phase:string;revision:number;devices:string[];comparison?:Comparison};
-type Snap={instance_id:string;calibration_bindings?:Record<string,Binding>;sessions:Session[];library?:{revision:number;calibrations?:CalibrationRow[];fault:boolean;persistent:boolean}};
+type Session={id:string;phase:string;revision:number;generation?:number;devices:string[];comparison?:Comparison};
+export type TransportStatus={session_id:string;generation:number;outcome:string;sequence?:number|null};
+type Snap={transport_status?:Record<string,TransportStatus>;instance_id:string;calibration_bindings?:Record<string,Binding>;sessions:Session[];library?:{revision:number;calibrations?:CalibrationRow[];fault:boolean;persistent:boolean}};
 type Lamp={id:string;name:string;entity_id?:string;transport?:{kind?:string;white_kelvin?:number;ct_min_kelvin?:number;ct_max_kelvin?:number}|null};
 export type Projection={instance_id:string;revision:number;targets:Record<string,{ha:Record<string,unknown>;native:Record<string,unknown>}>};
 export type CalibrationCommand=
@@ -34,6 +35,11 @@ class CalibrationAssistant extends LitElement {
   private get valid(){return !!this.reference&&!!this.device&&this.reference!==this.device&&[this.level,this.outLevel].every(v=>Number.isFinite(v)&&v>=1&&v<=100)&&(!this.whiteMode||(this.inRange(this.reference,this.goalKelvin)&&(!this.native(this.device)||this.inRange(this.device,this.outKelvin))));}
   private get targets():Record<string,Raw>{return {[this.reference]:{...(this.whiteMode?{kelvin:this.goalKelvin}:{rgb:rgb(this.goal)}),brightness:this.level/100},[this.device]:{...(this.whiteMode&&this.native(this.device)?{kelvin:this.outKelvin}:{rgb:rgb(this.command)}),brightness:this.outLevel/100}};}
   private matchesTarget(t:Target|undefined,raw:Raw){return !!t&&Math.abs(t.brightness-raw.brightness)<1e-8&&("kelvin" in raw?t.kelvin===raw.kelvin:t.kelvin===undefined&&toHex(t)===hex(raw.rgb));}
+  private transportState(a:Session|undefined,id:string){
+    const status=this.snapshot?.transport_status?.[id];
+    if(!a||!status||a.generation===undefined||status.session_id!==a.id||status.generation!==a.generation)return "pending";
+    return status.outcome==="submitted_unverified"||status.outcome==="deduplicated_unverified"?"ready":"error";
+  }
   private compare(){const s=this.snapshot;if(!s||!this.valid||this.disabled)return;const a=this.active;
     if(a)this.emit({op:"calibration_adjust",instance_id:s.instance_id,session_id:a.id,revision:a.revision,targets:this.targets});
     else this.emit({op:"calibration_start",instance_id:s.instance_id,request_id:Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join(""),devices:[this.reference,this.device],reference:this.reference,targets:this.targets});}
@@ -54,7 +60,9 @@ class CalibrationAssistant extends LitElement {
   render(){const s=this.snapshot,lib=s?.library,b=s?.calibration_bindings?.[this.device],active=this.active;
     const lamps=this.lights.filter(l=>s?.calibration_bindings?.[l.id]&&(this.whiteMode||l.transport?.white_kelvin===undefined));
     const profiles=(lib?.calibrations??[]).filter(p=>b&&p.selector.model===b.model&&p.selector.firmware===b.firmware&&p.selector.transport===b.transport&&(!p.selector.device_id||p.selector.device_id===this.device));
-    const confirmed=active?.comparison&&this.matchesTarget(active.comparison.targets[this.reference],this.targets[this.reference])&&this.matchesTarget(active.comparison.targets[this.device],this.targets[this.device]);
+    const accepted=active?.comparison&&this.matchesTarget(active.comparison.targets[this.reference],this.targets[this.reference])&&this.matchesTarget(active.comparison.targets[this.device],this.targets[this.device]);
+    const refStatus=this.transportState(active,this.reference),deviceStatus=this.transportState(active,this.device);
+    const confirmed=!!accepted&&refStatus==="ready"&&deviceStatus==="ready";
     const stale=this.draftRevision!==lib?.revision||this.draftInstance!==s?.instance_id;
     return html`<p>Visual comparison — RGB or explicit native Kelvin reference. Compare sends real light commands only after pressing Start/Apply. Raw test targets bypass calibration. Stop the comparison in Running shows to restore originals. Other HA/LAN clients are not intercepted.</p>
     ${this.comparisons.length?html`<p>Running comparisons on the server — reopen without sending commands. Switching pairs resets the unsaved profile draft.</p>${this.comparisons.map(a=>html`<button ?disabled=${this.disabled} @click=${()=>this.resume(a.id)}>Resume comparison: ${a.devices.map(id=>this.lights.find(l=>l.id===id)?.name??id).join(" / ")}</button>`)}`:null}
@@ -66,7 +74,8 @@ class CalibrationAssistant extends LitElement {
     <label>Reference brightness (%)<input type="number" min="1" max="100" .value=${String(this.level)} @input=${(e:Event)=>this.level=(e.target as HTMLInputElement).valueAsNumber}></label>
     <label>Adjusted brightness (%)<input type="number" min="1" max="100" .value=${String(this.outLevel)} @input=${(e:Event)=>this.outLevel=(e.target as HTMLInputElement).valueAsNumber}></label></div>
     <button ?disabled=${this.disabled||!this.valid} @click=${()=>this.compare()}>${active?"Apply comparison targets":"Start comparison"}</button>
-    <p>${confirmed?"Engine targets accepted — visually check both lamps before recording.":"Apply the current targets before recording."}</p>
+    <p role="status">${confirmed?"Transport submitted — visually check both lamps before recording.":!accepted?"Apply the current targets before recording.":refStatus==="error"||deviceStatus==="error"?"Transport error — recording blocked. Inspect both lamps and stop safely.":"Waiting for current-generation transport submission — recording blocked."}</p>
+    ${active?html`<p>Reference transport: ${refStatus}; comparison transport: ${deviceStatus}. No optical confirmation.</p>`:null}
     ${this.whiteMode?html`<button ?disabled=${this.disabled||!confirmed} @click=${()=>{const a={goal:this.goalKelvin,command:this.native(this.device)?this.outKelvin:rgb(this.command)};this.whitePoints=[...this.whitePoints.filter(p=>p.goal!==a.goal),a].sort((a,b)=>a.goal-b.goal);}}>Record white point</button>`:html`<button ?disabled=${this.disabled||!confirmed} @click=${()=>{const a={goal:rgb(this.goal),command:rgb(this.command)};this.points=[...this.points.filter(p=>hex(p.goal)!==this.goal),a];}}>Record colour point</button>`}
     <button ?disabled=${this.disabled||!confirmed} @click=${()=>{this.curve=[...this.curve.filter(p=>p.goal!==this.level/100),{goal:this.level/100,command:this.outLevel/100}].sort((a,b)=>a.goal-b.goal);}}>Record brightness point</button>
     <p>Colour anchors: ${this.points.length}; brightness anchors: ${this.curve.length}; white anchors: ${this.whitePoints.length}</p>

@@ -114,7 +114,7 @@ class ProfiledChroma:
                 and p.ct_min_kelvin <= state.kelvin <= p.ct_max_kelvin)
 
     async def send_frame(self, frame):
-        await self.transport.send_frame(frame)
+        return await self.transport.send_frame(frame)
 
     async def apply_stop(self, intent):
         if intent.device_id != self.profile.device_id:

@@ -55,3 +55,10 @@ retain original lease, unknown-state, protocol/sequence and stop tests.
 Future adapter-specific qualification must measure p50/p95/p99, loss, native
 feedback, reconnect and actual optical timing against a comparable baseline.
 No hardware or deployment acceptance is implied by synthetic or loopback tests.
+
+
+Native TCP and Tuya duplicate suppression reports a distinct
+deduplicated_unverified outcome through the original profiled adapter;
+deduplicated frames increment a separate counter and are not measured as
+transport submissions or latency samples. The Chroma UDP path remains
+unchanged; no unsupported delivery guarantee or suppression policy is inferred.

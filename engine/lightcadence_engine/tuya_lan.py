@@ -257,13 +257,14 @@ class TuyaOutput:
         values = (_commands(b, state) if int(state.native_hsv[8:], 16)
                   else {str(b.power_dp): False})
         if values == self.last:
-            return
+            return False
         try:
             await _settled_call(lambda: self.authority.submit(self.device, values))
         except BaseException:
             self.close()
             raise
         self.last = values
+        return True
 
 
 class MixedStatePort:

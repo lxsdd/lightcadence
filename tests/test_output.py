@@ -291,3 +291,23 @@ class OutputTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.output.metrics()["a"]["errors"], 1)
         self.assertEqual(self.output.metrics()["a"]["submitted"], 2)
         self.assertEqual(self.output.status["a"].outcome, "transport_error")
+
+    async def test_native_deduplication_is_not_a_submission_or_latency_sample(self):
+        class CoalescingAdapter(RecordingAdapter):
+            async def send_frame(adapter, frame):
+                if adapter.frames:
+                    return False
+                self.at += .125
+                await super().send_frame(frame)
+                return True
+        self.output.devices["a"] = DeviceOutput(CoalescingAdapter(), 0)
+        s = self.start("show", ["a"])
+        self.tick(s, 101)
+        await self.output.drain()
+        self.tick(s, 102)
+        await self.output.drain()
+        m = self.output.metrics()["a"]
+        self.assertEqual((m["submitted"], m["deduplicated"], m["errors"]), (1, 1, 0))
+        self.assertEqual(m["last_latency_ms"], 125)
+        self.assertIsNone(m["last_jitter_ms"])
+        self.assertEqual(self.output.status["a"].outcome, "deduplicated_unverified")

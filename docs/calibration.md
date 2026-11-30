@@ -58,3 +58,15 @@ A second browser can explicitly reopen a running server comparison from its curr
 ### Explicit white scenes and timeline clips
 
 The existing scene and timeline editors accept a `white` leaf with explicit integer `kelvin` (1700–6500), canonical linear RGB placeholder `[1,1,1]`, and normalized brightness. The placeholder is not an inferred RGB white. Native TCP white or measured RGB white anchors are resolved by the common post-composition correction. Preview displays the nominal Kelvin, not a simulated optical colour. A white layer or clip must use Over and be exclusive on its lamp for its authored interval; disjoint lamps and adjacent/nonoverlapping clips remain supported. Opacity, fade, keyframes and live gains change brightness without flattening Kelvin to RGB. Mixed-mode overlap is rejected before lease acquisition; all authored white goals (including future clips) must resolve using the enrolled range and recorded anchors before any physical admission reads. Native TCP fades may quantize to off, while RGB transports retain their existing dark mapping. No optical equivalence or RGB-to-Kelvin blend is claimed. Hardware validation remains separate.
+
+
+## Transport-aware visual recording
+
+Accepting a comparison target in the engine is not evidence that either lamp
+received it. The panel now blocks recording until both lamps have a current
+session/generation transport outcome of submitted or natively deduplicated.
+Missing, stale and failed transport outcomes block recording. A successful
+outcome is still unverified physical light; the user must visually compare
+both lamps before recording. No additional device reads, writes or automatic
+reconnects are introduced. This is a panel recording guard, not a prohibition
+on importing or editing already known calibration values in the library.

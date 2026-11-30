@@ -319,7 +319,7 @@ class YeelightTcpOutput:
                               else ("set_power", ["off", "sudden", 0]))
         command = (method, params)
         if command == self.last:
-            return
+            return False
         now = self.clock()
         while self.attempts and now - self.attempts[0] >= 60.0:
             self.attempts.popleft()
@@ -334,6 +334,7 @@ class YeelightTcpOutput:
             self.close()
             raise
         self.last = command
+        return True
 
 
 def compose_lan_candidate(bindings, *, enabled=False, timeout=2.0, journal=None):

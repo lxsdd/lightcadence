@@ -337,8 +337,8 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
             for index in range(60):
                 now[0] = index * .9
                 frame = a if index % 2 == 0 else b
-                await adapter.send_frame(frame)
-                await adapter.send_frame(frame)
+                self.assertIs(await adapter.send_frame(frame), True)
+                self.assertIs(await adapter.send_frame(frame), False)
             self.assertEqual(len(self.commands), 60)
             now[0] = 59.
             with self.assertRaises(LanStateError):

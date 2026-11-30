@@ -313,6 +313,23 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             async with await auth(session,ordinary) as nonadmin:
                 denied=await command(nonadmin,1,"lightcadence/ha_scene_project",**args)
                 assert not denied["success"] and denied["error"]["code"]=="unauthorized",denied
+                denied=await command(nonadmin,2,"lightcadence/ha_scene_compare",**args,request_id="ab",on_only=True)
+                assert not denied["success"] and denied["error"]["code"]=="unauthorized",denied
+            denied=await command(ws,26,"lightcadence/ha_scene_compare",**args,request_id="ab",on_only=False)
+            assert not denied["success"],denied
+            begun=await command(ws,27,"lightcadence/ha_scene_compare",**args,request_id="ab",on_only=True)
+            assert begun["success"],begun
+            ab=next(s for s in begun["result"]["sessions"] if s["phase"]=="running")
+            assert ab["comparison"]["variant"]=="A" and ab["devices"]==[b.id],ab
+            switched=await command(ws,28,"lightcadence/physical",entry_id=entry_id,
+                payload={"op":"calibration_scene_switch","instance_id":runtime.instance_id,"session_id":ab["id"],"revision":ab["revision"],"variant":"B"})
+            assert switched["success"],switched
+            ab=next(s for s in switched["result"]["sessions"] if s["id"]==ab["id"])
+            assert ab["comparison"]["variant"]=="B",ab
+            stopped=await command(ws,29,"lightcadence/physical",entry_id=entry_id,
+                payload={"op":"stop","instance_id":runtime.instance_id,"session_id":ab["id"],"revision":ab["revision"]})
+            assert stopped["success"],stopped
+            assert authority.states==originals
         assert await hass.config_entries.async_unload(entry_id)
         try:
             await hass.services.async_call("lightcadence", "turn_off", {"entity_id": a.entity_id}, blocking=True)

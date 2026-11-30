@@ -13,7 +13,7 @@ from time import monotonic
 from typing import Protocol
 
 from .chroma import ChromaV2Adapter
-from .effects import Effect
+from .effects import Effect, LightTarget
 from .output import DeviceOutput, OutputCoordinator
 from .sessions import Conflict, DeviceState, SessionError, SessionManager, StopPolicy
 

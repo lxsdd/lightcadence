@@ -553,12 +553,15 @@ try {
       await customElements.whenDefined("lightcadence-panel");
       const el=document.querySelector("lightcadence-panel");window.sceneReviewCalls=[];
       const state={schema_version:1,instance_id:"review",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a","b"],sessions:[],targets:{},library:{revision:0,zones:[],scenes:[],persistent:true,fault:false}};
-      window.sceneReviewComplete=false;
+      window.sceneReviewComplete=false;window.sceneReviewBaseline=false;
       el.hass={callWS:async msg=>{
         if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["entry"],physical_output_enabled:true,lights:["a","b"].map(id=>({id,name:"Lamp "+id,entity_id:"light."+id,available:true,area_id:null}))};
         if(msg.type==="lightcadence/ha_scenes")return [{id:"scene",name:"Mixed",entity_id:"scene.mixed",native:true}];
-        if(msg.type==="lightcadence/ha_scene_inspect")return {scene_id:"scene",entity_id:"scene.mixed",name:"Mixed",fingerprint:"fingerprint",importable:false,targets:[],problems:[],projection_targets:[{device_id:"a",entity_id:"light.a",original:{state:"on",color_temp_kelvin:3000,brightness:128},raw:{kelvin:3000,brightness:128/255}},{device_id:"b",entity_id:"light.b",original:{state:"off"},raw:{state:"off"}}],projection_problems:[]};
-        if(msg.type==="lightcadence/ha_scene_project"){window.sceneReviewCalls.push(structuredClone(msg));const complete=window.sceneReviewComplete;return {instance_id:"review",revision:0,fingerprint:"fingerprint",complete,problems:[],targets:{a:complete?{status:"projected",ha:{state:"on",rgb_color:[255,120,60],brightness:120},profile:{id:"p",revision:2,name:"Warm",scope:"device"}}:{status:"blocked",reason:"Record RGB white anchors"},b:{status:"off_preserved",ha:{state:"off"}}}};}
+        if(msg.type==="lightcadence/ha_scene_inspect")return {scene_id:"scene",entity_id:"scene.mixed",name:"Mixed",fingerprint:"fingerprint",importable:false,targets:[],problems:[],projection_targets:[{device_id:"a",entity_id:"light.a",original:{state:"on",rgb_color:[255,100,60],brightness:128},raw:{rgb:[255,100,60],brightness:128/255}},{device_id:"b",entity_id:"light.b",original:{state:"off"},raw:{state:"off"}}],projection_problems:[]};
+        if(msg.type==="lightcadence/ha_scene_project"){window.sceneReviewCalls.push(structuredClone(msg));const complete=window.sceneReviewComplete;return {instance_id:"review",revision:0,fingerprint:"fingerprint",complete,problems:[],targets:{a:complete?{status:"projected",ha:{state:"on",rgb_color:[255,120,60],brightness:120},profile:{id:"p",revision:2,name:"Warm",scope:"device"},comparison_blocked:window.sceneReviewBaseline?null:"Raw target unavailable"}:{status:"blocked",reason:"Record RGB white anchors"},b:{status:"off_preserved",ha:{state:"off"}}}};}
+        if(msg.type==="lightcadence/ha_scene_compare"){window.sceneReviewCalls.push(structuredClone(msg));state.sessions=[{id:"scene-ab",zone_id:"Scene A/B comparison (on targets only)",phase:"running",revision:1,generation:1,devices:["a"],effect:{kind:"static"},comparison:{reference:null,variant:"A",targets:{a:{red:1,green:.1,blue:.1,brightness:.5}}}}];}
+        if(msg.payload?.op==="calibration_scene_switch"){window.sceneReviewCalls.push(structuredClone(msg));state.sessions[0].comparison.variant=msg.payload.variant;state.sessions[0].revision++;state.sessions[0].generation++;}
+        if(msg.payload?.op==="stop"){window.sceneReviewCalls.push(structuredClone(msg));state.sessions=[];}
         return structuredClone(state);
       }};
     });
@@ -577,6 +580,20 @@ try {
     assert.deepEqual(proposal["light.b"],{state:"off"});
     assert.deepEqual(proposal["light.a"].rgb_color,[255,120,60]);
     assert.deepEqual(await page.evaluate(()=>window.sceneReviewCalls.map(m=>[m.type,m.fingerprint,m.revision])),[["lightcadence/ha_scene_project","fingerprint",0],["lightcadence/ha_scene_project","fingerprint",0]]);
+    assert.equal(await page.getByRole("button",{name:"Start A/B comparison — ON targets only",exact:true}).isDisabled(),true);
+    await page.evaluate(()=>window.sceneReviewBaseline=true);
+    await page.getByRole("button",{name:"Preview calibrated HA targets",exact:true}).click();
+    await page.getByRole("button",{name:"Start A/B comparison — ON targets only",exact:true}).click();
+    await page.getByText("Scene comparison A · 0/1 current transport submissions (not optical confirmation)",{exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>window.sceneReviewCalls.at(-1).on_only),true);
+    await page.getByRole("button",{name:"Apply B — calibrated",exact:true}).click();
+    await page.getByText("Scene comparison B · 0/1 current transport submissions (not optical confirmation)",{exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>window.sceneReviewCalls.at(-1).payload.revision),1);
+    await page.evaluate(()=>{const old=document.querySelector("lightcadence-panel");const panel=document.createElement("lightcadence-panel");panel.hass=old.hass;old.replaceWith(panel);});
+    await page.getByText("Scene comparison B · 0/1 current transport submissions (not optical confirmation)",{exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>window.sceneReviewCalls.length),5);
+    await page.getByRole("button",{name:"Stop show",exact:true}).click();
+    await page.getByText("No active shows.",{exact:false}).waitFor();
     await page.close();
   });
 

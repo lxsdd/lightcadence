@@ -500,7 +500,12 @@ class SceneComparisonTests(unittest.IsolatedAsyncioTestCase):
                 await runtime.command(dict(op="calibration_adjust",session_id=first["id"],revision=second["revision"],targets=start["targets"]))
             with self.assertRaises(ValueError):
                 await runtime.command(dict(op="library_save",kind="calibrations",id=None,revision=1,value=VALUE))
-            stopped=(await runtime.command(dict(op="stop",session_id=first["id"],revision=second["revision"])))["sessions"][0]
+            detached=(await runtime.command(dict(op="detach",session_id=first["id"],revision=second["revision"],device_id="b")))["sessions"][0]
+            self.assertIsNone(runtime.manager.owner("b"))
+            restored=(await runtime.command(dict(op="calibration_scene_switch",session_id=first["id"],revision=detached["revision"],variant="A")))["sessions"][0]
+            self.assertEqual(set(restored["comparison"]["targets"]),{"a"})
+            self.assertIsNone(runtime.manager.owner("b"))
+            stopped=(await runtime.command(dict(op="stop",session_id=first["id"],revision=restored["revision"])))["sessions"][0]
             self.assertEqual(stopped["phase"],"stopped")
-            self.assertEqual(authority.states,{"a":ORIGINAL,"b":ORIGINAL})
+            self.assertEqual(authority.states,{"a":ORIGINAL})
         finally: await runtime.close()

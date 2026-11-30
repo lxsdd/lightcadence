@@ -6,7 +6,7 @@ complete all their own I/O before returning and must not enqueue future writes.
 This is a cooperative in-process fence, not a lock on other LAN clients.
 """
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, asdict
 from math import isfinite
 from time import monotonic
 from typing import Awaitable, Callable, Protocol
@@ -49,6 +49,28 @@ class OutputStatus:
     sequence: int | None = None
 
 
+@dataclass(slots=True)
+class TransportMetrics:
+    submitted: int = 0
+    errors: int = 0
+    prepare_errors: int = 0
+    stop_unconfirmed: int = 0
+    cleanup_errors: int = 0
+    last_latency_ms: float | None = None
+    max_latency_ms: float | None = None
+    last_jitter_ms: float | None = None
+    last_queue_age_ms: float | None = None
+
+    def record_submission(self, elapsed, age):
+        latency = elapsed * 1000
+        if self.last_latency_ms is not None:
+            self.last_jitter_ms = abs(latency - self.last_latency_ms)
+        self.last_latency_ms = latency
+        self.max_latency_ms = max(latency, self.max_latency_ms or 0.)
+        self.last_queue_age_ms = age * 1000
+        self.submitted += 1
+
+
 class OutputCoordinator:
     """One in-flight write per device; newest mailbox wins while a device is busy.
 
@@ -69,6 +91,13 @@ class OutputCoordinator:
         self._handover: set[str] = set()
         self._release_failed: set[str] = set()
         self.status: dict[str, OutputStatus] = {}
+        self._metrics = {device: TransportMetrics() for device in self.devices}
+
+    def metrics(self):
+        """Bounded process-local transport counters, not optical feedback."""
+        return {device: {**asdict(metrics), **self.manager.mailbox_metrics(device),
+                         "in_flight": int(device in self._workers)}
+                for device, metrics in self._metrics.items()}
 
     def pump(self) -> None:
         """Schedule eligible outputs without waiting for any slow adapter."""
@@ -108,9 +137,12 @@ class OutputCoordinator:
                 try:
                     await profile.prepare()
                 except Exception:
+                    self._metrics[device].prepare_errors += 1
                     if self.manager.owner(device) == owner:
                         current = self.manager.snapshot(owner)
                         if current.phase is Phase.RUNNING and current.generation == before.generation:
+                            # A failed handshake cannot authorize replay of its waiting frame.
+                            self.manager.discard_latest(device)
                             self.status[device] = OutputStatus(
                                 owner, before.generation, "transport_error")
                     return
@@ -125,11 +157,15 @@ class OutputCoordinator:
             frame = self.manager.take_latest(device)
             if frame is None or not self.manager.frame_is_current(frame):
                 return
+            started = self.clock()
             try:
                 await profile.adapter.send_frame(frame)
             except Exception:
+                self._metrics[device].errors += 1
                 outcome = "transport_error"
             else:
+                self._metrics[device].record_submission(
+                    max(0., self.clock() - started), max(0., started - frame.target_time))
                 outcome = "submitted_unverified"
             # An old completed send must not become current-session telemetry.
             if self.manager.owner(device) == frame.session_id:
@@ -200,6 +236,7 @@ class OutputCoordinator:
             if hook is not None:
                 hook()
         except Exception:
+            self._metrics[device].cleanup_errors += 1
             self._release_failed.add(device)
             self.status[device] = OutputStatus(session_id, generation, "cleanup_error")
             return False
@@ -229,6 +266,7 @@ class OutputCoordinator:
                     intent.session_id, intent.generation,
                     "stop_confirmed" if success else "stop_unconfirmed")
                 if not success:
+                    self._metrics[device].stop_unconfirmed += 1
                     return False
             # HOLD or already-confirmed restore. If cleanup fails, retain the
             # lease and retry cleanup only, not the confirmed restore write.

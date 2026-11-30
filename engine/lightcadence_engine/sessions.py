@@ -145,6 +145,7 @@ class SessionManager:
         self._owners: dict[str, str] = {}
         self._requests: dict[str, tuple[tuple, str]] = {}
         self._mailboxes: dict[str, Frame] = {}
+        self._mailbox_drops: dict[str, int] = {}
 
     @staticmethod
     def _identity(value: str) -> None:
@@ -222,6 +223,7 @@ class SessionManager:
         session.solo = [False] * count
         self._sessions[session.id] = session
         self._owners.update((d, session.id) for d in originals)
+        self._mailbox_drops.update((d, 0) for d in originals)
         self._requests[request_id] = (fingerprint, session.id)
         return session.snapshot()
 
@@ -245,6 +247,7 @@ class SessionManager:
         session.pending_stop.pop(device_id, None)
         session.stop_failed.discard(device_id)
         self._mailboxes.pop(device_id, None)
+        self._mailbox_drops.pop(device_id, None)
 
     def _timeline_elapsed(self, session, at):
         anchor = session.started_at if session.timeline_anchor is None else session.timeline_anchor
@@ -310,7 +313,7 @@ class SessionManager:
         # Invalidate queued old-position frames before new rendering. No new
         # owner or device writer; physical coordinator serializes in-flight I/O.
         for device in session.positions:
-            self._mailboxes.pop(device, None)
+            self.discard_latest(device)
             session.latest.pop(device, None)
         return session.snapshot()
 
@@ -351,7 +354,7 @@ class SessionManager:
         # ownership or recovery intents. In-flight output is serialized by
         # the original coordinator; old queued generations are invalid.
         for device in session.positions:
-            self._mailboxes.pop(device, None)
+            self.discard_latest(device)
             session.latest.pop(device, None)
         return session.snapshot()
 
@@ -369,7 +372,7 @@ class SessionManager:
         session.revision += 1
         session.generation += 1
         for device in session.positions:
-            self._mailboxes.pop(device, None)
+            self.discard_latest(device)
             session.latest.pop(device, None)
         return session.snapshot()
 
@@ -401,12 +404,21 @@ class SessionManager:
                     target = self.target_correction(device, target)
             frame = Frame(session.id, session.generation, device, session.sequence, at, target)
             session.latest[device] = frame.sequence
+            self.discard_latest(device)
             self._mailboxes[device] = frame
         return len(session.positions)
 
     def peek_latest(self, device_id: str) -> Frame | None:
         """Read render intent without consuming the output worker's mailbox."""
         return self._mailboxes.get(device_id)
+
+    def discard_latest(self, device_id: str) -> None:
+        if self._mailboxes.pop(device_id, None) is not None:
+            self._mailbox_drops[device_id] += 1
+
+    def mailbox_metrics(self, device_id: str) -> dict[str, int]:
+        return {"queued": int(device_id in self._mailboxes),
+                "discarded": self._mailbox_drops.get(device_id, 0)}
 
     def take_latest(self, device_id: str) -> Frame | None:
         return self._mailboxes.pop(device_id, None)
@@ -428,7 +440,7 @@ class SessionManager:
         session.revision += 1
         session.generation += 1
         for device in tuple(session.positions):
-            self._mailboxes.pop(device, None)
+            self.discard_latest(device)
             session.latest.pop(device, None)
             if session.policy is StopPolicy.HOLD:
                 continue

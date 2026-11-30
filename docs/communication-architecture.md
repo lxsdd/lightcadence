@@ -1,0 +1,57 @@
+# Communication architecture contract
+
+Normative extension to the existing LightCadence engine and product architecture.
+Applies to calibration, scenes, timeline, effects and audio-reactive shows; no
+second scheduler, state authority, transport writer or management layer.
+
+| Principle | Required behavior |
+| --- | --- |
+| Event-driven first | Prefer native notifications and subscribed state deltas. Bounded reads only for initialization, reconciliation or protocols without reliable notifications; no per-frame polling. |
+| Filter early | Filter at the earliest supported kernel/socket/protocol boundary, then validate identity, generation and schema before dispatch. No extra capture privileges merely for diagnostics. |
+| Connection reuse | Reuse an authorized connection/session while valid; protocol quotas and exclusive HA coordination take precedence. No reconnect to evade limits. |
+| Single source of truth | SessionManager owns leases, generation and render intent; existing state port owns confirmed device observations. Submission is not confirmation. Unknown stays unknown. |
+| Latest value wins | Replace only pending continuous values for the same physical device and lease. Never replace an in-flight transaction or discrete command. |
+| Deduplication | Preserve request-ID/revision guards. Suppress equivalent continuous outputs only where native quantization, validity and protocol semantics permit; never suppress required keepalive, renewal, stop or restore. |
+| Backpressure | One pending frame and one in-flight operation per device; measured profile cadence, bounded protocol timeouts and no catch-up bursts. A slow device cannot block unrelated devices. |
+| Fail-safe | Invalidate old generations at stop/seek/handover; retain lease when cleanup or restore is uncertain. No stale replay after failure; reconnect only if the existing adapter policy permits. |
+| Observability | Measure monotonic submission duration, successive latency difference, queue age, depth, discards and communication errors; distinguish transport submission from independently confirmed state and physical light. |
+| Least privilege | Existing authenticated local paths only; no new privileges, credentials, raw captures or external listeners. Synthetic tests use no real devices. |
+
+## Protocol-specific obligations
+
+* Yeelight normal TCP: existing exclusive output lease, command quota and persistent
+  transport while valid; do not reconnect on uncertain commands or quota errors.
+  State transactions remain separate bounded operations only as required by the
+  established HA ownership/coordination contract.
+* Chroma UDP: preserve handshake/token acquisition, renewal, endpoint and reply
+  correlation; do not deduplicate or split these exchanges. UDP send is unverified.
+* Tuya: retain the existing authenticated persistent transport and complete
+  multi-DPS command sequences under the device lock. No automatic reconnect
+  after uncertain writes. No cloud fallback.
+* BLE/other HA integrations: use supported native event/notification and existing
+  state/transport interfaces after provenance and qualification; no parallel
+  implementation, unqualified event claims, or blanket polling removal.
+* Across adapters, serialize ordered multi-part transactions as an indivisible
+  output operation. Never coalesce stop/restore, authentication, session control,
+  or partial sequences. A fresh target after a permitted reconnect is not replay.
+
+## Evidence and diagnostics
+
+The existing SessionManager mailbox records overwritten and invalidated frames
+per active lease (reset on release); OutputCoordinator records process-lifetime
+counters for configured devices, queue depth (0/1), in-flight worker (0/1),
+successful submission duration/max, absolute difference from the previous
+successful submission duration (not optical jitter), queue age at submission,
+prepare/send errors, unconfirmed stop and cleanup failures. No unbounded sample
+history. The authenticated physical-candidate state response exposes these
+metrics separately from transport status. No automatic per-frame HA recorder
+events. Failed preparation discards pending values from the same generation;
+a subsequent frame is required before sending again. This does not authorize
+automatic reconnect of TCP or Tuya.
+
+Regression gates: original mailbox pressure, stop invalidation, failed
+preparation/recovery with fresh frame, transport error and latency accounting;
+retain original lease, unknown-state, protocol/sequence and stop tests.
+Future adapter-specific qualification must measure p50/p95/p99, loss, native
+feedback, reconnect and actual optical timing against a comparable baseline.
+No hardware or deployment acceptance is implied by synthetic or loopback tests.

@@ -373,6 +373,7 @@ class PhysicalRuntime(PreviewRuntime):
         result.update(output_mode="physical_candidate", physical_output_enabled=True,
                       hardware_qualified=False, enrolled_devices=self.enrolled_devices,
                       device_transports=self.device_transports, calibration_bindings=self.device_bindings,
+                      transport_metrics=self.physical.output.metrics(),
                       transport_status={
                           device: asdict(status)
                           for device, status in self.physical.output.status.items()

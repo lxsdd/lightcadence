@@ -224,3 +224,70 @@ class OutputTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.a.stops, [])
         self.assertEqual((await self.output.stop(s.id, pending.revision)).phase, Phase.STOPPED)
         self.assertIsNone(self.manager.owner("a"))
+
+    async def test_mailbox_pressure_and_stop_invalidation_are_counted(self):
+        s = self.start("show", ["a"])
+        self.a.release.clear()
+        self.tick(s, 101)
+        await self.a.entered.wait()
+        for at in (102, 103, 104):
+            self.tick(s, at)
+        m = self.output.metrics()["a"]
+        self.assertEqual((m["queued"], m["discarded"], m["in_flight"]), (1, 2, 1))
+        self.a.release.set()
+        await self.output.drain()
+        self.output.pump()
+        await self.output.drain()
+        self.assertEqual([f.target_time for f in self.a.frames], [101, 104])
+        self.assertEqual(self.output.metrics()["a"]["submitted"], 2)
+        self.assertEqual(self.output.metrics()["a"]["queued"], 0)
+        self.manager.render(s.id, 105)
+        self.manager.begin_stop(s.id, s.revision)
+        self.assertEqual(self.output.metrics()["a"]["discarded"], 3)
+        self.assertEqual(self.output.metrics()["a"]["queued"], 0)
+
+    async def test_failed_preparation_discards_waiting_frame_before_recovery(self):
+        failure = True
+        async def prepare():
+            if failure:
+                raise OSError("synthetic disconnect")
+        self.output.devices["a"] = DeviceOutput(self.a, 0, prepare=prepare)
+        s = self.start("show", ["a"])
+        self.tick(s, 101)
+        await self.output.drain()
+        self.assertEqual(self.output.metrics()["a"]["prepare_errors"], 1)
+        self.assertEqual(self.output.metrics()["a"]["discarded"], 1)
+        self.assertEqual(self.output.status["a"].outcome, "transport_error")
+        failure = False
+        self.output.pump()
+        await self.output.drain()
+        self.assertEqual(self.a.frames, [])
+        self.tick(s, 102)
+        await self.output.drain()
+        self.assertEqual([f.target_time for f in self.a.frames], [102])
+        self.assertEqual(self.output.status["a"].outcome, "submitted_unverified")
+
+    async def test_latency_jitter_and_errors_are_not_device_confirmation(self):
+        class TimedAdapter(RecordingAdapter):
+            async def send_frame(adapter, frame):
+                self.at += .125 if not adapter.frames else .25
+                await super().send_frame(frame)
+        adapter = TimedAdapter()
+        self.output.devices["a"] = DeviceOutput(adapter, 0)
+        s = self.start("show", ["a"])
+        self.tick(s, 101)
+        await self.output.drain()
+        self.assertIsNone(self.output.metrics()["a"]["last_jitter_ms"])
+        self.tick(s, 102)
+        await self.output.drain()
+        m = self.output.metrics()["a"]
+        self.assertEqual(m["last_latency_ms"], 250)
+        self.assertEqual(m["max_latency_ms"], 250)
+        self.assertEqual(m["last_jitter_ms"], 125)
+        self.assertEqual(m["last_queue_age_ms"], 0)
+        adapter.fail = True
+        self.tick(s, 103)
+        await self.output.drain()
+        self.assertEqual(self.output.metrics()["a"]["errors"], 1)
+        self.assertEqual(self.output.metrics()["a"]["submitted"], 2)
+        self.assertEqual(self.output.status["a"].outcome, "transport_error")

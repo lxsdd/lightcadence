@@ -6,8 +6,9 @@ complete all their own I/O before returning and must not enqueue future writes.
 This is a cooperative in-process fence, not a lock on other LAN clients.
 """
 import asyncio
-from dataclasses import dataclass, asdict
-from math import isfinite
+from collections import deque
+from dataclasses import dataclass, field, fields
+from math import ceil, isfinite
 from time import monotonic
 from typing import Awaitable, Callable, Protocol
 
@@ -66,6 +67,17 @@ class TransportMetrics:
     max_latency_ms: float | None = None
     last_jitter_ms: float | None = None
     last_queue_age_ms: float | None = None
+    _samples: deque = field(default_factory=lambda: deque(maxlen=256), repr=False)
+
+    def snapshot(self):
+        result = {f.name: getattr(self, f.name) for f in fields(self) if not f.name.startswith("_")}
+        result["sample_count"] = len(self._samples)
+        result["sample_capacity"] = self._samples.maxlen
+        for name, index in (("latency", 0), ("queue_age", 1), ("jitter", 2)):
+            values = sorted(row[index] for row in self._samples if row[index] is not None)
+            for percentile in (50, 95, 99):
+                result[f"{name}_p{percentile}_ms"] = values[ceil(len(values) * percentile / 100) - 1] if values else None
+        return result
 
     def record_submission(self, elapsed, age):
         latency = elapsed * 1000
@@ -74,6 +86,7 @@ class TransportMetrics:
         self.last_latency_ms = latency
         self.max_latency_ms = max(latency, self.max_latency_ms or 0.)
         self.last_queue_age_ms = age * 1000
+        self._samples.append((latency, self.last_queue_age_ms, self.last_jitter_ms))
         self.submitted += 1
 
 
@@ -102,7 +115,7 @@ class OutputCoordinator:
 
     def metrics(self):
         """Bounded process-local transport counters, not optical feedback."""
-        return {device: {**asdict(metrics), **self.manager.mailbox_metrics(device),
+        return {device: {**metrics.snapshot(), **self.manager.mailbox_metrics(device),
                          "in_flight": int(device in self._workers)}
                 for device, metrics in self._metrics.items()}
 

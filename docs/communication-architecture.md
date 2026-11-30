@@ -62,3 +62,14 @@ deduplicated_unverified outcome through the original profiled adapter;
 deduplicated frames increment a separate counter and are not measured as
 transport submissions or latency samples. The Chroma UDP path remains
 unchanged; no unsupported delivery guarantee or suppression policy is inferred.
+
+
+Transport diagnostics now include nearest-rank p50/p95/p99 for submission
+latency, queue age at submission, and absolute consecutive submission latency
+variation. Each configured device retains only the latest 256 successful
+submission samples, process-local. Empty distributions are null; the initial
+jitter sample is absent. Native duplicates, blocked frames and errors are not
+samples. Lifetime counts and maximum remain distinct from the recent window.
+The authenticated panel renders a read-only collapsed diagnostics section using
+the existing state response, with no additional polling or device I/O. These
+statistics are transport timings, not optical performance or loss estimates.

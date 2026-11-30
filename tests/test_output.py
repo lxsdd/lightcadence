@@ -3,7 +3,7 @@ import asyncio
 import unittest
 
 from engine.lightcadence_engine.effects import Effect, EffectKind, LightTarget
-from engine.lightcadence_engine.output import DeviceOutput, OutputCoordinator
+from engine.lightcadence_engine.output import DeviceOutput, OutputCoordinator, TransportMetrics
 from engine.lightcadence_engine.sessions import (
     Conflict, DeviceState, Phase, SessionManager, StopPolicy,
 )
@@ -311,3 +311,34 @@ class OutputTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(m["last_latency_ms"], 125)
         self.assertIsNone(m["last_jitter_ms"])
         self.assertEqual(self.output.status["a"].outcome, "deduplicated_unverified")
+
+
+class TransportWindowTests(unittest.TestCase):
+    def test_bounded_nearest_rank_window_and_empty_snapshot(self):
+        import json
+        m = TransportMetrics()
+        empty = m.snapshot()
+        self.assertEqual(empty['sample_count'], 0)
+        self.assertIsNone(empty['latency_p99_ms'])
+        m.record_submission(.125, .25)
+        one = m.snapshot()
+        self.assertEqual(one['latency_p50_ms'], 125)
+        self.assertIsNone(one['jitter_p95_ms'])
+        for _ in range(256):
+            m.record_submission(.25, .5)
+        s = m.snapshot()
+        self.assertEqual((s['sample_count'], s['sample_capacity'], s['submitted']), (256, 256, 257))
+        self.assertEqual([s[f'latency_p{p}_ms'] for p in (50,95,99)], [250]*3)
+        self.assertEqual(s['queue_age_p99_ms'],500)
+        self.assertEqual(s['jitter_p99_ms'],0)
+        self.assertNotIn('_samples',s)
+        json.dumps(s, allow_nan=False)
+
+    def test_percentile_rank_not_lifetime_max(self):
+        m=TransportMetrics()
+        for _ in range(95): m.record_submission(.125,0)
+        for _ in range(4): m.record_submission(.25,0)
+        m.record_submission(.5,0)
+        s=m.snapshot()
+        self.assertEqual([s[f'latency_p{p}_ms'] for p in (50,95,99)], [125,125,250])
+        self.assertEqual(s['max_latency_ms'],500)

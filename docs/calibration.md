@@ -94,3 +94,21 @@ The original TCP state transaction also guards an energizing intermediate
 `set_scene` during an OFF restore. If the excluded attributes differ, that
 transaction returns unconfirmed rather than briefly energizing the excluded
 combination. A pure power-off of already matching attributes remains allowed.
+
+
+## Guided anchor coverage
+
+The existing comparison form now offers optional RGB colour, brightness and
+native Kelvin reference steps. RGB suggestions include neutral, warm, cool and
+saturated colours at 50%; brightness suggestions are 25/50/75%. Native Kelvin
+steps use the intersection of enrolled ranges (or the reference range for an
+RGB counterpart), endpoints and midpoint; no overlap means manual comparison.
+Preparing a step only stages fields, never starts, adjusts or records a
+comparison. Existing anchors seed matching commands; no invented Kelvin-to-RGB
+conversion. The user reviews and explicitly applies every step, checks both
+lamps, and records the matching anchor type after current transport submission.
+Coverage is derived from recorded goals and resumes from a loaded saved
+profile; it is not a measurement of optical quality or safe operating ranges.
+Unsaved anchors remain browser-local. Invalid monotone curves, black anchors
+and incompatible white anchors are flagged before saving. No new device
+communication or storage surface is introduced.

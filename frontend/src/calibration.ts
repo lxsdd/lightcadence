@@ -4,6 +4,8 @@ type Point={goal:number[];command:number[]};
 type Level={goal:number;command:number};
 type WhitePoint={goal:number;command:number|number[]};
 type CtRange={kelvin_min:number;kelvin_max:number;brightness_min:number;brightness_max:number};
+type GuideStep={kind:"colour"|"white"|"brightness";label:string;goal:string|number;level:number;recorded:boolean};
+const colourGoals=[["Neutral RGB white","#ffffff"],["Warm RGB","#ffb070"],["Cool RGB","#80b0ff"],["Red","#ff4040"],["Green","#40ff80"],["Blue","#4040ff"]] as const;
 const rangeKeys=["kelvin_min","kelvin_max","brightness_min","brightness_max"] as const;
 export type CalibrationRow={id:string;name:string;selector:Binding;points:Point[];brightness:Level[];minimum:number;revision:number;white_points?:WhitePoint[];excluded_ct?:CtRange[]};
 type Raw=({rgb:number[]}|{kelvin:number})&{brightness:number};
@@ -42,6 +44,39 @@ class CalibrationAssistant extends LitElement {
     if(!a||!status||a.generation===undefined||status.session_id!==a.id||status.generation!==a.generation)return "pending";
     return status.outcome==="submitted_unverified"||status.outcome==="deduplicated_unverified"?"ready":"error";
   }
+  private get guideSteps():GuideStep[]{
+    if(!this.reference||!this.device||this.reference===this.device)return [];
+    const levels=[25,50,75];
+    if(!this.whiteMode)return [...colourGoals.map(([label,goal]):GuideStep=>({kind:"colour",label,goal,level:50,recorded:this.points.some(p=>hex(p.goal)===goal)})),...levels.map((level):GuideStep=>({kind:"brightness",label:`Brightness ${level}%`,goal:"#ffffff",level,recorded:this.curve.some(p=>Math.abs(p.goal-level/100)<1e-8)}))];
+    const ref=this.native(this.reference),other=this.native(this.device);if(!ref)return [];
+    const lo=Math.max(ref.ct_min_kelvin!,other?.ct_min_kelvin??ref.ct_min_kelvin!),hi=Math.min(ref.ct_max_kelvin!,other?.ct_max_kelvin??ref.ct_max_kelvin!);
+    if(lo>hi)return []; // manual comparison can still use different native ranges
+    const mid=Math.round((lo+hi)/2),goals=[...new Set([lo,mid,hi])];
+    return [...goals.map((goal):GuideStep=>({kind:"white",label:`White ${goal} K`,goal,level:50,recorded:this.whitePoints.some(p=>p.goal===goal)})),...levels.map((level):GuideStep=>({kind:"brightness",label:`Brightness ${level}%`,goal:mid,level,recorded:this.curve.some(p=>Math.abs(p.goal-level/100)<1e-8)}))];
+  }
+  private prepareStep(step:GuideStep){
+    if(this.disabled)return;
+    // Only stage form values. No command, recording, automatic sweep or mode switch.
+    this.level=step.level;this.outLevel=step.level;
+    const level=this.curve.find(p=>Math.abs(p.goal-step.level/100)<1e-8);if(level)this.outLevel=level.command*100;
+    if(typeof step.goal==="number"){
+      this.goalKelvin=step.goal;
+      const point=this.whitePoints.find(p=>p.goal===step.goal);
+      if(this.native(this.device))this.outKelvin=typeof point?.command==="number"&&this.inRange(this.device,point.command)?point.command:step.goal;
+      else if(Array.isArray(point?.command))this.command=hex(point.command);
+      // For RGB-only white there is deliberately no guessed Kelvin-to-RGB seed.
+    }else{
+      this.goal=step.goal;const point=this.points.find(p=>hex(p.goal)===step.goal);this.command=point?hex(point.command):step.goal;
+    }
+    this.projectionGoal="";
+  }
+  private get validAnchors(){
+    return this.points.every(p=>p.goal.some(v=>v>0)&&p.command.some(v=>v>0))&&
+      this.curve.every((p,i)=>p.goal>0&&p.goal<=1&&p.command>0&&p.command<=1&&(!i||(p.goal>this.curve[i-1].goal&&p.command>=this.curve[i-1].command)))&&
+      this.whitePoints.every((p,i)=>Number.isInteger(p.goal)&&p.goal>=1700&&p.goal<=6500&&(!i||p.goal>this.whitePoints[i-1].goal)&&
+        (typeof p.command==="number"?this.inRange(this.device,p.command)&&(!i||(typeof this.whitePoints[i-1].command==="number"&&p.command>=Number(this.whitePoints[i-1].command))):!this.native(this.device)&&p.command.some(v=>v>0)&&(!i||Array.isArray(this.whitePoints[i-1].command))))&&
+      this.minimum/100<=(this.curve.at(-1)?.goal===1?this.curve.at(-1)!.command:1);
+  }
   private compare(){const s=this.snapshot;if(!s||!this.valid||this.disabled)return;const a=this.active;
     if(a)this.emit({op:"calibration_adjust",instance_id:s.instance_id,session_id:a.id,revision:a.revision,targets:this.targets});
     else this.emit({op:"calibration_start",instance_id:s.instance_id,request_id:Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join(""),devices:[this.reference,this.device],reference:this.reference,targets:this.targets});}
@@ -57,7 +92,7 @@ class CalibrationAssistant extends LitElement {
     const selector=command.value?.selector as Binding|undefined,b=s.calibration_bindings?.[this.device];if(!selector||!b||selector.model!==b.model||selector.firmware!==b.firmware||selector.transport!==b.transport||(selector.device_id??null)!==(this.model?null:this.device))return;
     const row=s.library.calibrations?.find(p=>(!command.id||p.id===command.id)&&p.selector.model===selector.model&&p.selector.firmware===selector.firmware&&p.selector.transport===selector.transport&&p.selector.device_id===selector.device_id);if(!row)return;this.selected=row.id;this.draftRevision=s.library.revision;}
   private get validExclusions(){const t=this.native(this.device);return this.excludedCt.every(r=>!!t&&rangeKeys.every(k=>Number.isInteger(r[k]))&&r.kelvin_min>=t.ct_min_kelvin!&&r.kelvin_min<=r.kelvin_max&&r.kelvin_max<=t.ct_max_kelvin!&&r.brightness_min>=1&&r.brightness_min<=r.brightness_max&&r.brightness_max<=100)&&new Set(this.excludedCt.map(r=>JSON.stringify(r))).size===this.excludedCt.length;}
-  private save(remove=false){const s=this.snapshot,b=s?.calibration_bindings?.[this.device],lib=s?.library;if(!s||!b||!lib||this.disabled||s.instance_id!==this.draftInstance||lib.revision!==this.draftRevision||(!remove&&!this.validExclusions))return;
+  private save(remove=false){const s=this.snapshot,b=s?.calibration_bindings?.[this.device],lib=s?.library;if(!s||!b||!lib||this.disabled||s.instance_id!==this.draftInstance||lib.revision!==this.draftRevision||(!remove&&(!this.validExclusions||!this.validAnchors)))return;
     const value={name:this.title,selector:{...b,...(this.model?{}:{device_id:this.device})},points:this.points,brightness:this.curve,minimum:this.minimum/100,...(this.whitePoints.length?{white_points:this.whitePoints}:{}),...(this.excludedCt.length?{excluded_ct:this.excludedCt}:{})};
     this.emit({op:remove?"library_delete":"library_save",kind:"calibrations",instance_id:s.instance_id,revision:this.draftRevision,id:this.selected||null,value:remove?null:value});}
   render(){const s=this.snapshot,lib=s?.library,b=s?.calibration_bindings?.[this.device],active=this.active;
@@ -67,6 +102,7 @@ class CalibrationAssistant extends LitElement {
     const refStatus=this.transportState(active,this.reference),deviceStatus=this.transportState(active,this.device);
     const confirmed=!!accepted&&refStatus==="ready"&&deviceStatus==="ready";
     const stale=this.draftRevision!==lib?.revision||this.draftInstance!==s?.instance_id;
+    const steps=this.guideSteps,remaining=steps.filter(step=>!step.recorded);
     return html`<p>Visual comparison — RGB or explicit native Kelvin reference. Compare sends real light commands only after pressing Start/Apply. Raw test targets bypass calibration. Stop the comparison in Running shows to restore originals. Other HA/LAN clients are not intercepted.</p>
     ${this.comparisons.length?html`<p>Running comparisons on the server — reopen without sending commands. Switching pairs resets the unsaved profile draft.</p>${this.comparisons.map(a=>html`<button ?disabled=${this.disabled} @click=${()=>this.resume(a.id)}>Resume comparison: ${a.devices.map(id=>this.lights.find(l=>l.id===id)?.name??id).join(" / ")}</button>`)}`:null}
     <label><input type="checkbox" aria-label="Native Kelvin comparison" .checked=${this.whiteMode} ?disabled=${this.disabled||!!active} @change=${(e:Event)=>{this.whiteMode=(e.target as HTMLInputElement).checked;this.reference="";if(!this.whiteMode&&this.lights.find(l=>l.id===this.device)?.transport?.white_kelvin!==undefined)this.choose("");}}> Native Kelvin reference (enrolled Yeelight TCP only)</label>
@@ -76,6 +112,10 @@ class CalibrationAssistant extends LitElement {
     ${this.whiteMode&&this.native(this.device)?html`<label>Adjusted Kelvin<input aria-label="Calibration command Kelvin" type="number" min="1700" max="6500" step="1" .value=${String(this.outKelvin)} @input=${(e:Event)=>this.outKelvin=(e.target as HTMLInputElement).valueAsNumber}></label>`:html`<label>Adjusted lamp colour<input aria-label="Calibration command colour" type="color" .value=${this.command} @input=${(e:Event)=>this.command=(e.target as HTMLInputElement).value}></label>`}
     <label>Reference brightness (%)<input type="number" min="1" max="100" .value=${String(this.level)} @input=${(e:Event)=>this.level=(e.target as HTMLInputElement).valueAsNumber}></label>
     <label>Adjusted brightness (%)<input type="number" min="1" max="100" .value=${String(this.outLevel)} @input=${(e:Event)=>this.outLevel=(e.target as HTMLInputElement).valueAsNumber}></label></div>
+    <details><summary>Guided calibration · ${steps.length-remaining.length} / ${steps.length} anchors recorded</summary>
+    <p>Suggested reference points only, not verified safe ranges. Select a step to prepare the form, inspect the values, then explicitly Start/Apply and visually compare. Stop immediately if flicker occurs. Record only the corresponding anchor type. Existing loaded anchors count toward coverage; this is not hardware qualification.</p>
+    ${steps.length?html`<progress aria-label="Guided anchor coverage" max=${steps.length} value=${steps.length-remaining.length}></progress><button ?disabled=${this.disabled||!remaining.length} @click=${()=>this.prepareStep(remaining[0])}>Prepare next missing anchor</button><div class="guide">${steps.map(step=>html`<button ?disabled=${this.disabled} @click=${()=>this.prepareStep(step)} aria-label=${"Prepare "+step.label}>${step.label} · ${step.recorded?"Recorded":"Missing"}</button>`)}</div>`:html`<p>Select two distinct supported lamps${this.whiteMode?" with an overlapping native Kelvin range (or RGB counterpart)":""}. Manual comparison remains available.</p>`}
+    ${this.whiteMode&&!this.native(this.device)?html`<p>RGB-only counterpart: choose the adjusted colour yourself; no Kelvin-to-RGB guess is made.</p>`:null}</details>
     <button ?disabled=${this.disabled||!this.valid} @click=${()=>this.compare()}>${active?"Apply comparison targets":"Start comparison"}</button>
     <p role="status">${confirmed?"Transport submitted — visually check both lamps before recording.":!accepted?"Apply the current targets before recording.":refStatus==="error"||deviceStatus==="error"?"Transport error — recording blocked. Inspect both lamps and stop safely.":"Waiting for current-generation transport submission — recording blocked."}</p>
     ${active?html`<p>Reference transport: ${refStatus}; comparison transport: ${deviceStatus}. No optical confirmation.</p>`:null}
@@ -94,11 +134,12 @@ class CalibrationAssistant extends LitElement {
     <button ?disabled=${this.disabled||!this.native(this.device)} @click=${()=>this.excludedCt=[...this.excludedCt,{kelvin_min:NaN,kelvin_max:NaN,brightness_min:NaN,brightness_max:NaN}]}>Add CT exclusion</button>
     ${!this.validExclusions?html`<p role="alert">Complete ordered ranges within the enrolled native capability before saving.</p>`:null}`:null}
     <p>${lib?.persistent?"Owner-local persistent library":"Volatile library — profiles lost on restart"}. ${stale?"Library changed: reload the profile or start a new draft.":""} Stop ordinary shows before saving.</p>
-    <button ?disabled=${this.disabled||!b||!this.title.trim()||stale||!!lib?.fault||!this.validExclusions||!Number.isFinite(this.minimum)||this.minimum<0||this.minimum>100} @click=${()=>this.save()}>Save calibration profile</button>
+    ${!this.validAnchors?html`<p role="alert">Resolve invalid anchors before saving: nonblack colours, ordered nondecreasing brightness and native white commands, and minimum not above the maximum output.</p>`:null}
+    <button ?disabled=${this.disabled||!b||!this.title.trim()||stale||!!lib?.fault||!this.validExclusions||!this.validAnchors||!Number.isFinite(this.minimum)||this.minimum<0||this.minimum>100} @click=${()=>this.save()}>Save calibration profile</button>
     <button ?disabled=${this.disabled||!this.valid||!!lib?.fault} @click=${()=>this.project()}>Calculate common-goal HA targets</button>
     ${this.projection&&this.projectionGoal===this.goalKey&&this.projection.instance_id===s?.instance_id&&this.projection.revision===lib?.revision?html`<label>Proposed HA scene entities<textarea aria-label="Common-goal HA targets" readonly rows="8" style="width:100%;box-sizing:border-box" .value=${JSON.stringify(Object.fromEntries(Object.entries(this.projection.targets).map(([id,value])=>[this.lights.find(l=>l.id===id)?.entity_id??id,value.ha])),null,2)}></textarea></label><p>Proposal only, not physical feedback or a scene write. Recalculate after editing the goal.</p>`:null}
     <button ?disabled=${this.disabled||!this.selected||stale} @click=${()=>this.save(true)}>Delete calibration profile</button>`;
   }
-  static styles=css`:host{display:block;min-width:0}.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));gap:12px}label{display:block;margin:8px 0}select,input:not([type=checkbox]){display:block;width:100%;box-sizing:border-box}button,input,select{font:inherit;min-height:44px;color:var(--primary-text-color);background:var(--card-background-color);border:1px solid var(--divider-color);border-radius:6px;padding:6px}button{margin:4px}button:disabled{opacity:.5}input[type=color]{padding:4px}p{color:var(--secondary-text-color)}`;
+  static styles=css`:host{display:block;min-width:0}.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));gap:12px}label{display:block;margin:8px 0}select,input:not([type=checkbox]){display:block;width:100%;box-sizing:border-box}button,input,select{font:inherit;min-height:44px;color:var(--primary-text-color);background:var(--card-background-color);border:1px solid var(--divider-color);border-radius:6px;padding:6px}button{margin:4px}button:disabled{opacity:.5}.guide{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr));gap:4px}.guide button{margin:0}progress{width:100%}summary{cursor:pointer;padding:8px 0}input[type=color]{padding:4px}p{color:var(--secondary-text-color)}`;
 }
 customElements.define("lightcadence-calibration",CalibrationAssistant);

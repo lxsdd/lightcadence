@@ -468,3 +468,39 @@ class CalibrationCoverageTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(runtime.manager.snapshots(),())
             self.assertEqual(cover["unmatched_profiles"],[])
         finally: await runtime.close()
+
+
+class SceneComparisonTests(unittest.IsolatedAsyncioTestCase):
+    async def test_original_and_corrected_share_lease_and_restore(self):
+        authority=Authority()
+        profiles=[ChromaProfile(d,d,"synthetic","test","127.0.0.1",0,port)
+                  for d,port in (("a",10001),("b",10002),("c",10003))]
+        runtime=PhysicalRuntime(profiles,authority,enabled=True,transport_factory=lambda p,c:Adapter(p))
+        try:
+            profile={**VALUE,"selector":{**BIND,"device_id":"a"}}
+            await runtime.command(dict(op="library_save",kind="calibrations",id=None,revision=0,value=profile))
+            raw={"rgb":[255,100,0],"brightness":.5}
+            start=dict(op="calibration_scene_start",revision=1,request_id="ab",devices=["a","b"],targets={"a":raw,"b":raw})
+            with self.assertRaises(ValueError):
+                await runtime.command({**start,"targets":{"a":raw,"b":{"kelvin":3000,"brightness":.5}}})
+            self.assertEqual(runtime.manager.snapshots(),())
+            first=(await runtime.command(start))["sessions"][0]
+            self.assertEqual(first["comparison"]["variant"],"A")
+            self.assertEqual(first["comparison"]["targets"]["a"]["brightness"],.5)
+            self.assertIsNone(runtime.manager.owner("c"))
+            self.assertEqual((await runtime.command(start))["sessions"][0]["id"],first["id"])
+            switch=dict(op="calibration_scene_switch",session_id=first["id"],revision=first["revision"],variant="B")
+            second=(await runtime.command(switch))["sessions"][0]
+            self.assertEqual(second["comparison"]["variant"],"B")
+            self.assertEqual(second["comparison"]["targets"]["a"]["brightness"],.4)
+            self.assertEqual(second["comparison"]["targets"]["b"]["brightness"],.5)
+            self.assertGreater(second["generation"],first["generation"])
+            with self.assertRaises(StaleRevision): await runtime.command(switch)
+            with self.assertRaises(ValueError):
+                await runtime.command(dict(op="calibration_adjust",session_id=first["id"],revision=second["revision"],targets=start["targets"]))
+            with self.assertRaises(ValueError):
+                await runtime.command(dict(op="library_save",kind="calibrations",id=None,revision=1,value=VALUE))
+            stopped=(await runtime.command(dict(op="stop",session_id=first["id"],revision=second["revision"])))["sessions"][0]
+            self.assertEqual(stopped["phase"],"stopped")
+            self.assertEqual(authority.states,{"a":ORIGINAL,"b":ORIGINAL})
+        finally: await runtime.close()

@@ -170,3 +170,21 @@ baseline is offered. No automatic A/B switching, full-scene physical A/B, or
 optical acceptance. Changing CT exclusion ranges or moving a restricted selector
 requires all comparisons/shows to stop, so an active raw comparison cannot be
 left energizing a newly excluded combination by a profile edit.
+
+
+## Explicit scene A/B session (ON targets only)
+
+A native scene projection includes eligibility for an uncorrected raw A and
+calibrated B on each ON target. Both must be representable and safe before
+admission. RGB-only Kelvin targets have no native A and are blocked. Explicit
+admin Start re-inspects the scene fingerprint and library revision. Saved OFF
+targets are intentionally left untouched, not turned off or leased; the UI
+labels this partial physical comparison and requires the explicit ON-only
+operation. Unsupported source rows block admission. The engine freezes both
+variants using the same profile projection and original raw comparison lease,
+original state journal, output coordinator and restore path. Start selects A;
+revisioned A/B switches invalidate pending frames and never reacquire detached
+lamps. Pair adjustment cannot mutate these variants. Profile edits are blocked
+until the scene comparison stops. Reconnect uses the live session snapshot,
+with current-generation transport status, no automatic switching or optical
+claim. Full scene activation including OFF targets remains separate.

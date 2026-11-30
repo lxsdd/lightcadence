@@ -119,3 +119,11 @@ evidence. Document individual model/firmware/transport and test conditions in
 the owner-local record, not public source or CI. Ordinary HA/vendor clients are
 not intercepted. Whole-scene physical A/B remains separate because OFF and
 hidden-state restoration require additional verified semantics.
+
+
+For scene A/B, use the read-only projection first; explicit Start compares only
+saved ON participants, leaving saved OFF lamps in their actual current states.
+This is not complete scene activation. Confirm surrounding light conditions
+manually, switch A/B explicitly, observe and stop/restore. Do not compare RGB-only
+Kelvin without a native baseline. No real test or installation is authorized by
+this documentation.

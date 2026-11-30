@@ -183,7 +183,7 @@ class PreviewRuntime:
         if body.get("kind") == "calibrations":
             # No ordinary running show may change calibration under its feet.
             # Raw comparisons are explicitly exempt because they bypass correction.
-            if any(s.phase is not Phase.STOPPED and self.manager.comparison_state(s.id) is None
+            if any(s.phase is not Phase.STOPPED and (self.manager.comparison_state(s.id) is None or "variant" in self.manager.comparison_state(s.id))
                    for s in self.manager.snapshots()) or getattr(getattr(self, "physical", None), "_reserved", set()):
                 raise ValueError("stop ordinary shows before changing calibration")
             fields(body, ("op", "revision", "kind", "id", "value"))
@@ -266,6 +266,8 @@ class PreviewRuntime:
         comparison = self.manager.comparison_state(session.id)
         if comparison is not None:
             result["comparison"] = {"reference": comparison["reference"], "targets": {d:asdict(t) for d,t in comparison["targets"].items()}}
+            if "variant" in comparison:
+                result["comparison"]["variant"] = comparison["variant"]
         elif session.phase is Phase.RUNNING:
             result["mix"] = self.manager.mix_state(session.id)
         timeline = self.manager.timeline_state(session.id)
@@ -485,6 +487,24 @@ class PhysicalRuntime(PreviewRuntime):
 
         return {"nominal":asdict(nominal),"corrected":asdict(target),"native":command,"ha":attrs}
 
+    def validate_scene_comparison(self, targets):
+        from .chroma import scene_parameters
+        from .tuya_lan import project_state
+        for d, target in targets.items():
+            validate_raw(target, self.device_transports[d])
+            if not self.output_allowed(d,target) or target.brightness <= 0 or max(target.red,target.green,target.blue) == 0:
+                raise ValueError("unsafe or dark scene comparison target")
+            if self.device_bindings[d]["transport"] == "tuya_v35":
+                if not int(project_state(DeviceState(True,target)).native_hsv[8:12],16):
+                    raise ValueError("scene comparison quantizes to zero")
+            elif isinstance(target,KelvinTarget):
+                if not round(target.brightness*100):
+                    raise ValueError("scene comparison quantizes to zero")
+            else:
+                _, value, _, *_ = scene_parameters(target)
+                if not value or not round(target.brightness*100):
+                    raise ValueError("scene comparison quantizes to zero")
+
     def calibration_coverage(self):
         """Derived enrollment/profile coverage only; no optical or transport probe."""
         lib = self.library
@@ -588,10 +608,44 @@ class PhysicalRuntime(PreviewRuntime):
                 except ValueError as exc:
                     rows[d] = {"status":"blocked","reason":str(exc),"profile":self.projection_profile(d)}
                 else:
-                    rows[d] = {**row,"status":"projected","profile":self.projection_profile(d)}
+                    try:
+                        self.validate_scene_comparison({d:nominal})
+                        self.validate_scene_comparison({d:self.calibrate(d,nominal)})
+                    except ValueError as exc:
+                        comparison_reason = str(exc)
+                    else:
+                        comparison_reason = None
+                    rows[d] = {**row,"status":"projected","profile":self.projection_profile(d),
+                               "comparison_blocked":comparison_reason}
             return {**self.state(),"scene_projection":{"instance_id":self.instance_id,
                 "revision":body["revision"],"targets":rows,
                 "complete":all(row["status"] != "blocked" for row in rows.values())}}
+        if isinstance(body, dict) and body.get("op") == "calibration_scene_start":
+            fields(body, ("op","revision","request_id","devices","targets"))
+            from .sessions import StaleRevision
+            if type(body["revision"]) is not int or body["revision"] != self.library.data["revision"]:
+                raise StaleRevision("refresh calibration library")
+            if self.library.fault:
+                raise OSError("library unavailable")
+            devices = body["devices"]
+            if not isinstance(devices,list) or not devices or not all(isinstance(d,str) and d in self.device_bindings for d in devices) or len(set(devices)) != len(devices):
+                raise ValueError("select unique enrolled scene lights")
+            self.validate_primary_devices(devices)
+            baseline = raw_targets(body["targets"],devices)
+            self.validate_scene_comparison(baseline)
+            corrected = {d:self.calibrate(d,t) for d,t in baseline.items()}
+            self.validate_scene_comparison(corrected)
+            await self.physical.start(identity(body["request_id"]), "Scene A/B comparison (on targets only)", devices,
+                Effect(EffectKind.STATIC), StopPolicy.RESTORE, comparison=baseline, comparison_alt=corrected)
+            self.tick()
+            return self.state()
+        if isinstance(body, dict) and body.get("op") == "calibration_scene_switch":
+            fields(body, ("op","session_id","revision","variant"))
+            if self.library.fault:
+                raise OSError("library unavailable")
+            self.manager.scene_comparison_switch(identity(body["session_id"]),body["revision"],body["variant"],self.validate_scene_comparison)
+            self.tick()
+            return self.state()
         if isinstance(body, dict) and body.get("op") == "calibration_start":
             fields(body, ("op", "request_id", "devices", "reference", "targets"))
             devices = body["devices"]

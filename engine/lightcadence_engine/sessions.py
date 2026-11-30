@@ -125,6 +125,8 @@ class _Session:
     solo: list[bool] = field(default_factory=list)
     comparison: dict[str, LightTarget] | None = None
     reference: str | None = None
+    scene_variants: tuple[dict[str, LightTarget], dict[str, LightTarget]] | None = None
+    scene_variant: str = "A"
 
     def snapshot(self) -> SessionSnapshot:
         return SessionSnapshot(
@@ -175,7 +177,7 @@ class SessionManager:
 
     def start(self, request_id: str, zone_id: str, devices: Mapping[str, DeviceState],
               effect: Effect, stop_policy: StopPolicy = StopPolicy.RESTORE,
-              positions: Mapping[str, float] | None = None, *, comparison=None, reference=None) -> SessionSnapshot:
+              positions: Mapping[str, float] | None = None, *, comparison=None, reference=None, comparison_alt=None) -> SessionSnapshot:
         self._identity(request_id)
         self._identity(zone_id)
         if not isinstance(effect, Effect) or not isinstance(stop_policy, StopPolicy):
@@ -198,10 +200,13 @@ class SessionManager:
             if not all(isinstance(x, (int, float)) and not isinstance(x, bool)
                        and isfinite(x) and 0 <= x <= 1 for x in coordinates.values()):
                 raise SessionError("invalid device position")
-        if comparison is not None and (set(comparison) != set(originals) or reference not in originals or len(originals) < 2 or stop_policy is not StopPolicy.RESTORE or not all(isinstance(v, LightTarget) for v in comparison.values())):
+        if comparison_alt is not None and (comparison is None or reference is not None or set(comparison_alt) != set(originals) or not all(isinstance(v, LightTarget) for v in comparison_alt.values())):
+            raise SessionError("invalid scene comparison variants")
+        if comparison is not None and (set(comparison) != set(originals) or (comparison_alt is None and (reference not in originals or len(originals) < 2)) or stop_policy is not StopPolicy.RESTORE or not all(isinstance(v, LightTarget) for v in comparison.values())):
             raise SessionError("invalid calibration comparison")
         fingerprint = (zone_id, tuple(originals.items()), effect, stop_policy,
-                       tuple(sorted(coordinates.items())), None if comparison is None else tuple(sorted(comparison.items())), reference)
+                       tuple(sorted(coordinates.items())), None if comparison is None else tuple(sorted(comparison.items())), reference,
+                       None if comparison_alt is None else tuple(sorted(comparison_alt.items())))
         previous = self._requests.get(request_id)
         if previous is not None:
             if previous[0] != fingerprint:
@@ -217,6 +222,8 @@ class SessionManager:
                            stop_policy, now)
         session.comparison = None if comparison is None else dict(comparison)
         session.reference = reference
+        if comparison_alt is not None:
+            session.scene_variants = (dict(comparison), dict(comparison_alt))
         count = len(effect.layers) + len(effect.tracks)
         session.gains = [1.] * count
         session.muted = [False] * count
@@ -362,13 +369,33 @@ class SessionManager:
         session = self._get(session_id)
         if session.comparison is None:
             return None
-        return {"reference": session.reference, "targets": {d:t for d,t in session.comparison.items() if d in session.positions}}
+        result = {"reference": session.reference, "targets": {d:t for d,t in session.comparison.items() if d in session.positions}}
+        if session.scene_variants is not None:
+            result["variant"] = session.scene_variant
+        return result
 
     def comparison_adjust(self, session_id, revision, targets):
         session = self._revision(session_id, revision)
-        if session.phase is not Phase.RUNNING or session.comparison is None or set(targets) != set(session.positions):
+        if session.phase is not Phase.RUNNING or session.comparison is None or session.scene_variants is not None or set(targets) != set(session.positions):
             raise SessionError("comparison session not adjustable")
         session.comparison = dict(targets)
+        session.revision += 1
+        session.generation += 1
+        for device in session.positions:
+            self.discard_latest(device)
+            session.latest.pop(device, None)
+        return session.snapshot()
+
+    def scene_comparison_switch(self, session_id, revision, variant, validate):
+        session = self._revision(session_id, revision)
+        if session.phase is not Phase.RUNNING or session.scene_variants is None or variant not in ("A","B"):
+            raise SessionError("scene comparison not switchable")
+        targets = {d:session.scene_variants[variant == "B"][d] for d in session.positions}
+        validate(targets)
+        if variant == session.scene_variant:
+            return session.snapshot()
+        session.comparison = targets
+        session.scene_variant = variant
         session.revision += 1
         session.generation += 1
         for device in session.positions:

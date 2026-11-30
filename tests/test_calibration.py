@@ -341,6 +341,21 @@ class NativeCtExclusionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(runtime.manager.owner("a"),state["sessions"][0]["id"])
             end=await runtime.command(dict(op="stop",session_id=state["sessions"][0]["id"],revision=state["sessions"][0]["revision"]))
             self.assertEqual(end["sessions"][0]["phase"],"stopped")
+            safe={"kelvin":3300,"brightness":.25}
+            compared=await runtime.command(dict(op="calibration_start",request_id="safe-compare",reference="a",devices=["a","b"],targets={"a":safe,"b":safe}))
+            active=next(s for s in compared["sessions"] if s["phase"]=="running")
+            model=runtime.library.data["calibrations"][0]
+            changed={**value,"excluded_ct":[{**value["excluded_ct"][0],"kelvin_max":3400}]}
+            edit={**save,"id":model["id"],"revision":2,"value":changed}
+            with self.assertRaisesRegex(ValueError,"stop comparisons"):
+                await runtime.command(edit)
+            with self.assertRaisesRegex(ValueError,"stop comparisons"):
+                await runtime.command(dict(op="library_delete",kind="calibrations",id=model["id"],revision=2,value=None))
+            self.assertEqual(runtime.library.data["revision"],2)
+            await runtime.command(dict(op="stop",session_id=active["id"],revision=active["revision"]))
+            await runtime.command(edit)
+            self.assertEqual(runtime.library.data["revision"],3)
+            self.assertFalse(runtime.output_allowed("a",KelvinTarget(1,1,1,.25,3300)))
         finally: await runtime.close()
 
 

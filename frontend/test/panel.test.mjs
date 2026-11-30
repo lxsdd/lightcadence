@@ -546,6 +546,40 @@ try {
     await page.close();
   });
 
+  await test("full native scene review preserves off and blocks partial export",async()=>{
+    const page=await browser.newPage({viewport:{width:390,height:844}});
+    await page.goto(origin);
+    await page.evaluate(async()=>{
+      await customElements.whenDefined("lightcadence-panel");
+      const el=document.querySelector("lightcadence-panel");window.sceneReviewCalls=[];
+      const state={schema_version:1,instance_id:"review",output_mode:"physical_candidate",physical_output_enabled:true,sessions:[],targets:{},library:{revision:0,zones:[],scenes:[],persistent:true,fault:false}};
+      window.sceneReviewComplete=false;
+      el.hass={callWS:async msg=>{
+        if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["entry"],physical_output_enabled:true,lights:["a","b"].map(id=>({id,name:"Lamp "+id,entity_id:"light."+id,available:true,area_id:null}))};
+        if(msg.type==="lightcadence/ha_scenes")return [{id:"scene",name:"Mixed",entity_id:"scene.mixed",native:true}];
+        if(msg.type==="lightcadence/ha_scene_inspect")return {scene_id:"scene",entity_id:"scene.mixed",name:"Mixed",fingerprint:"fingerprint",importable:false,targets:[],problems:[],projection_targets:[{device_id:"a",entity_id:"light.a",original:{state:"on",color_temp_kelvin:3000,brightness:128},raw:{kelvin:3000,brightness:128/255}},{device_id:"b",entity_id:"light.b",original:{state:"off"},raw:{state:"off"}}],projection_problems:[]};
+        if(msg.type==="lightcadence/ha_scene_project"){window.sceneReviewCalls.push(structuredClone(msg));const complete=window.sceneReviewComplete;return {instance_id:"review",revision:0,fingerprint:"fingerprint",complete,problems:[],targets:{a:complete?{status:"projected",ha:{state:"on",rgb_color:[255,120,60],brightness:120},profile:{id:"p",revision:2,name:"Warm",scope:"device"}}:{status:"blocked",reason:"Record RGB white anchors"},b:{status:"off_preserved",ha:{state:"off"}}}};}
+        return structuredClone(state);
+      }};
+    });
+    await page.getByText("Connected",{exact:true}).waitFor();
+    await page.getByText("Import native HA scene",{exact:true}).click();
+    await page.getByRole("button",{name:"Load HA scenes",exact:true}).click();
+    await page.getByLabel("Native HA scene",{exact:true}).selectOption("scene");
+    await page.getByRole("button",{name:"Inspect saved targets",exact:true}).click();
+    await page.getByRole("button",{name:"Preview calibrated HA targets",exact:true}).click();
+    await page.getByText("Complete scene proposal blocked — resolve all unsupported targets. No partial scene export.",{exact:true}).waitFor();
+    assert.equal(await page.getByLabel("Calibrated HA scene targets",{exact:true}).count(),0);
+    await page.evaluate(()=>window.sceneReviewComplete=true);
+    await page.getByRole("button",{name:"Preview calibrated HA targets",exact:true}).click();
+    await page.getByLabel("Calibrated HA scene targets",{exact:true}).waitFor();
+    const proposal=JSON.parse(await page.getByLabel("Calibrated HA scene targets",{exact:true}).inputValue());
+    assert.deepEqual(proposal["light.b"],{state:"off"});
+    assert.deepEqual(proposal["light.a"].rgb_color,[255,120,60]);
+    assert.deepEqual(await page.evaluate(()=>window.sceneReviewCalls.map(m=>[m.type,m.fingerprint,m.revision])),[["lightcadence/ha_scene_project","fingerprint",0],["lightcadence/ha_scene_project","fingerprint",0]]);
+    await page.close();
+  });
+
   await test("explicit Kelvin scene roundtrip and timeline editing in the real mobile panel",async()=>{
     const page=await browser.newPage({viewport:{width:390,height:844}});
     const errors=[];page.on("pageerror",e=>errors.push(e.message));

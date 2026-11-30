@@ -446,6 +446,46 @@ class PhysicalRuntime(PreviewRuntime):
                       recovery_journal_fault=journal.fault if journal is not None else False)
         return result
 
+    def project_target(self, d, nominal):
+        """One native projection path for pair and full-scene proposals."""
+        from .chroma import scene_parameters
+        from .tuya_lan import project_state
+        if nominal.brightness == 0 or max(nominal.red,nominal.green,nominal.blue) == 0:
+            raise ValueError("native export requires nonblack on targets")
+        if not isinstance(nominal, KelvinTarget):
+            validate_raw(nominal, self.device_transports[d])
+        target = self.calibrate(d, nominal)
+        if not self.output_allowed(d, target):
+            raise ValueError("projected target in excluded native CT range")
+        if isinstance(target, KelvinTarget):
+            bright = round(target.brightness*100)
+            attrs = {"state":"on","color_temp_kelvin":target.kelvin,"brightness":max(1,round(bright*255/100))}
+            command = {"kelvin":target.kelvin,"brightness_pct":bright}
+        elif self.device_bindings[d]["transport"] == "tuya_v35":
+            native = project_state(DeviceState(True, target)).native_hsv
+            h,s,v = (int(native[i:i+4],16) for i in (0,4,8))
+            if not v:
+                raise ValueError("calibrated target quantizes to zero")
+            attrs = {"state":"on","hs_color":[h,s/10],"brightness":max(1,round(v*255/1000))}
+            command = {"native_hsv":native}
+        else:
+            _, value, bright, *_ = scene_parameters(target)
+            if not value or not round(target.brightness*100):
+                raise ValueError("calibrated target quantizes to zero")
+            attrs = {"state":"on","rgb_color":[value>>16,value>>8&255,value&255],"brightness":max(1,round(bright*255/100))}
+            command = {"rgb":attrs["rgb_color"],"brightness_pct":bright}
+
+        return {"nominal":asdict(nominal),"corrected":asdict(target),"native":command,"ha":attrs}
+
+    def projection_profile(self, device):
+        binding = self.device_bindings[device]
+        for key in ({**binding, "device_id":device}, binding):
+            for row in self.library.data["calibrations"]:
+                if row["selector"] == key:
+                    return {"id":row["id"],"revision":row["revision"],"name":row["name"],
+                            "scope":"device" if "device_id" in key else "model"}
+        return None
+
     async def command(self, body):
         if self._closing:
             raise ValueError("runtime closing")
@@ -460,37 +500,43 @@ class PhysicalRuntime(PreviewRuntime):
             if not isinstance(devices, list) or not devices or not all(isinstance(d,str) and d in self.device_bindings for d in devices) or len(set(devices)) != len(devices):
                 raise ValueError("select unique enrolled lights")
             self.validate_primary_devices(devices)
-            from .chroma import scene_parameters
-            from .tuya_lan import project_state
             requested = raw_targets(body["targets"], devices)
-            projected = {}
-            for d, nominal in requested.items():
-                if nominal.brightness == 0 or max(nominal.red,nominal.green,nominal.blue) == 0:
-                    raise ValueError("native export requires nonblack on targets")
-                if not isinstance(nominal, KelvinTarget):
-                    validate_raw(nominal, self.device_transports[d])
-                target = self.calibrate(d, nominal)
-                if not self.output_allowed(d, target):
-                    raise ValueError("projected target in excluded native CT range")
-                if isinstance(target, KelvinTarget):
-                    bright = round(target.brightness*100)
-                    attrs = {"state":"on","color_temp_kelvin":target.kelvin,"brightness":max(1,round(bright*255/100))}
-                    command = {"kelvin":target.kelvin,"brightness_pct":bright}
-                elif self.device_bindings[d]["transport"] == "tuya_v35":
-                    native = project_state(DeviceState(True, target)).native_hsv
-                    h,s,v = (int(native[i:i+4],16) for i in (0,4,8))
-                    if not v:
-                        raise ValueError("calibrated target quantizes to zero")
-                    attrs = {"state":"on","hs_color":[h,s/10],"brightness":max(1,round(v*255/1000))}
-                    command = {"native_hsv":native}
-                else:
-                    _, value, bright, *_ = scene_parameters(target)
-                    if not value or not round(target.brightness*100):
-                        raise ValueError("calibrated target quantizes to zero")
-                    attrs = {"state":"on","rgb_color":[value>>16,value>>8&255,value&255],"brightness":max(1,round(bright*255/100))}
-                    command = {"rgb":attrs["rgb_color"],"brightness_pct":bright}
-                projected[d] = {"nominal":asdict(nominal),"corrected":asdict(target),"native":command,"ha":attrs}
+            projected = {d:self.project_target(d, nominal) for d, nominal in requested.items()}
             return {**self.state(),"calibration_projection":{"instance_id":self.instance_id,"revision":body["revision"],"targets":projected}}
+        if isinstance(body, dict) and body.get("op") == "calibration_scene_project":
+            fields(body, ("op", "revision", "devices", "targets"))
+            if type(body["revision"]) is not int or body["revision"] != self.library.data["revision"]:
+                from .sessions import StaleRevision
+                raise StaleRevision("refresh calibration library")
+            if self.library.fault:
+                raise OSError("library unavailable")
+            devices, values = body["devices"], body["targets"]
+            if (not isinstance(devices, list) or not devices
+                    or not all(isinstance(d,str) and d in self.device_bindings for d in devices)
+                    or len(set(devices)) != len(devices) or not isinstance(values, dict) or set(values) != set(devices)):
+                raise ValueError("select unique enrolled scene lights")
+            self.validate_primary_devices(devices)
+            # Validate the entire input structure before projecting individual rows.
+            parsed = {}
+            for d, value in values.items():
+                if value == {"state":"off"}:
+                    parsed[d] = None
+                else:
+                    parsed[d] = raw_targets({d:value}, [d])[d]
+            rows = {}
+            for d, nominal in parsed.items():
+                if nominal is None:
+                    rows[d] = {"status":"off_preserved","ha":{"state":"off"},"profile":None}
+                    continue
+                try:
+                    row = self.project_target(d, nominal)
+                except ValueError as exc:
+                    rows[d] = {"status":"blocked","reason":str(exc),"profile":self.projection_profile(d)}
+                else:
+                    rows[d] = {**row,"status":"projected","profile":self.projection_profile(d)}
+            return {**self.state(),"scene_projection":{"instance_id":self.instance_id,
+                "revision":body["revision"],"targets":rows,
+                "complete":all(row["status"] != "blocked" for row in rows.values())}}
         if isinstance(body, dict) and body.get("op") == "calibration_start":
             fields(body, ("op", "request_id", "devices", "reference", "targets"))
             devices = body["devices"]

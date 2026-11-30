@@ -23,6 +23,7 @@ async def async_setup(hass, config):
     websocket_api.async_register_command(hass, ws_ha_scenes)
     websocket_api.async_register_command(hass, ws_ha_scene_inspect)
     websocket_api.async_register_command(hass, ws_ha_scene_import)
+    websocket_api.async_register_command(hass, ws_ha_scene_project)
     register_actions(hass)
     return True
 
@@ -113,7 +114,7 @@ async def ws_ha_scenes(hass, connection, msg):
     connection.send_result(msg["id"], scene_catalog(hass))
 
 
-async def _ha_scene(hass, connection, msg, save=False):
+async def _ha_scene(hass, connection, msg, save=False, project=False):
     client = hass.data.get(DOMAIN, {}).get(msg["entry_id"])
     if client is None:
         connection.send_error(msg["id"], "not_found", "LightCadence entry is not loaded")
@@ -124,13 +125,26 @@ async def _ha_scene(hass, connection, msg, save=False):
         related = {alias for floor in state.get("library", {}).get("floorplans", [])
                    for feature in floor["features"] for alias in feature.get("related_device_ids", [])}
         inspected = inspect_scene(hass, msg["scene_id"], enrolled, related)
-        if save:
+        if save or project:
             if inspected["fingerprint"] != msg["fingerprint"]:
                 raise EngineError("stale_revision")
             if state["instance_id"] != msg["instance_id"]:
                 raise EngineError("stale_instance")
-            payload = import_payload(inspected, msg["revision"], msg["instance_id"], msg["name"])
-            result = await (client.physical_command(payload) if client.physical else client.preview(payload))
+            if project:
+                if not client.physical or not inspected["projection_targets"]:
+                    raise ValueError("no enrolled scene projection targets")
+                rows = inspected["projection_targets"]
+                payload = {"op":"calibration_scene_project","instance_id":msg["instance_id"],
+                           "revision":msg["revision"],"devices":[row["device_id"] for row in rows],
+                           "targets":{row["device_id"]:row["raw"] for row in rows}}
+                response = await client.physical_command(payload)
+                projection = response["scene_projection"]
+                result = {**projection,"fingerprint":inspected["fingerprint"],
+                          "complete":projection["complete"] and not inspected["projection_problems"],
+                          "problems":inspected["projection_problems"]}
+            else:
+                payload = import_payload(inspected, msg["revision"], msg["instance_id"], msg["name"])
+                result = await (client.physical_command(payload) if client.physical else client.preview(payload))
         else:
             result = inspected
     except ValueError:
@@ -157,6 +171,15 @@ async def ws_ha_scene_inspect(hass, connection, msg):
 @websocket_api.async_response
 async def ws_ha_scene_import(hass, connection, msg):
     await _ha_scene(hass, connection, msg, save=True)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({"type":"lightcadence/ha_scene_project",vol.Required("entry_id"):str,
+                                  vol.Required("scene_id"):str,vol.Required("fingerprint"):str,
+                                  vol.Required("instance_id"):str,vol.Required("revision"):int})
+@websocket_api.async_response
+async def ws_ha_scene_project(hass, connection, msg):
+    await _ha_scene(hass, connection, msg, project=True)
 
 
 @websocket_api.require_admin

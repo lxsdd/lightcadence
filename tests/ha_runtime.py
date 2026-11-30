@@ -297,6 +297,22 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             assert stopped["success"], stopped
             assert runtime.manager.owner(a.id) is None and runtime.manager.owner(b.id) is None
             assert authority.states == originals
+            scenes=await command(ws,22,"lightcadence/ha_scenes")
+            sid=next(row["id"] for row in scenes["result"] if row["entity_id"]=="scene.synthetic_rgb_import")
+            inspected=await command(ws,23,"lightcadence/ha_scene_inspect",entry_id=entry_id,scene_id=sid)
+            assert inspected["success"],inspected
+            args={"entry_id":entry_id,"scene_id":sid,"fingerprint":inspected["result"]["fingerprint"],
+                  "instance_id":runtime.instance_id,"revision":runtime.library.data["revision"]}
+            before=len(authority.writes)
+            denied=await command(ws,24,"lightcadence/ha_scene_project",**{**args,"fingerprint":"0"*64})
+            assert not denied["success"] and denied["error"]["code"]=="stale_revision",denied
+            review=await command(ws,25,"lightcadence/ha_scene_project",**args)
+            assert review["success"] and review["result"]["complete"],review
+            assert review["result"]["targets"][b.id]["status"]=="projected",review
+            assert len(authority.writes)==before
+            async with await auth(session,ordinary) as nonadmin:
+                denied=await command(nonadmin,1,"lightcadence/ha_scene_project",**args)
+                assert not denied["success"] and denied["error"]["code"]=="unauthorized",denied
         assert await hass.config_entries.async_unload(entry_id)
         try:
             await hass.services.async_call("lightcadence", "turn_off", {"entity_id": a.entity_id}, blocking=True)
@@ -476,6 +492,7 @@ async def main():
                         assert target["importable"] and target["targets"] == [{"device_id": b.id, "entity_id": b.entity_id, "rgb": [64,128,255], "brightness": 120}], target
                         unsupported = await command(ws, 20, "lightcadence/ha_scene_inspect", entry_id=entry_id, scene_id=off_id)
                         assert unsupported["success"] and not unsupported["result"]["importable"], unsupported
+                        assert unsupported["result"]["projection_targets"][0]["raw"] == {"state":"off"}, unsupported
                         args = {"entry_id": entry_id, "scene_id": rgb_id, "fingerprint": target["fingerprint"],
                                 "instance_id": instance, "revision": 2, "name": "Imported synthetic RGB"}
                         changed = await command(ws, 21, "lightcadence/ha_scene_import", **{**args, "fingerprint": "0"*64})

@@ -22,7 +22,9 @@ type Layer={effect:LeafEffect;opacity:number;blend:"over"|"add"|"max";devices?:s
 type PresetEffect=LeafEffect & Timing & {layers?:Layer[];tracks?:Track[];loop?:boolean;auto_end?:boolean};
 type Zone={id:string;name:string;revision:number;devices:string[]};
 type NativeScene={id:string;entity_id:string;name:string;native:boolean};
-type NativeInspection={scene_id:string;entity_id:string;name:string;fingerprint:string;importable:boolean;targets:{device_id:string;entity_id:string;rgb:number[];brightness:number}[];problems:{entity_id:string;reason:string}[]};
+type SceneProjectionRow={status:"projected"|"off_preserved"|"blocked";ha?:Record<string,unknown>;reason?:string;profile?:{id:string;revision:number;name:string;scope:string}|null};
+type SceneProjection={instance_id:string;revision:number;fingerprint:string;complete:boolean;targets:Record<string,SceneProjectionRow>;problems:{entity_id:string;reason:string}[]};
+type NativeInspection={projection_targets?:{device_id:string;entity_id:string;original:Record<string,unknown>;raw:Record<string,unknown>}[];projection_problems?:{entity_id:string;reason:string}[];scene_id:string;entity_id:string;name:string;fingerprint:string;importable:boolean;targets:{device_id:string;entity_id:string;rgb:number[];brightness:number}[];problems:{entity_id:string;reason:string}[]};
 type Scene={ha_source?:{registry_id:string;fingerprint:string};id:string;name:string;revision:number;zone_id:string;effect:PresetEffect;stop_policy:StopPolicy};
 type Library={calibrations?:CalibrationRow[];calibration_drafts?:CalibrationDraft[];floorplans?:Plan[];spatial_paths?:SpatialPath[];revision:number;zones:Zone[];scenes:Scene[];persistent:boolean;fault:boolean};
 type LibraryCommand={op:"library_save"|"library_delete";instance_id:string;revision:number;kind:"zones"|"scenes"|"floorplans";id:string|null;value:Record<string,unknown>|null};
@@ -69,7 +71,7 @@ class LightCadencePanel extends LitElement {
   };
   declare calibrationOpen:boolean;
   declare calibrationProjection?:Projection;
-  declare nativeProjection?:Projection;
+  declare nativeProjection?:SceneProjection;
   declare nativeScenes:NativeScene[];
   declare nativeSelected:string;
   declare nativeInspection?:NativeInspection;
@@ -254,7 +256,7 @@ class LightCadencePanel extends LitElement {
     const lib=this.snapshot?.library, state=this.snapshot;
     if(!lib||!state)return;
     const inspection=this.nativeInspection, fence=this.nativeFence;
-    if(action==="project"&&(!inspection?.importable||!fence||fence.revision!==lib.revision||fence.instance!==state.instance_id||!state.physical_output_enabled||lib.fault))return;
+    if(action==="project"&&(!inspection?.projection_targets?.length||!fence||fence.revision!==lib.revision||fence.instance!==state.instance_id||!state.physical_output_enabled||lib.fault))return;
     if(action==="import"&&(!inspection?.importable||!fence||fence.revision!==lib.revision||fence.instance!==state.instance_id||!this.nativeName.trim()||lib.fault))return;
     const epoch=++this.epoch;this.refreshing=false;this.busy=true;
     try{
@@ -271,9 +273,9 @@ class LightCadencePanel extends LitElement {
         this.nativeInspection=item;this.nativeName=item.name;this.nativeFence={revision:lib.revision,instance:state.instance_id};
         this.status=item.importable?"Review saved scene targets before import":"Scene cannot be imported without changing its meaning";
       }else if(action==="project"&&inspection&&fence){
-        const projected=await this.hass.callWS<Snapshot>({type:"lightcadence/physical",entry_id:this.entry,payload:{op:"calibration_project",instance_id:fence.instance,revision:fence.revision,devices:inspection.targets.map(t=>t.device_id),targets:Object.fromEntries(inspection.targets.map(t=>[t.device_id,{rgb:t.rgb,brightness:t.brightness/255}]))}});
+        const projected=await this.hass.callWS<SceneProjection>({type:"lightcadence/ha_scene_project",entry_id:this.entry,scene_id:inspection.scene_id,fingerprint:inspection.fingerprint,instance_id:fence.instance,revision:fence.revision});
         if(epoch!==this.epoch)return;
-        this.nativeProjection=projected.calibration_projection;
+        this.nativeProjection=projected;
         this.status="Calibrated target proposal — no scene or lamp changed";
       }else if(inspection&&fence){
         // No retry after uncertain result. Reinspect and review the library.
@@ -289,6 +291,8 @@ class LightCadencePanel extends LitElement {
   private renderNativeImport(locked:boolean) {
     const item=this.nativeInspection,lib=this.snapshot?.library;
     const stale=!!item&&(this.nativeFence?.revision!==lib?.revision||this.nativeFence?.instance!==this.snapshot?.instance_id);
+    const proposal=this.nativeProjection, current=!!item&&!!proposal&&!stale&&proposal.fingerprint===item.fingerprint&&proposal.revision===lib?.revision&&proposal.instance_id===this.snapshot?.instance_id;
+    const rows=item?.projection_targets??[];
     return html`<details><summary>Import native HA scene</summary>
       <p>Read the saved targets, not current light states. Only complete supported RGB-on scenes can be copied; no activation or changes to HA scenes.</p>
       <button ?disabled=${locked} @click=${()=>this.nativeRequest("list")}>Load HA scenes</button>
@@ -298,8 +302,8 @@ class LightCadencePanel extends LitElement {
         ${item.targets.map(t=>html`<div class="target"><span class="swatch" style=${"background:rgb("+t.rgb.join(",")+")"}></span><span>${this.name(t.device_id)} · ${Math.round(t.brightness/255*100)}%</span></div>`)}
         ${item.problems.map(p=>html`<p>${p.entity_id}: ${p.reason}</p>`)}
         ${stale?html`<p role="alert">Library changed — inspect again before import.</p>`:nothing}
-        ${this.snapshot?.physical_output_enabled?html`<p>Treat inspected RGB values as uncalibrated goals only if appropriate. Do not calibrate an already corrected scene again.</p><button ?disabled=${locked||stale||!item.importable} @click=${()=>this.nativeRequest("project")}>Preview calibrated HA targets</button>
-        ${this.nativeProjection&&this.nativeProjection.revision===lib?.revision&&this.nativeProjection.instance_id===this.snapshot?.instance_id?html`<label>Proposed HA scene entities (JSON, also YAML-compatible)<textarea readonly aria-label="Calibrated HA scene targets" rows="8" style="width:100%;box-sizing:border-box" .value=${JSON.stringify(Object.fromEntries(item.targets.map(t=>[t.entity_id,this.nativeProjection!.targets[t.device_id].ha])),null,2)}></textarea></label><p>Proposal only — verify HA integration color mode and hardware before use.</p>`:nothing}`:nothing}
+        ${this.snapshot?.physical_output_enabled?html`<p>Read-only comparison of RGB, explicit Kelvin and power-off targets. Treat inspected values as uncalibrated goals only if appropriate. Do not calibrate an already corrected scene again.</p><button ?disabled=${locked||stale||!rows.length} @click=${()=>this.nativeRequest("project")}>Preview calibrated HA targets</button>
+        ${current&&proposal?html`<h3>Original / calibrated target review</h3>${rows.map(t=>{const row=proposal.targets[t.device_id];return html`<article><h4>${this.name(t.device_id)}</h4><p>Original: ${JSON.stringify(t.original)}</p><p>Proposed: ${row?.ha?JSON.stringify(row.ha):"Blocked — "+(row?.reason??"Missing result")}</p><p>${row?.profile?`${row.profile.scope} profile: ${row.profile.name} (revision ${row.profile.revision})`:row?.status==="off_preserved"?"Power-off preserved":"No active correction profile"}</p></article>`;})}${proposal.problems.map(p=>html`<p>${p.entity_id}: ${p.reason}</p>`)}${proposal.complete&&rows.every(t=>proposal.targets[t.device_id]?.ha)?html`<label>Proposed HA scene entities (JSON, also YAML-compatible)<textarea readonly aria-label="Calibrated HA scene targets" rows="8" style="width:100%;box-sizing:border-box" .value=${JSON.stringify(Object.fromEntries(rows.map(t=>[t.entity_id,proposal.targets[t.device_id].ha])),null,2)}></textarea></label>`:html`<p role="alert">Complete scene proposal blocked — resolve all unsupported targets. No partial scene export.</p>`}<p>Proposal only — verify HA integration color mode and hardware before use. Off targets preserve power only.</p>`:nothing}`:nothing}
         <label>Imported scene name <input aria-label="Imported scene name" .value=${this.nativeName} ?disabled=${locked} @input=${(e:Event)=>this.nativeName=(e.target as HTMLInputElement).value}></label>
         <button ?disabled=${locked||stale||!item.importable||!this.nativeName.trim()} @click=${()=>this.nativeRequest("import")}>Import new local scene</button>
       </article>`:nothing}

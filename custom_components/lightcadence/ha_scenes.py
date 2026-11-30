@@ -31,10 +31,49 @@ def inspect_scene(hass, scene_id, enrolled=None, related=()):
     lights = {l["entity_id"]: l["id"] for l in light_catalog(hass)}
     problems = []
     targets = []
+    projection_targets = []
+    projection_problems = []
     for entity_id, state in sorted(definition.states.items()):
         device = lights.get(entity_id)
         attrs = state.attributes
         rgb, brightness = attrs.get("rgb_color"), attrs.get("brightness")
+        # A separate read-only projection view preserves OFF and explicit Kelvin
+        # without silently converting either into a running RGB effect.
+        if device is None:
+            projection_reason = "Not a visible registered light"
+        elif device in related:
+            projection_reason = "Related light entity requires primary-device review"
+        elif enrolled is not None and device not in enrolled:
+            projection_reason = "Not enrolled in physical engine"
+        elif state.state == "off":
+            projection_targets.append({"device_id":device,"entity_id":entity_id,"original":{"state":"off"},"raw":{"state":"off"}})
+            projection_reason = None
+        elif state.state != "on":
+            projection_reason = "Unsupported power state"
+        elif attrs.get("effect") not in (None, "off"):
+            projection_reason = "Device-specific effect unsupported"
+        elif type(brightness) is not int or not 1 <= brightness <= 255:
+            projection_reason = "Complete positive brightness required"
+        elif attrs.get("color_mode") == "color_temp":
+            k = attrs.get("color_temp_kelvin")
+            if type(k) is not int or not 1700 <= k <= 6500:
+                projection_reason = "Explicit supported Kelvin required"
+            else:
+                projection_targets.append({"device_id":device,"entity_id":entity_id,
+                    "original":{"state":"on","color_temp_kelvin":k,"brightness":brightness},
+                    "raw":{"kelvin":k,"brightness":brightness/255}})
+                projection_reason = None
+        elif (attrs.get("color_mode") in (None,"rgb")
+              and not (attrs.get("color_mode") is None and any(k in attrs for k in ("color_temp","color_temp_kelvin","hs_color","xy_color","rgbw_color","rgbww_color","white")))
+              and isinstance(rgb,(list,tuple)) and len(rgb)==3 and all(type(v) is int and 0<=v<=255 for v in rgb) and any(rgb)):
+            projection_targets.append({"device_id":device,"entity_id":entity_id,
+                "original":{"state":"on","rgb_color":list(rgb),"brightness":brightness},
+                "raw":{"rgb":list(rgb),"brightness":brightness/255}})
+            projection_reason = None
+        else:
+            projection_reason = "Unsupported or ambiguous color mode"
+        if projection_reason is not None:
+            projection_problems.append({"entity_id":entity_id,"reason":projection_reason})
         if device is None:
             reason = "Not a visible registered light"
         elif device in related:
@@ -62,8 +101,14 @@ def inspect_scene(hass, scene_id, enrolled=None, related=()):
         problems.append({"entity_id": entry.entity_id, "reason": "Empty scene"})
     if len({t["device_id"] for t in targets}) != len(targets):
         problems.append({"entity_id": entry.entity_id, "reason": "Duplicate device"})
+    if not definition.states:
+        projection_problems.append({"entity_id":entry.entity_id,"reason":"Empty scene"})
+    if len({t["device_id"] for t in projection_targets}) != len(projection_targets):
+        projection_problems.append({"entity_id":entry.entity_id,"reason":"Duplicate device"})
+        projection_targets = []
     # Only normalized relevant values; never expose arbitrary HA attributes.
-    content = {"scene_id": entry.id, "name": definition.name, "targets": targets, "problems": problems}
+    content = {"scene_id": entry.id, "name": definition.name, "targets": targets, "problems": problems,
+               "projection_targets":projection_targets,"projection_problems":projection_problems}
     digest = sha256(json.dumps(content, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return {**content, "entity_id": entry.entity_id, "fingerprint": digest, "importable": bool(targets) and not problems}
 

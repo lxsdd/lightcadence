@@ -394,3 +394,36 @@ class CalibrationDraftTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(runtime.library.snapshot()["calibration_drafts"],[])
                 self.assertIsNotNone(runtime.correction("b"))
             finally: await runtime.close()
+
+
+class FullSceneProjectionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_mixed_scene_report_is_read_only_and_blocks_unresolved_white(self):
+        class NoIO(Authority):
+            async def read(self,p): raise AssertionError("scene proposal may not read lamp")
+            async def write(self,p,s): raise AssertionError("scene proposal may not write lamp")
+        profiles=[ChromaProfile(d,d,"synthetic","test","127.0.0.1",0,port)
+                  for d,port in (("a",10001),("b",10002),("c",10003))]
+        runtime=PhysicalRuntime(profiles,NoIO(),enabled=True,transport_factory=lambda p,c:Adapter(p))
+        try:
+            profile={**VALUE,"selector":{**BIND,"device_id":"a"}}
+            await runtime.command(dict(op="library_save",kind="calibrations",id=None,revision=0,value=profile))
+            body=dict(op="calibration_scene_project",revision=1,devices=["a","b","c"],
+                      targets={"a":{"rgb":[255,100,0],"brightness":.5},
+                               "b":{"kelvin":3000,"brightness":.5},"c":{"state":"off"}})
+            report=(await runtime.command(body))["scene_projection"]
+            self.assertFalse(report["complete"])
+            self.assertEqual(report["targets"]["a"]["ha"]["rgb_color"],[220,120,10])
+            self.assertEqual(report["targets"]["a"]["profile"]["scope"],"device")
+            self.assertEqual(report["targets"]["b"]["status"],"blocked")
+            self.assertEqual(report["targets"]["c"]["ha"],{"state":"off"})
+            self.assertEqual(runtime.manager.snapshots(),())
+            with self.assertRaises(StaleRevision): await runtime.command({**body,"revision":0})
+            with self.assertRaises(ValueError): await runtime.command({**body,"targets":{**body["targets"],"c":{"state":"off","brightness":.2}}})
+            white={**VALUE,"selector":{**BIND,"device_id":"b"},
+                   "white_points":[{"goal":3000,"command":[255,100,0]}]}
+            await runtime.command(dict(op="library_save",kind="calibrations",id=None,revision=1,value=white))
+            report=(await runtime.command({**body,"revision":2}))["scene_projection"]
+            self.assertTrue(report["complete"])
+            self.assertEqual(report["targets"]["b"]["ha"]["rgb_color"],[255,100,0])
+            self.assertEqual(runtime.manager.snapshots(),())
+        finally: await runtime.close()

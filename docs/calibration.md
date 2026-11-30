@@ -132,3 +132,20 @@ update or delete it explicitly. The source revision and whole-library fence
 prevent silent UI overwrite. No autosave, no inferred measurement, no new
 network or device privileges. Native capability and safety validation remains
 mandatory at activation and output. Draft deletion never deletes an active profile.
+
+
+## Whole native scene calibration review
+
+The existing read-only HA inspection adds a separate projection view for
+explicit RGB-on, Kelvin-on and power-off states. The original RGB-on import
+contract remains unchanged. Off is preserved as power only; hidden attributes
+are not replayed. Unsupported, unenrolled, related or ambiguous targets are
+reported, never silently dropped from a complete export. Admin-only scene
+projection re-inspects the native scene and checks its fingerprint, engine
+instance and library revision. The engine reuses the same single-target
+native projection as the pair assistant, reports each row and its active
+profile ID/revision/scope, and preserves off rows without device commands.
+Unresolved white mappings, safety exclusions or unsupported source rows block
+complete export; supported rows may still be reviewed. No scene activation,
+scene write, device I/O, or automatic reapplication of already calibrated
+values. The proposal is a point-in-time review, not a live synchronization.

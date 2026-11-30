@@ -70,3 +70,22 @@ outcome is still unverified physical light; the user must visually compare
 both lamps before recording. No additional device reads, writes or automatic
 reconnects are introduced. This is a panel recording guard, not a prohibition
 on importing or editing already known calibration values in the library.
+
+
+## Explicit native CT exclusion ranges
+
+Owner-recorded unsafe native Kelvin/brightness-percent rectangles can be saved
+in a calibration profile (inclusive bounds). No default ranges or hardware
+measurements are invented. This first implementation supports enrolled native
+Yeelight TCP CT only, not Paulmann BLE or RGB exclusions. Model restrictions
+remain effective alongside an individual correction. The normal output guard
+uses the same native CT quantization as the TCP adapter, after calibration and
+composition; a blocked frame is not submitted, is counted separately, retains
+the lease, and may leave the previous physical state unchanged. It is not an
+automatic off or a guarantee about optical behavior. Valid subsequent frames
+may continue. Raw comparisons and read-only HA projections reject excluded
+commands. Known excluded native on-state manual/restore/recovery writes are
+refused; an unconfirmed restore retains ownership. No external HA/LAN clients
+are intercepted. Stop a flickering comparison immediately; do not intentionally
+reproduce unsafe combinations. Actual native BLE support and real hardware
+qualification require a separate approved integration and evidence.

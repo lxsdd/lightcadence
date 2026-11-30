@@ -619,7 +619,7 @@ try {
       await customElements.whenDefined("lightcadence-panel");
       const panel=document.querySelector("lightcadence-panel");
       const binding={model:"synthetic",firmware:"1",transport:"chroma_v2"};
-      const state={schema_version:1,instance_id:"calibration",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a","b"],sessions:[],targets:{},calibration_bindings:{a:binding,b:binding},library:{revision:0,zones:[],scenes:[],calibrations:[],persistent:true,fault:false}};
+      const state={schema_version:1,instance_id:"calibration",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a","b"],sessions:[],targets:{},calibration_bindings:{a:{...binding,transport:"yeelight_tcp"},b:binding},library:{revision:0,zones:[],scenes:[],calibrations:[],persistent:true,fault:false}};
       window.calibrationCalls=[];window.calibrationState=state;state.transport_status={};
       const linear=v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;};
       panel.hass={callWS:async msg=>{
@@ -693,6 +693,15 @@ try {
     assert.deepEqual(white.targets.b,{rgb:[240,245,255],brightness:.5});
     await page.getByRole("button",{name:"Stop show",exact:true}).click();
     await page.getByText("No active shows.",{exact:false}).waitFor();
+    await page.getByLabel("Native Kelvin comparison",{exact:true}).uncheck();
+    await page.getByLabel("Calibration lamp",{exact:true}).selectOption("a");
+    await page.getByLabel("Profile name",{exact:true}).fill("Synthetic CT exclusion");
+    await page.getByRole("button",{name:"Add CT exclusion",exact:true}).click();
+    assert.equal(await page.getByRole("button",{name:"Save calibration profile",exact:true}).isDisabled(),true);
+    for(const [k,v] of Object.entries({kelvin_min:3000,kelvin_max:3200,brightness_min:20,brightness_max:30}))await page.getByLabel("Exclusion 1 "+k,{exact:true}).fill(String(v));
+    await page.getByRole("button",{name:"Save calibration profile",exact:true}).click();
+    await page.getByText("Library updated — no lamp commands sent",{exact:true}).waitFor();
+    assert.deepEqual(await page.evaluate(()=>window.calibrationCalls.at(-1).value.excluded_ct),[{kelvin_min:3000,kelvin_max:3200,brightness_min:20,brightness_max:30}]);
     assert.deepEqual(errors,[]);
     await page.close();
   });

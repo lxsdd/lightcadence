@@ -41,10 +41,13 @@ class Correction:
     brightness: tuple
     minimum: float
     white_points: tuple = ()
+    excluded_ct: tuple = ()
 
     @classmethod
     def decode(cls, value):
-        if not isinstance(value, dict) or set(value) not in (set(PROFILE_FIELDS), set(PROFILE_FIELDS) | {"white_points"}):
+        if (not isinstance(value, dict) or not set(PROFILE_FIELDS) <= value.keys()
+                or not value.keys() <= set(PROFILE_FIELDS) | set(OPTIONAL_PROFILE_FIELDS)):
+
             raise ValueError("invalid calibration profile")
         if not isinstance(value["name"], str) or not value["name"].strip():
             raise ValueError("name required")
@@ -93,7 +96,29 @@ class Correction:
                 raise ValueError("ordered unique white goals and monotone Kelvin commands required")
             mode = kind
             anchors.append((goal, command))
-        return cls(tuple(points), ((0., 0.), *curve), minimum, tuple(anchors))
+        exclusions = value.get("excluded_ct", [])
+        if not isinstance(exclusions, list):
+            raise ValueError("CT exclusion list required")
+        ranges = []
+        for item in exclusions:
+            if not isinstance(item, dict) or set(item) != {"kelvin_min", "kelvin_max", "brightness_min", "brightness_max"}:
+                raise ValueError("invalid CT exclusion range")
+            lo, hi = kelvin(item["kelvin_min"]), kelvin(item["kelvin_max"])
+            a, b = item["brightness_min"], item["brightness_max"]
+            if (lo > hi or type(a) is not int or type(b) is not int or not 1 <= a <= b <= 100):
+                raise ValueError("ordered inclusive native CT and percent ranges required")
+            ranges.append((lo, hi, a, b))
+        if ranges and value["selector"]["transport"] != "yeelight_tcp":
+            raise ValueError("CT exclusions require a supported native CT transport")
+        if len(set(ranges)) != len(ranges):
+            raise ValueError("duplicate CT exclusion range")
+        return cls(tuple(points), ((0., 0.), *curve), minimum, tuple(anchors), tuple(ranges))
+
+    def blocks_ct(self, command):
+        if command is None:
+            return False
+        k, level = command
+        return any(lo <= k <= hi and a <= level <= b for lo, hi, a, b in self.excluded_ct)
 
     def level(self, level):
         if level == 0:
@@ -149,6 +174,17 @@ class Correction:
 
 
 PROFILE_FIELDS = ("name", "selector", "points", "brightness", "minimum")
+OPTIONAL_PROFILE_FIELDS = ("white_points", "excluded_ct")
+
+
+def native_ct_command(target, fixed_kelvin=None):
+    """Exact normal TCP native output quantization, shared with the safety guard."""
+    if isinstance(target, KelvinTarget):
+        return target.kelvin, round(100 * target.brightness)
+    if fixed_kelvin is not None:
+        return fixed_kelvin, round(100 * target.brightness * (
+            .2126 * target.red + .7152 * target.green + .0722 * target.blue))
+    return None
 
 
 def kelvin(value):
@@ -177,8 +213,7 @@ def compile_profiles(rows):
     result = {}
     for row in rows:
         value = {k:row[k] for k in PROFILE_FIELDS}
-        if "white_points" in row:
-            value["white_points"] = row["white_points"]
+        value.update((k, row[k]) for k in OPTIONAL_PROFILE_FIELDS if k in row)
         key = selector(value["selector"])
         if key in result:
             raise ValueError("duplicate calibration selector")

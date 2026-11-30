@@ -83,6 +83,7 @@ class ProfiledChroma:
     def __init__(self, profile, state_port, clock, transport_factory=None):
         self.profile = profile
         self.state_port = state_port
+        self.state_allowed = None
         if transport_factory is None:
             if profile.transport != "chroma_v2":
                 raise ValueError("explicit transport composition required")
@@ -122,6 +123,8 @@ class ProfiledChroma:
         # Never issue a restore over a still-active Chroma socket. Verify
         # identity before writing and require an independent matching readback.
         self.transport.close()
+        if self.state_allowed is not None and not self.state_allowed(intent.device_id, intent.state):
+            return False
         await self.observe()
         if await self.state_port.write(self.profile, intent.state) is not True:
             return False
@@ -160,6 +163,7 @@ class PhysicalSessions:
         self._pending = set()
         self._requests = {}
         self.white_preflight = None
+        self.state_allowed = None
 
     def _release(self, device):
         self._adapters[device].transport.close()
@@ -283,12 +287,15 @@ class PhysicalSessions:
         if adapter.profile.transport == "tuya_v35":
             # Quantize requested RGB once, before detaching the existing owner.
             state = adapter.state_port.normalize(adapter.profile, state)
+        if self.state_allowed is not None and not self.state_allowed(device_id, state):
+            raise SessionError("manual state in excluded native CT range")
         async with self.manual_handover(device_id):
             await adapter.observe()
             return await self._confirmed_write(adapter, state)
 
-    @staticmethod
-    async def _confirmed_write(adapter, state):
+    async def _confirmed_write(self, adapter, state):
+        if self.state_allowed is not None and not self.state_allowed(adapter.profile.device_id, state):
+            return "unconfirmed"
         if await adapter.state_port.write(adapter.profile, state) is not True:
             return "unconfirmed"
         return "confirmed" if await adapter.observe() == state else "unconfirmed"

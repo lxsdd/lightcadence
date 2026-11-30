@@ -15,6 +15,7 @@ import re
 import socket
 
 from .chroma import ChromaV2Adapter, _srgb, _unique_pairs, scene_parameters
+from .calibration import native_ct_command
 from .effects import LightTarget, linear_channel
 from .enrollment import ChromaProfile, Observation
 from .runtime import PhysicalRuntime
@@ -301,21 +302,16 @@ class YeelightTcpOutput:
         if frame.device_id != self.profile.device_id:
             raise LanStateError("frame does not match enrolled device")
         from .effects import KelvinTarget
-        if isinstance(frame.target, KelvinTarget):
-            t = frame.target
-            p = self.profile
-            if p.ct_min_kelvin is None or not p.ct_min_kelvin <= t.kelvin <= p.ct_max_kelvin:
-                raise LanStateError("native Kelvin frame outside enrolled range")
-            level = round(100 * t.brightness)
-            method, params = (("set_scene", ["ct", t.kelvin, level]) if level
-                              else ("set_power", ["off", "sudden", 0]))
-        elif self.profile.white_kelvin is None:
+        p = self.profile
+        if isinstance(frame.target, KelvinTarget) and (p.ct_min_kelvin is None or
+                not p.ct_min_kelvin <= frame.target.kelvin <= p.ct_max_kelvin):
+            raise LanStateError("native Kelvin frame outside enrolled range")
+        ct = native_ct_command(frame.target, p.white_kelvin)
+        if ct is None:
             method, params = "set_scene", scene_parameters(frame.target)[:3]
         else:
-            # Project linear RGB intensity onto a white-only channel. No invented RGB capability.
-            t = frame.target
-            level = round(100 * t.brightness * (.2126*t.red + .7152*t.green + .0722*t.blue))
-            method, params = (("set_scene", ["ct", self.profile.white_kelvin, level]) if level
+            k, level = ct
+            method, params = (("set_scene", ["ct", k, level]) if level
                               else ("set_power", ["off", "sudden", 0]))
         command = (method, params)
         if command == self.last:

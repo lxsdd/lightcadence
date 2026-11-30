@@ -57,6 +57,7 @@ class OutputStatus:
 class TransportMetrics:
     submitted: int = 0
     deduplicated: int = 0
+    safety_blocked: int = 0
     errors: int = 0
     prepare_errors: int = 0
     stop_unconfirmed: int = 0
@@ -97,6 +98,7 @@ class OutputCoordinator:
         self._release_failed: set[str] = set()
         self.status: dict[str, OutputStatus] = {}
         self._metrics = {device: TransportMetrics() for device in self.devices}
+        self.frame_allowed = None
 
     def metrics(self):
         """Bounded process-local transport counters, not optical feedback."""
@@ -161,6 +163,11 @@ class OutputCoordinator:
                 return
             frame = self.manager.take_latest(device)
             if frame is None or not self.manager.frame_is_current(frame):
+                return
+            if self.frame_allowed is not None and not self.frame_allowed(device, frame.target):
+                self._metrics[device].safety_blocked += 1
+                self.status[device] = OutputStatus(frame.session_id, frame.generation,
+                                                   "safety_blocked", frame.sequence)
                 return
             started = self.clock()
             try:

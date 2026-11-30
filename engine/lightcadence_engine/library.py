@@ -14,7 +14,7 @@ from .chroma import _unique_pairs
 from .effects import decode_effect, encode_preset
 from .sessions import StaleRevision, StopPolicy
 from .spatial import geometry, spatial_paths, related_lights
-from .calibration import Correction, compile_profiles, PROFILE_FIELDS
+from .calibration import Correction, compile_profiles, PROFILE_FIELDS, OPTIONAL_PROFILE_FIELDS
 
 
 def exact(obj, keys):
@@ -86,7 +86,7 @@ class ProjectLibrary:
                 raise ValueError("invalid library collection")
             for obj in doc[kind]:
                 keys = ("schema_version", "id", "revision", "updated_at", "name")
-                exact(obj, keys + (("devices",) if kind == "zones" else ("zone_id", "effect", "stop_policy") + (("ha_source",) if isinstance(obj, dict) and "ha_source" in obj else ()) if kind == "scenes" else PROFILE_FIELDS[1:] + (("white_points",) if isinstance(obj, dict) and "white_points" in obj else ()) if kind == "calibrations" else ("width", "height", "features") + (("source_scale",) if isinstance(obj, dict) and "source_scale" in obj else ())))
+                exact(obj, keys + (("devices",) if kind == "zones" else ("zone_id", "effect", "stop_policy") + (("ha_source",) if isinstance(obj, dict) and "ha_source" in obj else ()) if kind == "scenes" else PROFILE_FIELDS[1:] + tuple(k for k in OPTIONAL_PROFILE_FIELDS if isinstance(obj, dict) and k in obj) if kind == "calibrations" else ("width", "height", "features") + (("source_scale",) if isinstance(obj, dict) and "source_scale" in obj else ())))
                 if (type(obj["schema_version"]) is not int or obj["schema_version"] != 1 or
                         type(obj["revision"]) is not int or obj["revision"] < 1 or
                         not isinstance(obj["id"], str) or str(UUID(obj["id"])) != obj["id"] or obj["id"] in ids):

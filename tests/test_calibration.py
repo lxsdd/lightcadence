@@ -278,3 +278,67 @@ class ComparisonTransportTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(runtime.state()["hardware_qualified"])
         finally:
             await runtime.close()
+
+
+class NativeCtExclusionTests(unittest.IsolatedAsyncioTestCase):
+    def test_strict_native_range_and_persistence(self):
+        value={**VALUE,"selector":{**BIND,"transport":"yeelight_tcp"},
+               "excluded_ct":[{"kelvin_min":3000,"kelvin_max":3200,"brightness_min":20,"brightness_max":30}]}
+        c=Correction.decode(value)
+        for k, level in ((3000,20),(3200,30),(3100,25)):
+            self.assertTrue(c.blocks_ct((k,level)))
+        for k, level in ((2999,20),(3201,30),(3100,19),(3100,31),(3100,0)):
+            self.assertFalse(c.blocks_ct((k,level)))
+        for bad in ({**value,"selector":BIND},
+                    {**value,"excluded_ct":value["excluded_ct"]*2},
+                    {**value,"excluded_ct":[{**value["excluded_ct"][0],"brightness_min":True}]},
+                    {**value,"excluded_ct":[{**value["excluded_ct"][0],"kelvin_max":2999}]}):
+            with self.assertRaises(ValueError): Correction.decode(bad)
+        with tempfile.TemporaryDirectory() as path:
+            lib=ProjectLibrary(path)
+            lib.command(dict(op="library_save",kind="calibrations",id=None,revision=0,value=value))
+            saved=lib.snapshot();lib.close()
+            lib=ProjectLibrary(path)
+            self.assertEqual(lib.snapshot(),saved);lib.close()
+
+    async def test_native_output_guard_model_union_and_raw_comparison(self):
+        binding={**BIND,"transport":"yeelight_tcp"}
+        value={**VALUE,"selector":binding,"points":[],"brightness":[], "minimum":0,
+               "excluded_ct":[{"kelvin_min":3000,"kelvin_max":3200,"brightness_min":20,"brightness_max":30}]}
+        class CtAuthority(Authority):
+            async def read(self,p):
+                return Observation(p.device_id,p.ha_registry_id,p.model,p.firmware,"ct",
+                                   self.states.get(p.device_id,DeviceState(True,LightTarget(1,1,1,.5),4000)))
+        profiles=[ChromaProfile(d,d,"synthetic","test","127.0.0.1",1,port,"yeelight_tcp",None,2700,6500)
+                  for d,port in (("a",10001),("b",10002))]
+        clock=[0.]
+        runtime=PhysicalRuntime(profiles,CtAuthority(),enabled=True,clock=lambda:clock[0],
+                                transport_factory=lambda p,c:Adapter(p))
+        try:
+            save=dict(op="library_save",kind="calibrations",id=None,revision=0,value=value)
+            with self.assertRaisesRegex(ValueError,"capability"):
+                await runtime.command({**save,"value":{**value,"excluded_ct":[{**value["excluded_ct"][0],"kelvin_min":2000}]}})
+            await runtime.command(save)
+            await runtime.command({**save,"revision":1,"value":{**value,"selector":{**binding,"device_id":"a"},"excluded_ct":[]}})
+            raw={"kelvin":3100,"brightness":.25}
+            for body in (dict(op="calibration_project",revision=2,devices=["a"],targets={"a":raw}),
+                         dict(op="calibration_start",request_id="unsafe",reference="a",devices=["a","b"],targets={"a":raw,"b":raw})):
+                with self.assertRaisesRegex(ValueError,"excluded"):
+                    await runtime.command(body)
+            self.assertEqual(runtime.manager.snapshots(),())
+            state=await runtime.command(dict(op="start",request_id="show",zone_id="show",devices=["a"],
+                       effect={**WHITE,"kelvin":3100,"brightness":.25}))
+            await runtime.physical.output.drain()
+            self.assertEqual(runtime.physical._adapters["a"].transport.frames,[])
+            self.assertEqual(runtime.state()["transport_status"]["a"]["outcome"],"safety_blocked")
+            self.assertEqual(runtime.state()["transport_metrics"]["a"]["safety_blocked"],1)
+            self.assertEqual(runtime.manager.owner("a"),state["sessions"][0]["id"])
+            self.assertTrue(runtime.output_allowed("a",KelvinTarget(1,1,1,.31,3100)))
+            self.assertTrue(runtime.output_allowed("a",KelvinTarget(1,1,1,0,3100)))
+            # No ownership change for a known-unsafe manual state.
+            with self.assertRaisesRegex(ValueError,"excluded"):
+                await runtime.physical.manual_set("a",DeviceState(True,LightTarget(1,1,1,.25),3100))
+            self.assertEqual(runtime.manager.owner("a"),state["sessions"][0]["id"])
+            end=await runtime.command(dict(op="stop",session_id=state["sessions"][0]["id"],revision=state["sessions"][0]["revision"]))
+            self.assertEqual(end["sessions"][0]["phase"],"stopped")
+        finally: await runtime.close()

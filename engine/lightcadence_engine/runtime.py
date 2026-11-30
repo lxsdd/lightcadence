@@ -5,7 +5,7 @@ from time import monotonic
 from uuid import uuid4
 
 from .effects import LightTarget, KelvinTarget, linear_channel, decode_effect, Effect, EffectKind
-from .calibration import compile_profiles, raw_targets, selector, supports_native_white, validate_raw, Correction
+from .calibration import compile_profiles, raw_targets, selector, supports_native_white, validate_raw, Correction, native_ct_command
 from .sessions import DeviceState, Phase, SessionManager, StopPolicy
 from .enrollment import PhysicalSessions
 from .audio import AudioHub
@@ -87,6 +87,27 @@ class PreviewRuntime:
         profiles = self._calibration_cache[1]
         return profiles.get(selector({**binding, "device_id": device})) or profiles.get(selector(binding))
 
+    def ct_allowed(self, device, command):
+        # Model restrictions remain in force even with an individual correction.
+        if command is None or command[1] == 0:
+            return True
+        self.correction(device)  # refresh the existing revision-keyed cache
+        binding = self.device_bindings.get(device)
+        if binding is None:
+            return False
+        profiles = self._calibration_cache[1]
+        return not any(profile.blocks_ct(command) for key in (selector(binding), selector({**binding, "device_id": device}))
+                       if (profile := profiles.get(key)) is not None)
+
+    def output_allowed(self, device, target):
+        transport = self.device_transports[device]
+        return self.ct_allowed(device, native_ct_command(target, transport.get("white_kelvin")))
+
+    def state_allowed(self, device, state):
+        # Actual captured/manual native state is not RGB-to-fixed-white projection.
+        return (not state.power or state.kelvin is None or
+                self.ct_allowed(device, (state.kelvin, round(state.target.brightness * 100))))
+
     def calibrate(self, device, target, *, allow_dim=False):
         transport = getattr(self, "device_transports", {}).get(device, {})
         correction = self.correction(device)
@@ -106,8 +127,11 @@ class PreviewRuntime:
         return target if correction is None else correction.apply(target)
 
     def comparison_targets(self, value, devices):
-        return {d: validate_raw(t, self.device_transports[d])
-                for d,t in raw_targets(value, devices).items()}
+        targets = {d: validate_raw(t, self.device_transports[d])
+                   for d,t in raw_targets(value, devices).items()}
+        if any(not self.output_allowed(d, t) for d, t in targets.items()):
+            raise ValueError("comparison target in excluded native CT range")
+        return targets
 
     def validate_primary_devices(self, devices):
         if not isinstance(devices, (list, tuple)) or not all(isinstance(d, str) for d in devices):
@@ -154,6 +178,15 @@ class PreviewRuntime:
                 if device is None and sel not in self.device_bindings.values():
                     raise ValueError("unknown enrolled model binding")
                 profile = Correction.decode(body["value"])
+                if profile.excluded_ct:
+                    for d, binding in self.device_bindings.items():
+                        if (device is not None and d != device) or binding != {k:v for k,v in sel.items() if k != "device_id"}:
+                            continue
+                        transport = self.device_transports[d]
+                        if not supports_native_white(transport) or any(
+                            not transport["ct_min_kelvin"] <= lo <= hi <= transport["ct_max_kelvin"]
+                            for lo, hi, _, _ in profile.excluded_ct):
+                            raise ValueError("CT exclusion outside enrolled native capability")
                 if profile.white_points:
                     for d, binding in self.device_bindings.items():
                         if (device is not None and d != device) or binding != {k:v for k,v in sel.items() if k != "device_id"}:
@@ -330,6 +363,10 @@ class PhysicalRuntime(PreviewRuntime):
                if p.white_kelvin is not None else
                 {"dual_mode": True, "ct_min_kelvin": p.ct_min_kelvin, "ct_max_kelvin": p.ct_max_kelvin}
                 if p.dual_mode else {})} for p in profiles}
+        self.physical.output.frame_allowed = self.output_allowed
+        self.physical.state_allowed = self.state_allowed
+        for adapter in self.physical._adapters.values():
+            adapter.state_allowed = self.state_allowed
 
     def validate_white_goals(self, effect, devices):
         goals = effect.white_goals(devices)
@@ -409,6 +446,8 @@ class PhysicalRuntime(PreviewRuntime):
                 if not isinstance(nominal, KelvinTarget):
                     validate_raw(nominal, self.device_transports[d])
                 target = self.calibrate(d, nominal)
+                if not self.output_allowed(d, target):
+                    raise ValueError("projected target in excluded native CT range")
                 if isinstance(target, KelvinTarget):
                     bright = round(target.brightness*100)
                     attrs = {"state":"on","color_temp_kelvin":target.kelvin,"brightness":max(1,round(bright*255/100))}

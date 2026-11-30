@@ -60,6 +60,16 @@ class SyntheticStatePort:
         return Observation(profile.device_id, profile.ha_registry_id, profile.model,
                            profile.firmware, "rgb", self.states[profile.device_id])
 
+    async def power_off(self, profile, original):
+        from dataclasses import replace
+        expected=replace(original,power=False)
+        current=self.states[profile.device_id]
+        if current == expected: return True
+        if current != original: return False
+        self.writes.append((profile.device_id,expected))
+        self.states[profile.device_id]=expected
+        return True
+
     async def write(self, profile, state):
         self.writes.append((profile.device_id, state))
         self.states[profile.device_id] = state
@@ -328,6 +338,22 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             assert ab["comparison"]["variant"]=="B",ab
             stopped=await command(ws,29,"lightcadence/physical",entry_id=entry_id,
                 payload={"op":"stop","instance_id":runtime.instance_id,"session_id":ab["id"],"revision":ab["revision"]})
+            assert stopped["success"],stopped
+            assert authority.states==originals
+            off_id=next(row["id"] for row in scenes["result"] if row["entity_id"]=="scene.synthetic_off_import")
+            inspection=await command(ws,30,"lightcadence/ha_scene_inspect",entry_id=entry_id,scene_id=off_id)
+            assert inspection["success"],inspection
+            off_args={**args,"scene_id":off_id,"fingerprint":inspection["result"]["fingerprint"]}
+            review=await command(ws,31,"lightcadence/ha_scene_project",**off_args)
+            assert review["success"] and review["result"]["targets"][b.id]["off_comparison_supported"],review
+            started=await command(ws,32,"lightcadence/ha_scene_compare",**off_args,request_id="off-only",on_only=False)
+            assert started["success"],started
+            off=next(s for s in started["result"]["sessions"] if s["phase"]=="running")
+            assert off["comparison"]["targets"][b.id]["power_off"] is True,off
+            await runtime.physical.output.drain()
+            assert authority.states[b.id].power is False
+            stopped=await command(ws,33,"lightcadence/physical",entry_id=entry_id,
+                payload={"op":"stop","instance_id":runtime.instance_id,"session_id":off["id"],"revision":off["revision"]})
             assert stopped["success"],stopped
             assert authority.states==originals
         assert await hass.config_entries.async_unload(entry_id)

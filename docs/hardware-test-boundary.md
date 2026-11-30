@@ -127,3 +127,9 @@ This is not complete scene activation. Confirm surrounding light conditions
 manually, switch A/B explicitly, observe and stop/restore. Do not compare RGB-only
 Kelvin without a native baseline. No real test or installation is authorized by
 this documentation.
+
+The optional including-OFF comparison is explicitly separate from ON-only.
+Verify power-only behavior and unchanged hidden attributes with owner-approved
+hardware tests. OFF participants do not acquire a streaming transport and
+uncertain power-off is not retried. Stop/restore remains mandatory; actual
+readback/optical behavior and external-client races require acceptance.

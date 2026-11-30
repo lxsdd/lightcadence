@@ -188,3 +188,20 @@ lamps. Pair adjustment cannot mutate these variants. Profile edits are blocked
 until the scene comparison stops. Reconnect uses the live session snapshot,
 with current-generation transport status, no automatic switching or optical
 claim. Full scene activation including OFF targets remains separate.
+
+
+## Explicit including-OFF scene comparison
+
+An optional separate Start operation includes saved OFF rows. Both variants use
+an explicit power-only target, distinct from black or zero brightness. The same
+lease captures complete original state and journals it before any output; OFF
+participants do not acquire a streaming transport. A one-shot conditional
+native power-off transaction compares fresh state to the captured state (or
+already-correct OFF state), writes only power, then independently observes the
+complete expected OFF snapshot. No automatic retry on uncertainty. Subsequent
+frames and A/B switches deduplicate the confirmed OFF intent without polling;
+external writers remain outside the lease. Stop uses existing exact restore and
+retains unresolved recovery on failure; unchanged originals need no write.
+The original ON-only operation remains available. Full comparison requires an
+explicit supported OFF target and all scene rows supported. No black-frame
+substitution, hidden-color write during OFF, or hardware claim.

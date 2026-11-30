@@ -132,11 +132,15 @@ async def _ha_scene(hass, connection, msg, save=False, project=False, compare=Fa
             if state["instance_id"] != msg["instance_id"]:
                 raise EngineError("stale_instance")
             if compare:
-                if not client.physical or inspected["projection_problems"] or msg["on_only"] is not True:
-                    raise ValueError("explicit on-only comparison requires supported scene")
-                rows = [row for row in inspected["projection_targets"] if row["raw"] != {"state":"off"}]
+                if not client.physical or inspected["projection_problems"]:
+                    raise ValueError("explicit comparison requires supported scene")
+                rows = inspected["projection_targets"]
+                if msg["on_only"] is True:
+                    rows = [row for row in rows if row["raw"] != {"state":"off"}]
+                elif not any(row["raw"] == {"state":"off"} for row in rows):
+                    raise ValueError("including-OFF operation requires an explicit off target")
                 if not rows:
-                    raise ValueError("no on targets")
+                    raise ValueError("no comparison targets")
                 payload = {"op":"calibration_scene_start","instance_id":msg["instance_id"],
                            "revision":msg["revision"],"request_id":msg["request_id"],
                            "devices":[row["device_id"] for row in rows],

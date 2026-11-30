@@ -287,11 +287,11 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             async with await auth(session, ordinary) as nonadmin:
                 denied=await command(nonadmin,1,"lightcadence/physical",entry_id=entry_id,payload=draft)
                 assert not denied["success"],denied
-            saved=await command(ws, 29,"lightcadence/physical",entry_id=entry_id,payload=draft)
+            saved=await command(ws, 20,"lightcadence/physical",entry_id=entry_id,payload=draft)
             assert saved["success"],saved
             assert saved["result"]["library"]["calibration_drafts"][0]["profile"] == profile
             assert len(authority.writes) == before_projection
-            stopped = await command(ws, 20, "lightcadence/physical",entry_id=entry_id,
+            stopped = await command(ws, 21, "lightcadence/physical",entry_id=entry_id,
                 payload={"op":"stop","instance_id":runtime.instance_id,"session_id":compare["id"],
                          "revision":runtime.manager.snapshot(compare["id"]).revision})
             assert stopped["success"], stopped

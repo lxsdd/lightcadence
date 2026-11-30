@@ -385,6 +385,11 @@ class CalibrationDraftTests(unittest.IsolatedAsyncioTestCase):
                 # Explicit activation is independent of the stored draft.
                 await runtime.command(dict(op="library_save",kind="calibrations",id=None,revision=2,value=profile))
                 self.assertIsNotNone(runtime.correction("b"))
+                active=runtime.library.data["calibrations"][0]
+                bad={**value,"source":{"id":active["id"],"revision":active["revision"]},
+                     "profile":{**profile,"selector":BIND}}
+                with self.assertRaisesRegex(ValueError,"source selector"):
+                    await runtime.command({**body,"id":draft["id"],"revision":3,"value":bad})
                 await runtime.command(dict(op="library_delete",kind="calibration_drafts",id=draft["id"],revision=3,value=None))
                 self.assertEqual(runtime.library.snapshot()["calibration_drafts"],[])
                 self.assertIsNotNone(runtime.correction("b"))

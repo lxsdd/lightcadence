@@ -173,6 +173,11 @@ class PreviewRuntime:
                     raise ValueError("draft enrollment binding changed")
                 for d, target in targets.items():
                     validate_raw(target, self.device_transports[d])
+                source = value["source"]
+                if source is not None:
+                    active = next((p for p in self.library.data["calibrations"] if p["id"] == source["id"] and p["revision"] == source["revision"]), None)
+                    if active is not None and active["selector"] != sel:
+                        raise ValueError("draft source selector mismatch")
                 # Draft content is deliberately inactive; full native profile
                 # capability validation still happens on explicit profile save.
         if body.get("kind") == "calibrations":

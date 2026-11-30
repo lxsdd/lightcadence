@@ -3,7 +3,7 @@ import {workspaceStyles} from "./workspace-styles";
 import "./floorplan";
 import "./timeline";
 import "./calibration";
-import type {CalibrationCommand, CalibrationRow, CalibrationDraft, Projection} from "./calibration";
+import type {CalibrationCommand, CalibrationRow, CalibrationDraft, Projection, Coverage} from "./calibration";
 import {validTiming} from "./timeline";
 import type {Track,Timing} from "./timeline";
 import type {Plan,SpatialPath} from "./floorplan";
@@ -29,7 +29,7 @@ type Scene={ha_source?:{registry_id:string;fingerprint:string};id:string;name:st
 type Library={calibrations?:CalibrationRow[];calibration_drafts?:CalibrationDraft[];floorplans?:Plan[];spatial_paths?:SpatialPath[];revision:number;zones:Zone[];scenes:Scene[];persistent:boolean;fault:boolean};
 type LibraryCommand={op:"library_save"|"library_delete";instance_id:string;revision:number;kind:"zones"|"scenes"|"floorplans";id:string|null;value:Record<string,unknown>|null};
 type TransportMetrics={submitted:number;deduplicated:number;safety_blocked:number;errors:number;prepare_errors:number;stop_unconfirmed:number;cleanup_errors:number;queued:number;discarded:number;in_flight:number;sample_count:number;sample_capacity:number;latency_p50_ms:number|null;latency_p95_ms:number|null;latency_p99_ms:number|null;queue_age_p95_ms:number|null;jitter_p95_ms:number|null};
-type Snapshot = {transport_metrics?:Record<string,TransportMetrics>;transport_status?:Record<string,{session_id:string;generation:number;outcome:string;sequence?:number|null}>;calibration_projection?:Projection;calibration_bindings?:Record<string,{model:string;firmware:string;transport:string}>;library?:Library;audio_sources?:AudioSource[];recovery_required?:Recovery[]; recovery_journal_fault?:boolean; schema_version: 1; instance_id: string; output_mode: "preview" | "physical_candidate"; physical_output_enabled: boolean; hardware_qualified?: boolean; enrolled_devices?: string[]; manual_result?: "confirmed" | "unconfirmed"; sessions: Session[]; targets: Record<string, {target: RGB}>};
+type Snapshot = {calibration_coverage?:Coverage;transport_metrics?:Record<string,TransportMetrics>;transport_status?:Record<string,{session_id:string;generation:number;outcome:string;sequence?:number|null}>;calibration_projection?:Projection;calibration_bindings?:Record<string,{model:string;firmware:string;transport:string}>;library?:Library;audio_sources?:AudioSource[];recovery_required?:Recovery[]; recovery_journal_fault?:boolean; schema_version: 1; instance_id: string; output_mode: "preview" | "physical_candidate"; physical_output_enabled: boolean; hardware_qualified?: boolean; enrolled_devices?: string[]; manual_result?: "confirmed" | "unconfirmed"; sessions: Session[]; targets: Record<string, {target: RGB}>};
 type StopPolicy = "restore" | "hold" | "off";
 type Start = {stop_policy?: StopPolicy; instance_id?: string; op: "start"; request_id: string; zone_id: string; devices: string[]; positions?:Record<string,number>; effect: Timing & {kind: string; period_seconds: number; brightness: number; color?:number[];width?:number;kelvin?:number;audio_source?:string;layers?:Layer[];tracks?:Track[];loop?:boolean;auto_end?:boolean}};
 type Manual = {instance_id: string; op: "manual_set"; request_id: string; device_id: string; state: {power: true; brightness_pct: number} & ({rgb:number[]}|{kelvin:number})} | {instance_id: string; op: "manual_off"; request_id: string; device_id: string};

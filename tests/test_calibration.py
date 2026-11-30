@@ -427,3 +427,29 @@ class FullSceneProjectionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(report["targets"]["b"]["ha"]["rgb_color"],[255,100,0])
             self.assertEqual(runtime.manager.snapshots(),())
         finally: await runtime.close()
+
+
+class CalibrationCoverageTests(unittest.IsolatedAsyncioTestCase):
+    async def test_exact_binding_coverage_and_no_probe(self):
+        class NoIO(Authority):
+            async def read(self,p): raise AssertionError("coverage may not read lamp")
+            async def write(self,p,s): raise AssertionError("coverage may not write lamp")
+        profiles=[ChromaProfile(d,d,"synthetic",fw,"127.0.0.1",0,port)
+                  for d,fw,port in (("a","test",10001),("b","test",10002),("c","other",10003))]
+        runtime=PhysicalRuntime(profiles,NoIO(),enabled=True,transport_factory=lambda p,c:Adapter(p))
+        try:
+            self.assertEqual(runtime.state()["calibration_coverage"]["devices"]["a"]["profile"],None)
+            await runtime.command(dict(op="library_save",kind="calibrations",id=None,revision=0,value=VALUE))
+            individual={**VALUE,"selector":{**BIND,"device_id":"a"},"points":[]}
+            await runtime.command(dict(op="library_save",kind="calibrations",id=None,revision=1,value=individual))
+            cover=runtime.state()["calibration_coverage"]
+            self.assertEqual(cover["revision"],2)
+            self.assertEqual(cover["devices"]["a"]["profile"]["scope"],"device")
+            self.assertEqual(cover["devices"]["a"]["rgb_anchors"],0)
+            self.assertEqual(len(cover["devices"]["a"]["missing_rgb_goals"]),6)
+            self.assertEqual(cover["devices"]["a"]["missing_brightness_pct"],[25,75])
+            self.assertEqual(cover["devices"]["b"]["profile"]["scope"],"model")
+            self.assertIsNone(cover["devices"]["c"]["profile"])
+            self.assertEqual(runtime.manager.snapshots(),())
+            self.assertEqual(cover["unmatched_profiles"],[])
+        finally: await runtime.close()

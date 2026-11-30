@@ -187,6 +187,13 @@ class PreviewRuntime:
                    for s in self.manager.snapshots()) or getattr(getattr(self, "physical", None), "_reserved", set()):
                 raise ValueError("stop ordinary shows before changing calibration")
             fields(body, ("op", "revision", "kind", "id", "value"))
+            old = next((p for p in self.library.data["calibrations"] if p["id"] == body["id"]), None)
+            new = body["value"] if body["op"] == "library_save" and isinstance(body["value"], dict) else {}
+            old_ranges = old.get("excluded_ct",[]) if old else []
+            new_ranges = new.get("excluded_ct",[])
+            if (old_ranges != new_ranges or (old_ranges and old["selector"] != new.get("selector"))) and any(
+                    s.phase is not Phase.STOPPED for s in self.manager.snapshots()):
+                raise ValueError("stop comparisons before changing CT exclusions")
             if body["op"] == "library_save":
                 if not isinstance(body["value"], dict):
                     raise ValueError("invalid calibration value")
@@ -434,6 +441,7 @@ class PhysicalRuntime(PreviewRuntime):
         result.update(output_mode="physical_candidate", physical_output_enabled=True,
                       hardware_qualified=False, enrolled_devices=self.enrolled_devices,
                       device_transports=self.device_transports, calibration_bindings=self.device_bindings,
+                      calibration_coverage=self.calibration_coverage(),
                       transport_metrics=self.physical.output.metrics(),
                       transport_status={
                           device: asdict(status)
@@ -476,6 +484,53 @@ class PhysicalRuntime(PreviewRuntime):
             command = {"rgb":attrs["rgb_color"],"brightness_pct":bright}
 
         return {"nominal":asdict(nominal),"corrected":asdict(target),"native":command,"ha":attrs}
+
+    def calibration_coverage(self):
+        """Derived enrollment/profile coverage only; no optical or transport probe."""
+        lib = self.library
+        key = (lib, lib.data["revision"], lib.fault)
+        cached = getattr(self, "_coverage_cache", None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        profiles = lib.data["calibrations"]
+        by_selector = {selector(row["selector"]):row for row in profiles}
+        related = lib.related_lights()
+        rows = {}
+        matched = set()
+        for device, binding in self.device_bindings.items():
+            model = by_selector.get(selector(binding))
+            individual = by_selector.get(selector({**binding,"device_id":device}))
+            for row in (model,individual):
+                if row is not None:
+                    matched.add(row["id"])
+            active = individual if individual is not None else model
+            transport = self.device_transports[device]
+            points = active["points"] if active is not None else []
+            brightness = active["brightness"] if active is not None else []
+            whites = active.get("white_points",[]) if active is not None else []
+            goals = ((255,255,255),(255,176,112),(128,176,255),(255,64,64),(64,255,128),(64,64,255))
+            missing_rgb = [list(goal) for goal in goals if not any(tuple(p["goal"]) == goal for p in points)] if transport.get("white_kelvin") is None else []
+            drafts = [row for row in lib.data["calibration_drafts"] if row["device"] == device]
+            def compatible(row):
+                return (row["reference"] not in related and device not in related and
+                        self.device_bindings.get(row["reference"]) == row["reference_binding"] and
+                        {k:v for k,v in row["profile"]["selector"].items() if k != "device_id"} == binding)
+            rows[device] = {"profile":self.projection_profile(device), "related":device in related,
+                "rgb_capable":transport.get("white_kelvin") is None,
+                "native_white":supports_native_white(transport),
+                "rgb_anchors":len(points),"brightness_anchors":len(brightness),
+                "white_goals_kelvin":[p["goal"] for p in whites],
+                "missing_rgb_goals":missing_rgb,
+                "missing_brightness_pct":[level for level in (25,50,75) if not any(p["goal"] == level/100 for p in brightness)],
+                "model_exclusions":len(model.get("excluded_ct",[])) if model else 0,
+                "device_exclusions":len(individual.get("excluded_ct",[])) if individual else 0,
+                "compatible_drafts":sum(compatible(row) for row in drafts),
+                "incompatible_drafts":sum(not compatible(row) for row in drafts)}
+        result = {"revision":lib.data["revision"],"fault":lib.fault,"devices":rows,
+                  "unmatched_profiles":[{"id":row["id"],"name":row["name"]} for row in profiles if row["id"] not in matched],
+                  "missing_device_drafts":sum(row["device"] not in self.device_bindings for row in lib.data["calibration_drafts"])}
+        self._coverage_cache = (key,result)
+        return result
 
     def projection_profile(self, device):
         binding = self.device_bindings[device]

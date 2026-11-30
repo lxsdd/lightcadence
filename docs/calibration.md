@@ -149,3 +149,24 @@ Unresolved white mappings, safety exclusions or unsupported source rows block
 complete export; supported rows may still be reviewed. No scene activation,
 scene write, device I/O, or automatic reapplication of already calibrated
 values. The proposal is a point-in-time review, not a live synchronization.
+
+
+## Enrollment coverage and staged pair A/B
+
+The physical state snapshot contains revision-keyed calibration coverage for all
+configured devices, including exact model/individual profile precedence,
+explicit saved RGB/brightness anchors, white goals, suggested RGB and brightness
+gaps, cumulative model/device exclusion counts and compatible/incompatible
+checkpoints. Unmatched profiles and missing-device drafts are reported. This
+is not an optical quality score or a claim that suggested targets are safe.
+The existing panel shows it without extra polling or network probes.
+After a current common-goal projection, A stages the uncorrected goal on the
+comparison lamp (only when its native input mode allows it), and B stages the
+active correction (RGB rounded to raw RGB8; not necessarily bit-identical to
+continuous output). Both leave the reference fields unchanged, emit no commands
+and require explicit Start/Apply through the original raw comparison lease,
+transport status and restoration path. For RGB-only Kelvin targets no guessed
+baseline is offered. No automatic A/B switching, full-scene physical A/B, or
+optical acceptance. Changing CT exclusion ranges or moving a restricted selector
+requires all comparisons/shows to stop, so an active raw comparison cannot be
+left energizing a newly excluded combination by a profile edit.

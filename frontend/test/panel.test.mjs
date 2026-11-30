@@ -655,6 +655,8 @@ try {
       const binding={model:"synthetic",firmware:"1",transport:"chroma_v2"};
       const state={schema_version:1,instance_id:"calibration",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a","b"],sessions:[],targets:{},calibration_bindings:{a:{...binding,transport:"yeelight_tcp"},b:binding},library:{revision:0,zones:[],scenes:[],calibrations:[],calibration_drafts:[],persistent:true,fault:false}};
       window.calibrationCalls=[];window.calibrationState=state;state.transport_status={};
+      const coverageRow={profile:null,related:false,rgb_capable:true,native_white:false,rgb_anchors:0,brightness_anchors:0,white_goals_kelvin:[],missing_rgb_goals:[[255,255,255]],missing_brightness_pct:[25,50,75],model_exclusions:0,device_exclusions:0,compatible_drafts:0,incompatible_drafts:0};
+      state.calibration_coverage={revision:0,fault:false,devices:{a:{...coverageRow,native_white:true},b:coverageRow},unmatched_profiles:[],missing_device_drafts:0};
       const linear=v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;};
       panel.hass={callWS:async msg=>{
         if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["entry"],physical_output_enabled:true,lights:["a","b"].map(id=>({id,name:"Lamp "+id,entity_id:"light."+id,available:true,area_id:null,...(id==="a"?{transport:{kind:"yeelight_tcp",ct_min_kelvin:2700,ct_max_kelvin:6500}}:{})}))};
@@ -665,13 +667,16 @@ try {
           if(p.op==="calibration_start"||p.op==="calibration_adjust"){const a=state.sessions[0];state.transport_status=Object.fromEntries(a.devices.map(id=>[id,{session_id:a.id,generation:a.generation,outcome:"submitted_unverified"}]));if(p.op==="calibration_adjust")state.transport_status.b.generation--;}
           if(p.op==="library_save"){state.library.revision++;if(p.kind==="calibration_drafts"){state.library.calibration_drafts=[{id:"draft",revision:1,...p.value}];}else{state.library.calibrations=[{id:"profile",revision:(state.library.calibrations[0]?.revision??0)+1,...p.value}];}}
           if(p.op==="library_delete"&&p.kind==="calibration_drafts"){state.library.revision++;state.library.calibration_drafts=[];}
-          if(p.op==="calibration_project")return {...structuredClone(state),calibration_projection:{instance_id:"calibration",revision:state.library.revision,targets:{a:{ha:{state:"on",rgb_color:[255,255,255],brightness:128},native:{}},b:{ha:{state:"on",rgb_color:[240,245,255],brightness:128},native:{}}}}};
+          if(p.op==="calibration_project")return {...structuredClone(state),calibration_projection:{instance_id:"calibration",revision:state.library.revision,targets:{a:{ha:{state:"on",rgb_color:[255,255,255],brightness:128},native:{},corrected:{red:1,green:1,blue:1,brightness:.5}},b:{ha:{state:"on",rgb_color:[240,245,255],brightness:128},native:{},corrected:{red:linear(240),green:linear(245),blue:1,brightness:.5}}}}};
           if(p.op==="stop"){state.sessions=[];}
         }return structuredClone(state);
       }};
     });
     await page.getByText("Connected",{exact:true}).waitFor();
     await page.getByRole("button",{name:"Open calibration assistant"}).click();
+    await page.getByText("Calibration coverage · 0 individual · 0 model · 2 no profile",{exact:true}).click();
+    await page.getByText("No matching active profile",{exact:true}).first().waitFor();
+    assert.equal(await page.evaluate(()=>window.calibrationCalls.length),0);
     await page.getByLabel("Calibration reference",{exact:true}).selectOption("a");
     await page.getByLabel("Calibration lamp",{exact:true}).selectOption("b");
     await page.getByRole("button",{name:"Start comparison",exact:true}).click();
@@ -712,6 +717,13 @@ try {
     await page.getByRole("button",{name:"Calculate common-goal HA targets"}).click();
     await page.getByLabel("Common-goal HA targets",{exact:true}).waitFor();
     assert.ok((await page.getByLabel("Common-goal HA targets",{exact:true}).inputValue()).includes("light.b"));
+    const beforeStage=await page.evaluate(()=>window.calibrationCalls.length);
+    await page.getByRole("button",{name:"Prepare A — uncorrected",exact:true}).click();
+    assert.equal(await page.getByLabel("Calibration command colour",{exact:true}).inputValue(),"#ffffff");
+    assert.equal(await page.getByRole("button",{name:"Record colour point",exact:true}).isDisabled(),true);
+    await page.getByRole("button",{name:"Prepare B — calibrated",exact:true}).click();
+    assert.equal(await page.getByLabel("Calibration command colour",{exact:true}).inputValue(),"#f0f5ff");
+    assert.equal(await page.evaluate(()=>window.calibrationCalls.length),beforeStage);
     await page.getByLabel("Calibration goal colour",{exact:true}).fill("#fff0e0");
     await page.getByLabel("Common-goal HA targets",{exact:true}).waitFor({state:"detached"});
     await page.getByLabel("Calibration goal colour",{exact:true}).fill("#ffffff");

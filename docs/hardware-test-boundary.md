@@ -96,3 +96,26 @@ Kelvin and hue/saturation values (with brightness), as well as active effects.
 This is read-only HA registry/cache evidence, not a physical state query or
 capability test. Missing or stale mappings require owner-local review; no
 automatic enrolment, credential extraction or registry mutations are performed.
+
+
+## First controlled calibration acceptance (separate owner approval required)
+
+Before any physical test, verify exact software CI, sealed local build and
+configuration check; keep the original HA scene definitions and persistent
+recovery/library backups. Confirm enrolled identities, actual modes, measured
+native CT bounds and available state restoration; do not infer them from names.
+Start with one reference/comparison pair, known comfortable brightness and
+non-flickering values. Verify explicit Start/Apply, current transport outcome,
+visual match, anchor recording, inactive checkpoint, client reconnect without
+replay, and explicit Stop with original-state readback. Stop immediately for
+flicker, error or unknown restore; do not try unsafe combinations deliberately.
+Repeat with a dual-mode lamp and an RGB-only counterpart, recording RGB-white
+anchors only from observation. Review A/B staged values, apply explicitly and
+record actual observed differences; no automatic switching. Then review a saved
+mixed RGB/Kelvin/off HA scene read-only; unsupported rows must block complete
+export. No direct HA scene write in this acceptance. Hardware pass requires
+owner-observed light output and restoration; transport submission alone is not
+evidence. Document individual model/firmware/transport and test conditions in
+the owner-local record, not public source or CI. Ordinary HA/vendor clients are
+not intercepted. Whole-scene physical A/B remains separate because OFF and
+hidden-state restoration require additional verified semantics.

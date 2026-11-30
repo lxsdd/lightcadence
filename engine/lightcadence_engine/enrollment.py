@@ -13,7 +13,7 @@ from time import monotonic
 from typing import Protocol
 
 from .chroma import ChromaV2Adapter
-from .effects import Effect, LightTarget
+from .effects import Effect, LightTarget, PowerOffTarget
 from .output import DeviceOutput, OutputCoordinator
 from .sessions import Conflict, DeviceState, SessionError, SessionManager, StopPolicy
 
@@ -84,6 +84,9 @@ class ProfiledChroma:
         self.profile = profile
         self.state_port = state_port
         self.state_allowed = None
+        self._off_original = None
+        self._off_attempted = False
+        self._off_confirmed = False
         if transport_factory is None:
             if profile.transport != "chroma_v2":
                 raise ValueError("explicit transport composition required")
@@ -114,7 +117,37 @@ class ProfiledChroma:
         return (p.ct_min_kelvin is not None
                 and p.ct_min_kelvin <= state.kelvin <= p.ct_max_kelvin)
 
+    def prepare_off(self, original):
+        if not callable(getattr(self.state_port,"power_off",None)):
+            raise SessionError("explicit power-only path unavailable")
+        self._off_original = original
+        self._off_attempted = self._off_confirmed = False
+
+    def release(self):
+        self.transport.close()
+        self._off_original = None
+        self._off_attempted = self._off_confirmed = False
+
+    async def maintain(self):
+        if self._off_original is None:
+            await self.transport.maintain()
+
     async def send_frame(self, frame):
+        if isinstance(frame.target,PowerOffTarget):
+            if self._off_original is None or frame.device_id != self.profile.device_id:
+                raise SessionError("power-only frame outside explicit admission")
+            if self._off_confirmed:
+                return False
+            if self._off_attempted:
+                raise SessionError("power-off outcome uncertain; explicit stop required")
+            self._off_attempted = True
+            expected = replace(self._off_original,power=False)
+            if await self.state_port.power_off(self.profile,self._off_original) is not True or await self.observe() != expected:
+                raise SessionError("power-only readback unconfirmed")
+            self._off_confirmed = True
+            return self._off_original.power
+        if self._off_original is not None:
+            raise SessionError("power-only lease cannot emit color frames")
         return await self.transport.send_frame(frame)
 
     async def apply_stop(self, intent):
@@ -125,14 +158,16 @@ class ProfiledChroma:
         self.transport.close()
         if self.state_allowed is not None and not self.state_allowed(intent.device_id, intent.state):
             return False
-        await self.observe()
+        current = await self.observe()
+        if self._off_original is not None and current == intent.state:
+            return True
         if await self.state_port.write(self.profile, intent.state) is not True:
             return False
         return await self.observe() == intent.state
 
     def output_profile(self, release=None):
         return DeviceOutput(self, self.profile.interval,
-                            prepare=self.transport.maintain, release=release or self.transport.close)
+                            prepare=self.maintain, release=release or self.release)
 
 
 class PhysicalSessions:
@@ -166,7 +201,7 @@ class PhysicalSessions:
         self.state_allowed = None
 
     def _release(self, device):
-        self._adapters[device].transport.close()
+        self._adapters[device].release()
         if self.journal is not None:
             self.journal.remove((device,))
 
@@ -198,6 +233,10 @@ class PhysicalSessions:
             raise SessionError("invalid scene comparison variants")
         if comparison is not None and (set(comparison) != set(selected) or (comparison_alt is None and (reference not in selected or len(selected) < 2)) or policy is not StopPolicy.RESTORE):
             raise SessionError("invalid comparison selection")
+        off = {d for d,t in (comparison or {}).items() if isinstance(t,PowerOffTarget)}
+        if off != {d for d,t in (comparison_alt or {}).items() if isinstance(t,PowerOffTarget)} or any(
+                not callable(getattr(self._adapters[d].state_port,"power_off",None)) for d in off):
+            raise SessionError("explicit power-only path required for both variants")
         fingerprint = (zone_id, selected, effect, policy,
                        None if coordinates is None else tuple(sorted(coordinates.items())), None if comparison is None else tuple(sorted(comparison.items())), reference,
                        None if comparison_alt is None else tuple(sorted(comparison_alt.items())))
@@ -231,14 +270,16 @@ class PhysicalSessions:
             if self.journal is not None:
                 self.journal.add(originals, policy)
                 recorded = True
-            attempted = [self._adapters[d].transport for d in selected]
-            await self._settle([adapter.acquire() for adapter in attempted])
+            attempted = [self._adapters[d] for d in selected]
+            for d in off:
+                self._adapters[d].prepare_off(originals[d])
+            await self._settle([self._adapters[d].transport.acquire() for d in selected if d not in off])
             session = self.manager.start(request_id, zone_id, originals, effect, policy, coordinates, comparison=comparison, reference=reference, comparison_alt=comparison_alt)
             self._requests[request_id] = (fingerprint, session.id)
             return session
         except BaseException:
             for adapter in attempted:
-                adapter.close()
+                adapter.release()
             if recorded:
                 self.journal.remove(selected)
             raise
@@ -340,7 +381,7 @@ class PhysicalSessions:
         finally:
             try:
                 for adapter in self._adapters.values():
-                    adapter.transport.close()
+                    adapter.release()
             finally:
                 if self.journal is not None:
                     self.journal.close()

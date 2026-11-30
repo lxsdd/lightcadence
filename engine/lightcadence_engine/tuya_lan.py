@@ -5,7 +5,7 @@ DPS discovery, cloud, automatic reconnect, fallback writes or cached readback.
 """
 import asyncio
 import colorsys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, replace, field
 from math import isfinite
 import logging
 import re
@@ -194,6 +194,26 @@ class TuyaStatePort:
         return Observation(profile.device_id, profile.ha_registry_id, profile.model,
                            profile.firmware, "rgb", state)
 
+    async def power_off(self, profile, original):
+        b = self.binding(profile)
+        async with self.locks[profile.device_id]:
+            def transaction():
+                device = self.open_device(b)
+                try:
+                    current = self.status(device,b)
+                    if current == replace(original,power=False):
+                        return True
+                    if current != original or not current.power:
+                        return False
+                    self.submit(device,{str(b.power_dp):False})
+                    return True
+                finally:
+                    device.close()
+            try:
+                return await _settled_call(transaction)
+            except Exception:
+                raise TuyaError("Tuya power-off uncertain or rejected") from None
+
     async def write(self, profile, state):
         b = self.binding(profile)
         state = self.normalize(profile, state)
@@ -283,6 +303,9 @@ class MixedStatePort:
 
     async def read(self, profile):
         return await self.port(profile).read(profile)
+
+    async def power_off(self, profile, original):
+        return await self.port(profile).power_off(profile,original)
 
     async def write(self, profile, state):
         return await self.port(profile).write(profile, state)

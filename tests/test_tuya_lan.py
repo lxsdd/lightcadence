@@ -85,6 +85,31 @@ class TuyaTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 dev.close()
 
+    async def test_scene_power_only_no_hsv_write_or_retry(self):
+        peer=SdkPeer()
+        original=dict(peer.dps)
+        runtime=compose_mixed_candidate([], [binding()],enabled=True,factory=peer)
+        try:
+            start=dict(op="calibration_scene_start",revision=0,request_id="off",devices=["tuya"],targets={"tuya":{"state":"off"}})
+            session=(await runtime.command(start))["sessions"][0]
+            await runtime.physical.output.drain()
+            self.assertEqual(peer.writes,[{"20":False}])
+            self.assertEqual(peer.dps,{**original,"20":False})
+            switched=(await runtime.command(dict(op="calibration_scene_switch",session_id=session["id"],revision=session["revision"],variant="B")))["sessions"][0]
+            await runtime.physical.output.drain()
+            self.assertEqual(peer.writes,[{"20":False}])
+            await runtime.command(dict(op="stop",session_id=session["id"],revision=switched["revision"]))
+            self.assertEqual(peer.dps,original)
+            peer.apply=False
+            session=next(s for s in (await runtime.command({**start,"request_id":"uncertain"}))["sessions"] if s["phase"]=="running")
+            await runtime.physical.output.drain()
+            before=len(peer.writes)
+            runtime.tick();await runtime.physical.output.drain()
+            self.assertEqual(len(peer.writes),before)
+            self.assertEqual(runtime.state()["transport_status"]["tuya"]["outcome"],"transport_error")
+            await runtime.command(dict(op="stop",session_id=session["id"],revision=session["revision"]))
+        finally: await runtime.close()
+
     async def test_exact_native_restore_and_coalescing(self):
         peer = SdkPeer()
         original = dict(peer.dps)

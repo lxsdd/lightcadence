@@ -8,7 +8,7 @@ Default deployment remains preview-only.
 import asyncio
 from contextlib import asynccontextmanager
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 from math import isfinite
 import re
@@ -239,6 +239,17 @@ class YeelightLanStatePort:
             state = await conn.state(profile)
         return Observation(profile.device_id, profile.ha_registry_id, profile.model,
                            profile.firmware, "ct" if state.kelvin is not None else "rgb", state)
+
+    async def power_off(self, profile, original):
+        """Power only, conditional on the captured complete state; never set_scene."""
+        async with self._transaction(profile) as conn:
+            current = await conn.state(profile)
+            if current == replace(original,power=False):
+                return True
+            if current != original or not current.power:
+                return False
+            await conn.apply("set_power", ["off","sudden",0])
+            return True
 
     async def write(self, profile, state):
         # Reject unsupported/quantized manual targets without touching the device.

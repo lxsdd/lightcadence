@@ -4,7 +4,7 @@ from dataclasses import asdict
 from time import monotonic
 from uuid import uuid4
 
-from .effects import LightTarget, KelvinTarget, linear_channel, decode_effect, Effect, EffectKind
+from .effects import LightTarget, KelvinTarget, PowerOffTarget, linear_channel, decode_effect, Effect, EffectKind
 from .calibration import compile_profiles, raw_targets, selector, supports_native_white, validate_raw, Correction, native_ct_command, decode_draft
 from .sessions import DeviceState, Phase, SessionManager, StopPolicy
 from .enrollment import PhysicalSessions
@@ -100,6 +100,8 @@ class PreviewRuntime:
                        if (profile := profiles.get(key)) is not None)
 
     def output_allowed(self, device, target):
+        if isinstance(target,PowerOffTarget):
+            return True
         transport = self.device_transports[device]
         return self.ct_allowed(device, native_ct_command(target, transport.get("white_kelvin")))
 
@@ -491,6 +493,10 @@ class PhysicalRuntime(PreviewRuntime):
         from .chroma import scene_parameters
         from .tuya_lan import project_state
         for d, target in targets.items():
+            if isinstance(target,PowerOffTarget):
+                if not callable(getattr(self.physical._adapters[d].state_port,"power_off",None)):
+                    raise ValueError("explicit power-only path unavailable")
+                continue
             validate_raw(target, self.device_transports[d])
             if not self.output_allowed(d,target) or target.brightness <= 0 or max(target.red,target.green,target.blue) == 0:
                 raise ValueError("unsafe or dark scene comparison target")
@@ -601,7 +607,8 @@ class PhysicalRuntime(PreviewRuntime):
             rows = {}
             for d, nominal in parsed.items():
                 if nominal is None:
-                    rows[d] = {"status":"off_preserved","ha":{"state":"off"},"profile":None}
+                    rows[d] = {"status":"off_preserved","ha":{"state":"off"},"profile":None,
+                               "off_comparison_supported":callable(getattr(self.physical._adapters[d].state_port,"power_off",None))}
                     continue
                 try:
                     row = self.project_target(d, nominal)
@@ -631,11 +638,14 @@ class PhysicalRuntime(PreviewRuntime):
             if not isinstance(devices,list) or not devices or not all(isinstance(d,str) and d in self.device_bindings for d in devices) or len(set(devices)) != len(devices):
                 raise ValueError("select unique enrolled scene lights")
             self.validate_primary_devices(devices)
-            baseline = raw_targets(body["targets"],devices)
+            values = body["targets"]
+            if not isinstance(values,dict) or set(values) != set(devices):
+                raise ValueError("one scene target per device required")
+            baseline = {d:PowerOffTarget() if value == {"state":"off"} else raw_targets({d:value},[d])[d] for d,value in values.items()}
             self.validate_scene_comparison(baseline)
-            corrected = {d:self.calibrate(d,t) for d,t in baseline.items()}
+            corrected = {d:t if isinstance(t,PowerOffTarget) else self.calibrate(d,t) for d,t in baseline.items()}
             self.validate_scene_comparison(corrected)
-            await self.physical.start(identity(body["request_id"]), "Scene A/B comparison (on targets only)", devices,
+            await self.physical.start(identity(body["request_id"]), "Scene A/B comparison (including OFF)" if any(isinstance(t,PowerOffTarget) for t in baseline.values()) else "Scene A/B comparison (on targets only)", devices,
                 Effect(EffectKind.STATIC), StopPolicy.RESTORE, comparison=baseline, comparison_alt=corrected)
             self.tick()
             return self.state()

@@ -393,6 +393,25 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
             await self.port.write(self.profile, target)
         self.assertEqual(sum(m == "set_scene" for m, _ in self.commands), 2)
 
+    async def test_scene_off_only_uses_power_command_and_restores(self):
+        runtime=compose_lan_candidate([self.binding],enabled=True,timeout=.5)
+        try:
+            original=self.properties.copy()
+            start={"op":"calibration_scene_start","revision":0,"request_id":"off","devices":["test"],"targets":{"test":{"state":"off"}}}
+            result=await runtime.command(start)
+            session=result["sessions"][0]
+            await runtime.physical.output.drain()
+            self.assertEqual(self.properties,["off",*original[1:]])
+            self.assertEqual([x for x in self.commands if x[0]!="get_prop"],[("set_power",["off","sudden",0])])
+            self.assertEqual(self.chroma_messages,[])
+            switched=await runtime.command({"op":"calibration_scene_switch","session_id":session["id"],"revision":session["revision"],"variant":"B"})
+            await runtime.physical.output.drain()
+            self.assertEqual([x for x in self.commands if x[0]!="get_prop"],[("set_power",["off","sudden",0])])
+            stopped=await runtime.command({"op":"stop","session_id":session["id"],"revision":switched["sessions"][0]["revision"]})
+            self.assertEqual(stopped["sessions"][0]["phase"],"stopped")
+            self.assertEqual(self.properties,original)
+        finally: await runtime.close()
+
     async def test_off_never_flashes_already_off_lamp(self):
         self.properties[0] = "off"
         target = _decode("off", 80, 255)

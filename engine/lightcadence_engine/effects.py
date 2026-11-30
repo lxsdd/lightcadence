@@ -40,6 +40,21 @@ class LightTarget:
 
 
 @dataclass(frozen=True, slots=True)
+class PowerOffTarget(LightTarget):
+    """Explicit scene power-only intent, never a black RGB frame."""
+    red: float = 0.
+    green: float = 0.
+    blue: float = 0.
+    brightness: float = 0.
+    power_off: bool = True
+
+    def __post_init__(self):
+        LightTarget.__post_init__(self)
+        if self.power_off is not True or any((self.red,self.green,self.blue,self.brightness)):
+            raise ValueError("invalid power-only target")
+
+
+@dataclass(frozen=True, slots=True)
 class KelvinTarget(LightTarget):
     """Explicit white target; never infer Kelvin from arbitrary RGB."""
     kelvin: int

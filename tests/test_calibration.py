@@ -509,3 +509,36 @@ class SceneComparisonTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(stopped["phase"],"stopped")
             self.assertEqual(authority.states,{"a":ORIGINAL})
         finally: await runtime.close()
+
+
+class ExplicitOffComparisonTests(unittest.IsolatedAsyncioTestCase):
+    async def test_mixed_lease_preserves_off_hidden_state(self):
+        from dataclasses import replace
+        class PowerAuthority(Authority):
+            def __init__(self):
+                super().__init__()
+                self.off_calls=[]
+            async def power_off(self,p,original):
+                self.off_calls.append(p.device_id)
+                if self.states.get(p.device_id,ORIGINAL)!=original: return False
+                self.states[p.device_id]=replace(original,power=False)
+                return True
+        authority=PowerAuthority()
+        profiles=[ChromaProfile(d,d,"synthetic","test","127.0.0.1",0,port)
+                  for d,port in (("a",10001),("b",10002))]
+        runtime=PhysicalRuntime(profiles,authority,enabled=True,transport_factory=lambda p,c:Adapter(p))
+        try:
+            start=dict(op="calibration_scene_start",revision=0,request_id="mixed",devices=["a","b"],
+                       targets={"a":{"rgb":[255,100,0],"brightness":.5},"b":{"state":"off"}})
+            first=(await runtime.command(start))["sessions"][0]
+            await runtime.physical.output.drain()
+            self.assertEqual(authority.off_calls,["b"])
+            self.assertEqual(authority.states["b"],replace(ORIGINAL,power=False))
+            self.assertEqual(runtime.physical._adapters["b"].transport.frames,[])
+            self.assertEqual(first["comparison"]["targets"]["b"]["power_off"],True)
+            second=(await runtime.command(dict(op="calibration_scene_switch",session_id=first["id"],revision=first["revision"],variant="B")))["sessions"][0]
+            await runtime.physical.output.drain()
+            self.assertEqual(authority.off_calls,["b"])
+            await runtime.command(dict(op="stop",session_id=first["id"],revision=second["revision"]))
+            self.assertEqual(authority.states["b"],ORIGINAL)
+        finally: await runtime.close()

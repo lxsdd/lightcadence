@@ -528,6 +528,14 @@ async def main():
                                 [feature("bad", "lamp", [[0,0]], bad)]}}
                             denied = await command(ws, 12+n, "lightcadence/preview", entry_id=entry_id, payload=invalid)
                             assert not denied["success"] and denied["error"]["code"] == "invalid_selection", denied
+                        floor["value"]["source_scale"]={"view_box":[0,0,100,80],"meters_per_unit":.1,"measured":False}
+                        reviewed=[{"id":a.id,"entity_id":renamed.entity_id},{"id":b.id,"entity_id":b.entity_id}]
+                        async with await auth(session,admin) as import_ws:
+                            for n, bad in enumerate((floor,{**floor,"identity_review":[{"id":a.id,"entity_id":a.entity_id},reviewed[1]]},
+                                                   {**floor,"identity_review":[reviewed[0],reviewed[0]]}),1):
+                                denied=await command(import_ws,n,"lightcadence/preview",entry_id=entry_id,payload=bad)
+                                assert not denied["success"] and denied["error"]["code"]=="invalid_selection",denied
+                        floor["identity_review"]=reviewed
                         saved = await command(ws, 16, "lightcadence/preview", entry_id=entry_id, payload=floor)
                         assert saved["success"], saved
                         assert saved["result"]["library"]["spatial_paths"][0]["positions"] == {a.id: 0., b.id: .8}

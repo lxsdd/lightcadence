@@ -60,9 +60,28 @@ function shape(e:Element,k:string):Point[]{
   }
   return fail("Unsupported mapped SVG shape");
 }
+function uniqueJson(raw:string){
+  // Let the platform validate JSON grammar. Scan only validated string/key
+  // tokens so duplicate decoded keys cannot silently change an identity.
+  const value=JSON.parse(raw),stack:(Set<string>|null)[]=[];
+  for(const token of raw.matchAll(/"(?:\\[\s\S]|[^"\\])*"|[{}\[\]]/g)){
+    const v=token[0];
+    if(v==="{")stack.push(new Set());
+    else if(v==="[")stack.push(null);
+    else if(v==="}"||v==="]")stack.pop();
+    else{
+      let i=token.index!+v.length;while(/\s/.test(raw[i]??""))i++;
+      if(raw[i]!==":")continue;
+      const keys=stack.at(-1),key=JSON.parse(v);
+      if(!keys||keys.has(key))fail("Duplicate JSON object key");
+      keys.add(key);
+    }
+  }
+  return value;
+}
 export function importFloor(svgText:string,jsonText:string,mappingText:string,scale:number,title:string,lights:Light[],zones:Zone[]):Draft{
   if(!finite(scale)||scale<=0)fail("Set explicit positive schematic scale");
-  const {box,shapes}=svgData(svgText),source=JSON.parse(jsonText),map=JSON.parse(mappingText);
+  const {box,shapes}=svgData(svgText),source=uniqueJson(jsonText),map=uniqueJson(mappingText);
   if(!source||!["loft-position-review.v1","spatial-position-review.v1"].includes(source.schema)||source.coordinate_system?.units!=="schematic_svg_units"||source.coordinate_system?.measured!==false||!Array.isArray(source.coordinate_system?.viewBox)||source.coordinate_system.viewBox.length!==4||!box.every((v,i)=>v===source.coordinate_system.viewBox[i]))fail("Position and SVG viewBox must match");
   if(!Array.isArray(source.devices)||!source.devices.length||!Array.isArray(source.furniture)||!Array.isArray(map))fail("Incomplete source or mapping");
   const width=box[2]*scale,height=box[3]*scale;if(!finite(width)||!finite(height)||width<=0||height<=0)fail("Invalid dimensions");
@@ -77,17 +96,21 @@ export function importFloor(svgText:string,jsonText:string,mappingText:string,sc
     if(p.length<(kind==="lamp"?1:area(kind)?3:2)||kind==="lamp"&&p.length!==1||p.some((a,i)=>i>0&&a.join(",")===p[i-1].join(","))||area(kind)&&(new Set(p.map(a=>a.join(","))).size<3||p[0].join(",")===p[p.length-1].join(",")))fail("Invalid feature vertices");
     features.push({id:uuid(),kind,name,points:p,device_id,zone_id,...(related?.length?{related_device_ids:related}:{})});
   };
-  const identity=(entity:unknown)=>{
+  const identity=(entity:unknown,stable?:unknown,explicit=false)=>{
     if(typeof entity!=="string"||!/^light\.[a-z0-9_]+$/.test(entity))fail("Invalid light entity reference");
     const hits=lights.filter(l=>l.entity_id===entity);
     if(hits.length!==1||used.has(hits[0].id))fail("Unresolved or duplicate light identity: "+String(entity));
+    if(explicit&&(typeof stable!=="string"||stable!==hits[0].id))fail("Stable registry identity mismatch: "+String(entity));
     used.add(hits[0].id);return hits[0].id;
   };
   for(const row of source.devices){
     if(!row||row.confirmed!==true||!Number.isInteger(row.number)||row.number<=0||seen.has(row.number))fail("Every position must be uniquely confirmed");
-    seen.add(row.number);const id=identity(row.entity_id),aliases=row.related_entity_ids??[];
+    seen.add(row.number);const id=identity(row.entity_id,row.registry_id,Object.hasOwn(row,"registry_id")),aliases=row.related_entity_ids??[];
     if(!Array.isArray(aliases))fail("Invalid related light identities");
-    const related=aliases.map(identity),zone=label(row.zone);
+    const explicitAliases=Object.hasOwn(row,"related_registry_ids"),stableAliases=row.related_registry_ids;
+    if(explicitAliases&&(!Array.isArray(stableAliases)||stableAliases.length!==aliases.length))fail("Related registry identity list mismatch");
+    const related=aliases.map((entity,i)=>identity(entity,explicitAliases?stableAliases[i]:undefined,explicitAliases)),zone=label(row.zone);
+    if([...groups.keys()].some(n=>n!==zone&&n.toLowerCase()===zone.toLowerCase()))fail("Ambiguous imported zone name: "+zone);
     if(row.kind!==undefined&&!["lamp","strip"].includes(row.kind)||row.kind!=="strip"&&row.points!==undefined)fail("Explicit strip geometry required for a line");
     add(row.kind==="strip"?"strip":"lamp",label(row.name),row.kind==="strip"?row.points:[[row.x,row.y]],id,null,related);
     groups.set(zone,[...(groups.get(zone)??[]),id]);
@@ -95,7 +118,7 @@ export function importFloor(svgText:string,jsonText:string,mappingText:string,sc
   const ids=new Map<string,string>(),new_zones:Zone[]=[];
   for(const [name,devices] of groups){
     const matches=zones.filter(z=>z.name.toLowerCase()===name.toLowerCase());
-    if(matches.length>1||matches.length===1&&(matches[0].devices.length!==devices.length||!devices.every(d=>matches[0].devices.includes(d))))fail("Existing zone membership conflict: "+name);
+    if(matches.length>1||matches.length===1&&(matches[0].devices.length!==devices.length||!devices.every((d,i)=>matches[0].devices[i]===d)))fail("Existing zone membership conflict: "+name);
     const id=matches.length?matches[0].id:uuid();ids.set(name,id);if(!matches.length)new_zones.push({id,name,devices});
   }
   for(const row of source.furniture){if(!row||typeof row.path!=="string")fail("Invalid furniture");add("furniture",label(row.name),path(row.path,true));}

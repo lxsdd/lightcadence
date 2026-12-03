@@ -5,7 +5,7 @@ from homeassistant.components import websocket_api
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .catalog import light_catalog, validate_preview_selection, enrollment_report
+from .catalog import light_catalog, validate_preview_selection, enrollment_report, validate_floor_identity_review
 from .client import EngineClient, EngineError
 from .const import DOMAIN, CONF_PORT, CONF_TOKEN, CONF_PHYSICAL
 from .panel import register_panel
@@ -67,6 +67,7 @@ async def _bridge(hass, connection, msg, mutate=False, physical=False):
                 raise ValueError("use native scene import")
             if client.physical is not physical:
                 raise EngineError("incompatible_engine")
+            payload=validate_floor_identity_review(hass,payload)
             validate_preview_selection(hass, payload)
             if physical:
                 if payload.get("op") in ("manual_set", "manual_off", "manual_on", "recover") and payload.get("device_id") not in {l["id"] for l in light_catalog(hass)}:

@@ -864,7 +864,7 @@ try {
     await page.evaluate(async()=>{
       await customElements.whenDefined("lightcadence-panel");
       const panel=document.querySelector("lightcadence-panel");window.importCalls=[];
-      const lights=["a","b","alias"].map(id=>({id,name:"Lamp "+id,entity_id:"light."+id,available:id!=="b",area_id:null}));
+      const lights=["a","b","alias"].map(id=>({id,name:"Lamp "+id,entity_id:"light."+id,available:id!=="b",area_id:null}));window.importLights=lights;
       const state={schema_version:1,instance_id:"import",output_mode:"preview",physical_output_enabled:false,sessions:[],targets:{},library:{revision:0,zones:[],scenes:[],floorplans:[],spatial_paths:[],persistent:false,fault:false}};
       panel.hass={callWS:async msg=>{
         if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["entry"],physical_output_enabled:false,lights};
@@ -886,6 +886,15 @@ try {
     await page.getByText("Classify or explicitly ignore every SVG shape",{exact:true}).waitFor();
     assert.equal(await page.evaluate(()=>window.importCalls.length),0);
     await page.getByLabel("Shape mapping JSON").fill(JSON.stringify([{index:1,kind:"room",name:"Room"},{index:2,kind:"wall",name:"Wall"}]));
+    await page.getByLabel("Position JSON").setInputFiles({name:"duplicate.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(source).replace('"entity_id":"light.a"','"entity_id":"light.b","entity_id":"light.a"'))});
+    await page.getByRole("button",{name:"Prepare imported draft"}).click();
+    await page.getByText("Duplicate JSON object key",{exact:true}).waitFor();
+    source.devices[0].registry_id="wrong";
+    await page.getByLabel("Position JSON").setInputFiles({name:"wrong.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(source))});
+    await page.getByRole("button",{name:"Prepare imported draft"}).click();
+    await page.getByText("Stable registry identity mismatch: light.a",{exact:true}).waitFor();
+    source.devices[0].registry_id="a";source.devices[0].related_registry_ids=["alias"];
+    await page.getByLabel("Position JSON").setInputFiles({name:"confirmed.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(source))});
     await page.getByRole("button",{name:"Prepare imported draft"}).click();
     await page.getByText("Draft prepared — review geometry and save explicitly. No commands sent.",{exact:true}).waitFor();
     await page.getByRole("button",{name:"Select on floor",exact:true}).click();
@@ -894,10 +903,19 @@ try {
     assert.equal(await page.evaluate(()=>window.importCalls.length),0);
     await page.getByRole("button",{name:"HA cached states"}).click();
     await page.getByText("Strip: Unavailable / missing",{exact:true}).waitFor();
+    assert.equal(await page.getByRole("button",{name:"Save floor",exact:true}).isDisabled(),true);
+    await page.getByRole("button",{name:"Confirm imported device identities",exact:true}).click();
+    await page.evaluate(()=>window.importLights[0].entity_id="light.reassigned");
+    await page.getByRole("button",{name:"Refresh",exact:true}).click();
+    await page.getByText("Imported identity review is stale — discard and re-import against the current registry.",{exact:true}).waitFor();
+    assert.equal(await page.getByRole("button",{name:"Save floor",exact:true}).isDisabled(),true);
+    await page.evaluate(()=>window.importLights[0].entity_id="light.a");
+    await page.getByRole("button",{name:"Refresh",exact:true}).click();
+    await page.getByText("Imported device identities confirmed.",{exact:true}).waitFor();
     await page.getByRole("button",{name:"Save floor",exact:true}).click();
     await page.getByText("Floor library updated.",{exact:true}).waitFor();
     const calls=await page.evaluate(()=>window.importCalls);
-    assert.equal(calls.length,1);const v=calls[0].value;
+    assert.equal(calls.length,1);assert.deepEqual(calls[0].identity_review,[{id:"a",entity_id:"light.a"},{id:"alias",entity_id:"light.alias"},{id:"b",entity_id:"light.b"}]);const v=calls[0].value;
     assert.deepEqual([v.width,v.height],[10,8]);
     assert.deepEqual(v.features[0].points,[[4,3]]);
     assert.deepEqual(v.features[0].related_device_ids,["alias"]);

@@ -33,3 +33,20 @@ The original floor editor accepts a local SVG and a confirmed position-review JS
 
 
 Related entity groups are explicit and consistent across saved floors. A related entity cannot acquire an independent LightCadence lease or be calibrated/manual-controlled independently; native scene import flags related targets for review rather than silently translating them. Existing saved scenes/zones are not rewritten. Editing a floor containing a related group requires stopped sessions and no pending admission/recovery. Other HA or vendor controls are not intercepted. In physical mode the spatial catalog can show cached states for non-enrolled registry lights; only enrolled primary targets may be used for control. Select on floor is an explicit mode, separate from drawing and panning, with keyboard-accessible shape selection; the event only populates the existing controls. RGB and HS swatches visualize cached color; CT stays numeric, not an optical measurement.
+
+
+## Imported registry identity review
+
+Local schematic JSON rejects duplicate decoded object keys. Optional per-row
+`registry_id` and parallel `related_registry_ids` must exactly match the current
+catalog (no fallback to names or reassigning an entity ID). Legacy entity-only
+source rows remain supported, but every resolved primary/related registry ID
+and entity ID must be explicitly reviewed before a new imported floor can save.
+Unavailable registered lights remain valid geometry; this is not physical
+identity verification. Existing zones must match ordered membership, not merely
+sets, and case-ambiguous imported zone names are rejected. The browser fences
+the review against the current draft identities, engine instance and library
+revision. The authenticated HA bridge independently verifies exact live registry
+identity coverage before forwarding a new source-scale floor save; review
+metadata is stripped rather than persisted as a parallel identity store.
+No device command, automatic name match, scene write or real household data.

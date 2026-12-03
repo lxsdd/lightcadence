@@ -1,6 +1,7 @@
 import {LitElement,html,svg,css,nothing} from "lit";
 import {importFloor,inspectSvg} from "./floor-import";
 import type {Coverage} from "./calibration";
+type IdentityReviewRow={id:string;entity_id:string;role:string;feature:string};
 export type SceneReviewRow={original:Record<string,unknown>;corrected?:Record<string,unknown>;status:string;reason?:string;comparisonBlocked?:string|null;offSupported?:boolean};
 export type SceneReview={name:string;revision:number;instance:string;rows:Record<string,SceneReviewRow>;complete:boolean;sample?:boolean};
 function targetLabel(t?:Record<string,unknown>){if(!t)return "Blocked / unavailable";if(t.state==="off")return "OFF";if(t.state==="dark")return "Dark target — not confirmed OFF";const brightness=typeof t.brightness==="number"?` · ${Math.round(t.brightness/255*100)}%`:"";if(typeof t.color_temp_kelvin==="number")return `${t.color_temp_kelvin} K${brightness}`;if(Array.isArray(t.rgb_color))return `RGB ${t.rgb_color.join(", ")}${brightness}`;if(Array.isArray(t.hs_color))return `HS ${t.hs_color.join(" / ")}${brightness}`;return "Unsupported target";}
@@ -24,7 +25,7 @@ const kinds:Record<string,string>={room:"Room outline",zone:"Functional zone",fu
 
 class FloorplanEditor extends LitElement {
   static properties={library:{attribute:false},lights:{attribute:false},disabled:{type:Boolean},targetColors:{attribute:false},instanceId:{attribute:false},coverage:{attribute:false},sceneReview:{attribute:false},reviewMode:{state:true},calibrationDisabled:{type:Boolean},
-    draft:{state:true},selected:{state:true},planId:{state:true},kind:{state:true},featureName:{state:true},device:{state:true},zone:{state:true},points:{state:true},snap:{state:true},message:{state:true},dirty:{state:true},zoom:{state:true},viewX:{state:true},viewY:{state:true},panMode:{state:true},showGrid:{state:true},importOpen:{state:true},importSvg:{state:true},importJson:{state:true},importMapping:{state:true},importScale:{state:true},importName:{state:true},importReport:{state:true},actualMode:{state:true},selectMode:{state:true},selectionDisabled:{type:Boolean}};
+    draft:{state:true},selected:{state:true},planId:{state:true},kind:{state:true},featureName:{state:true},device:{state:true},zone:{state:true},points:{state:true},snap:{state:true},message:{state:true},dirty:{state:true},zoom:{state:true},viewX:{state:true},viewY:{state:true},panMode:{state:true},showGrid:{state:true},importOpen:{state:true},importSvg:{state:true},importJson:{state:true},importMapping:{state:true},importScale:{state:true},importName:{state:true},importReport:{state:true},importIdentityReview:{state:true},importIdentityConfirmed:{state:true},actualMode:{state:true},selectMode:{state:true},selectionDisabled:{type:Boolean}};
   declare library?:Library;
   declare lights:Light[];
   declare disabled:boolean;
@@ -53,6 +54,7 @@ class FloorplanEditor extends LitElement {
   declare showGrid:boolean;
   declare importOpen:boolean; declare importSvg:string; declare importJson:string; declare importMapping:string;
   declare importScale:number; declare importName:string; declare importReport:string;
+  declare importIdentityReview:IdentityReviewRow[];declare importIdentityConfirmed:boolean;
   declare actualMode:boolean; declare selectMode:boolean; declare selectionDisabled:boolean;
   private panDrag?:{pointer:number;start:DOMPoint;inverse:DOMMatrix;x:number;y:number};
   private baseRevision=-1;
@@ -63,14 +65,14 @@ class FloorplanEditor extends LitElement {
   constructor(){
     super();this.lights=[];this.disabled=false;this.targetColors={};this.instanceId="";this.reviewMode="";this.calibrationDisabled=true;
     this.draft=blank();this.planId="";this.selected="";this.kind="room";this.featureName="";this.device="";this.zone="";this.points=[];this.snap=.1;this.message="";this.dirty=false;this.zoom=1;this.viewX=0;this.viewY=0;this.panMode=false;this.showGrid=true;
-    this.importOpen=false;this.importSvg="";this.importJson="";this.importMapping="[]";this.importScale=NaN;this.importName="";this.importReport="";this.actualMode=false;this.selectMode=false;this.selectionDisabled=false;
+    this.importOpen=false;this.importSvg="";this.importJson="";this.importMapping="[]";this.importScale=NaN;this.importName="";this.importReport="";this.importIdentityReview=[];this.importIdentityConfirmed=false;this.actualMode=false;this.selectMode=false;this.selectionDisabled=false;
   }
   private load(id:string){
     const p=this.library?.floorplans?.find(p=>p.id===id);
     if(id&&!p)return;
     if(this.dirty||this.points.length){this.message="Discard draft first before loading another floor.";return;}
     this.draft=p?clone({name:p.name,width:p.width,height:p.height,features:p.features,...(p.source_scale?{source_scale:p.source_scale}:{})}):blank();
-    this.planId=id;this.planRevision=p?.revision??-1;this.baseRevision=this.library?.revision??-1;this.baseInstance=this.instanceId;this.selected="";this.points=[];this.undoStack=[];this.redoStack=[];this.dirty=false;this.message="";this.fit();this.panMode=false;
+    this.importIdentityReview=[];this.importIdentityConfirmed=false;this.planId=id;this.planRevision=p?.revision??-1;this.baseRevision=this.library?.revision??-1;this.baseInstance=this.instanceId;this.selected="";this.points=[];this.undoStack=[];this.redoStack=[];this.dirty=false;this.message="";this.fit();this.panMode=false;
   }
   private change(next:Draft){
     if(this.disabled)return;
@@ -118,10 +120,17 @@ class FloorplanEditor extends LitElement {
   private prepareImport(){
     if(this.disabled||this.dirty||this.points.length||this.planId||!this.library)return;
     try{const next=importFloor(this.importSvg,this.importJson,this.importMapping,this.importScale,this.importName,this.lights,this.library.zones);
-      this.change(next);this.fit();this.importReport="Draft prepared — review geometry and save explicitly. No commands sent.";
+      const review=next.features.flatMap(f=>f.device_id?[{id:f.device_id,role:"Primary",feature:f.name},...(f.related_device_ids??[]).map(id=>({id,role:"Related",feature:f.name}))]:[]).map(row=>{const entity=this.lights.find(l=>l.id===row.id)?.entity_id;if(!entity)throw new Error("Missing registry identity");return {...row,entity_id:entity};});
+      this.change(next);this.importIdentityReview=review;this.importIdentityConfirmed=false;this.fit();this.importReport="Draft prepared — review geometry and save explicitly. No commands sent.";
       this.importSvg="";this.importJson="";this.importMapping="[]";
     }catch(error){this.importReport=error instanceof Error?error.message:"Invalid local import";}
   }
+  private get identityReviewCurrent(){
+    const review=this.importIdentityReview,ids=this.draft.features.flatMap(f=>f.device_id?[f.device_id,...(f.related_device_ids??[])]:[]);
+    return !!review.length&&this.baseInstance===this.instanceId&&this.baseRevision===this.library?.revision&&!this.library?.fault&&
+      ids.length===review.length&&new Set(ids).size===ids.length&&review.every(r=>ids.includes(r.id)&&this.lights.filter(l=>l.id===r.id&&l.entity_id===r.entity_id).length===1&&this.lights.filter(l=>l.entity_id===r.entity_id).length===1);
+  }
+  private get identityReviewBlocked(){return this.importIdentityReview.length>0&&(!this.importIdentityConfirmed||!this.identityReviewCurrent);}
   private selectGeometry(f:Feature){
     if(this.selectionDisabled)return;
     let ids:string[]=[];
@@ -223,7 +232,8 @@ class FloorplanEditor extends LitElement {
   private save(remove=false){
     if(this.disabled||!this.library||this.library.fault||this.baseRevision!==this.library.revision||this.baseInstance!==this.instanceId){this.message="Library changed — discard and reload before saving.";return;}
     if(!remove&&(!this.draft.name.trim()||!Number.isFinite(this.draft.width)||!Number.isFinite(this.draft.height)||this.draft.width<=0||this.draft.height<=0||this.points.length)){this.message="Finish drawing and enter valid floor dimensions.";return;}
-    this.dispatchEvent(new CustomEvent("floorplan-command",{detail:{op:remove?"library_delete":"library_save",kind:"floorplans",id:this.planId||null,revision:this.baseRevision,instance_id:this.instanceId,value:remove?null:clone(this.draft)},bubbles:true,composed:true}));
+    if(!remove&&this.identityReviewBlocked){this.message="Confirm current imported registry identities before saving.";return;}
+    this.dispatchEvent(new CustomEvent("floorplan-command",{detail:{op:remove?"library_delete":"library_save",kind:"floorplans",id:this.planId||null,revision:this.baseRevision,instance_id:this.instanceId,value:remove?null:clone(this.draft),...(!remove&&this.importIdentityReview.length?{identity_review:this.importIdentityReview.map(({id,entity_id})=>({id,entity_id}))}:{})},bubbles:true,composed:true}));
   }
   // Only a matching successful response clears a draft; server refresh alone does not.
   confirmed(){this.dirty=false;this.points=[];this.undoStack=[];this.redoStack=[];this.load("");this.baseRevision=-1;this.baseInstance="";this.message="Floor library updated.";}
@@ -290,12 +300,13 @@ class FloorplanEditor extends LitElement {
         ${this.points.map(p=>svg`<circle cx=${p[0]} cy=${p[1]} r=${radius} fill="var(--primary-color,#448bd0)" pointer-events="none"/>`)}
         ${!this.selectMode?f?.points.map((p,i)=>svg`<circle class="vertex" cx=${p[0]} cy=${p[1]} r=${radius*2} @pointerdown=${(e:PointerEvent)=>this.dragStart(e,f.id,i)}/>`):nothing}
       </svg>`:html`<p role="alert">Enter positive floor dimensions.</p>`}
+      ${this.importIdentityReview.length?html`<section aria-label="Imported registry identity review"><h3>Imported device identities</h3><p>Confirm the exact current HA registry binding for every primary and related light. Unavailable lights can remain placed; no physical identity is inferred from a name. Changes to the registry or draft identities require re-import.</p>${this.importIdentityReview.map(r=>html`<p style="overflow-wrap:anywhere">${r.feature} · ${r.role}: ${r.entity_id} · registry ${r.id}</p>`)}${!this.identityReviewCurrent?html`<p role="alert">Imported identity review is stale — discard and re-import against the current registry.</p>`:nothing}<button ?disabled=${this.disabled||!this.identityReviewCurrent||this.importIdentityConfirmed} @click=${()=>this.importIdentityConfirmed=true}>Confirm imported device identities</button>${this.importIdentityConfirmed&&this.identityReviewCurrent?html`<p role="status">Imported device identities confirmed.</p>`:nothing}</section>`:nothing}
       ${this.renderReview()}
       ${this.actualMode?html`<p>HA cache, not optical feedback. Kelvin is shown numerically; RGB and HS swatches represent cached colour, not measured light. Related entities share one placement.</p>
         ${this.draft.features.filter(g=>g.device_id).map(g=>html`<p>${g.name}: ${this.actualLabel(g.device_id!)}${g.related_device_ids?.map(id=>html`<span> · Related ${this.lights.find(l=>l.id===id)?.name??id}: ${this.actualLabel(id)}</span>`)}</p>`)}`:nothing}
       <label>Selected geometry <select aria-label="Selected geometry" .value=${this.selected} @change=${(e:Event)=>this.selected=(e.target as HTMLSelectElement).value}><option value="">Select shape</option>${this.draft.features.map(g=>html`<option value=${g.id}>${g.name}</option>`)}</select></label>
       ${f?html`<button ?disabled=${this.selectionDisabled} @click=${()=>this.selectGeometry(f)}>Select geometry lights</button>${f.device_id?html`<p>${this.currentCoverage?.devices[f.device_id]?.profile?.name??"No current calibration profile"}${this.currentCoverage?.devices[f.device_id]?.related?" · Related entity — not independently controllable":""}</p><p>Zones: ${this.library?.zones.filter(z=>z.devices.includes(f.device_id!)).map(z=>z.name).join(", ")||"None"}</p><button ?disabled=${!this.canCalibrate(f)} @click=${()=>this.requestCalibration(f)}>Prepare selected lamp for calibration</button>`:nothing}<label>Selected geometry name <input aria-label="Selected geometry name" .value=${f.name} ?disabled=${this.disabled} @change=${(e:Event)=>{const name=(e.target as HTMLInputElement).value.trim();if(name)this.change({...this.draft,features:this.draft.features.map(g=>g.id===f.id?{...g,name}:g)});}}></label><div class="vertices">${f.points.map((p,i)=>html`<div class="pair">${p.map((n,a)=>html`<label>Vertex ${i+1} ${a?"Y":"X"}<input aria-label=${"Vertex "+(i+1)+(a?" Y":" X")} type="number" step=".1" .value=${String(n)} ?disabled=${this.disabled} @change=${(e:Event)=>this.vertex(f.id,i,a,(e.target as HTMLInputElement).valueAsNumber)}></label>`)}${f.kind!=="lamp"?html`<div class="buttons"><button aria-label=${"Insert vertex after "+(i+1)} ?disabled=${this.disabled||(!polygon(f.kind)&&i===f.points.length-1)} @click=${()=>this.editVertex(f.id,i,true)}>Insert midpoint</button><button aria-label=${"Remove vertex "+(i+1)} ?disabled=${this.disabled||f.points.length<=(polygon(f.kind)?3:2)} @click=${()=>this.editVertex(f.id,i,false)}>Remove vertex</button></div>`:nothing}</div>`)}</div><button ?disabled=${this.disabled} @click=${()=>{this.change({...this.draft,features:this.draft.features.filter(g=>g.id!==f.id)});this.selected="";}}>Delete geometry</button>`:nothing}
-      <div class="buttons"><button ?disabled=${this.disabled||!this.undoStack.length} @click=${()=>this.history(false)}>Undo</button><button ?disabled=${this.disabled||!this.redoStack.length} @click=${()=>this.history(true)}>Redo</button><button ?disabled=${this.disabled||!this.dirty} @click=${()=>this.save()}>Save floor</button><button ?disabled=${this.disabled||!this.planId||this.dirty} @click=${()=>this.save(true)}>Delete floor</button></div>
+      <div class="buttons"><button ?disabled=${this.disabled||!this.undoStack.length} @click=${()=>this.history(false)}>Undo</button><button ?disabled=${this.disabled||!this.redoStack.length} @click=${()=>this.history(true)}>Redo</button><button ?disabled=${this.disabled||!this.dirty||this.identityReviewBlocked} @click=${()=>this.save()}>Save floor</button><button ?disabled=${this.disabled||!this.planId||this.dirty} @click=${()=>this.save(true)}>Delete floor</button></div>
       <p role="status">${this.message|| (this.dirty?"Unsaved geometry":"No unsaved geometry")}</p>`;
   }
   static styles=css`

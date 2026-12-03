@@ -72,6 +72,50 @@ def light_catalog(hass):
     return sorted(lights, key=lambda item: (item["name"].casefold(), item["id"]))
 
 
+def floor_devices(value):
+    features = value.get("features") if isinstance(value, dict) else None
+    if not isinstance(features,list) or not all(isinstance(f,dict) for f in features):
+        raise ValueError("invalid geometry")
+    devices=[]
+    for feature in features:
+        if feature.get("kind") in ("lamp","strip"):
+            related=feature.get("related_device_ids",[])
+            if not isinstance(related,list):
+                raise ValueError("invalid related light identities")
+            devices.extend([feature.get("device_id"),*related])
+    return devices
+
+
+def validate_floor_identity_review(hass,payload):
+    """Fence the browser's explicit import mapping against the live registry.
+
+    Review metadata is not a second persisted identity store or a hardware
+    claim. Strip it before forwarding the existing library command.
+    """
+    floor_save=payload.get("op")=="library_save" and payload.get("kind")=="floorplans"
+    value=payload.get("value")
+    required=(floor_save and payload.get("id") is None and isinstance(value,dict)
+              and "source_scale" in value)
+    if "identity_review" not in payload:
+        if required:
+            raise ValueError("import requires explicit identity review")
+        return payload
+    if not floor_save:
+        raise ValueError("unexpected identity review")
+    devices=floor_devices(value)
+    review=payload["identity_review"]
+    if (not devices or not all(isinstance(d,str) for d in devices)
+            or len(set(devices))!=len(devices) or not isinstance(review,list)
+            or not all(isinstance(row,dict) and set(row)=={"id","entity_id"}
+                       and all(isinstance(v,str) and v for v in row.values()) for row in review)
+            or len(review)!=len(devices) or {row["id"] for row in review}!=set(devices)):
+        raise ValueError("invalid import identity review")
+    actual={row["id"]:row["entity_id"] for row in light_catalog(hass)}
+    if any(actual.get(row["id"])!=row["entity_id"] for row in review):
+        raise ValueError("import identity changed")
+    return {k:v for k,v in payload.items() if k!="identity_review"}
+
+
 def validate_preview_selection(hass, payload):
     """Only new starts require a current catalog selection.
 
@@ -83,17 +127,7 @@ def validate_preview_selection(hass, payload):
         value = payload.get("value")
         devices = value.get("devices") if isinstance(value, dict) else None
     elif payload.get("op") == "library_save" and payload.get("kind") == "floorplans":
-        value = payload.get("value")
-        features = value.get("features") if isinstance(value, dict) else None
-        if not isinstance(features, list) or not all(isinstance(f, dict) for f in features):
-            raise ValueError("invalid geometry")
-        devices = []
-        for f in features:
-            if f.get("kind") in ("lamp", "strip"):
-                related = f.get("related_device_ids", [])
-                if not isinstance(related, list):
-                    raise ValueError("invalid related light identities")
-                devices.extend([f.get("device_id"), *related])
+        devices = floor_devices(payload.get("value"))
         if not devices:
             return
     elif payload.get("op") == "library_save" and payload.get("kind") == "calibration_drafts":

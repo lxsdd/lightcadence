@@ -50,3 +50,17 @@ revision. The authenticated HA bridge independently verifies exact live registry
 identity coverage before forwarding a new source-scale floor save; review
 metadata is stripped rather than persisted as a parallel identity store.
 No device command, automatic name match, scene write or real household data.
+
+## Inactive scene matrix editing history
+
+The existing private scene-draft editor has browser-local Undo/Redo for target,
+name and registry-binding changes, a single reversible restore of all original
+targets in the selected scene, and filters for changed targets or unresolved /
+stale bindings. Review and save still cover the complete matrix, not the
+filtered rows. Each effective edit invalidates the displayed review; history
+navigation never restores an old projection. The latest 40 local edit snapshots
+are retained to bound browser memory; this is not a lamp or scene limit.
+An explicit save/reload clears local history and uses the existing revisioned
+engine library as the sole persistent authority. Undoing back to the saved
+value is clean; an unsaved imported draft still requires an explicit save.
+No device command, HA scene write or automatic persistence is added.

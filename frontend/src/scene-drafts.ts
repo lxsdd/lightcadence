@@ -19,6 +19,9 @@ export type SceneDraftCommand=Fence&(
  {op:"scene_draft_review";value:DraftValue;scene_key:string}|
  {op:"library_save"|"library_delete";kind:"scene_drafts";id:string|null;value:DraftValue|null});
 type Result={instance_id:string;library?:Library;prepared_scene_draft?:DraftValue;scene_draft_review?:DraftReview};
+type HistoryEntry={value:DraftValue;sceneKey:string};
+// Bound browser-local edit history, not the number of devices, scenes or sessions.
+const HISTORY_LIMIT=40;
 const clone=<T,>(v:T):T=>structuredClone(v);
 const asValue=(v:DraftValue):DraftValue=>clone({name:v.name,source_schema:v.source_schema,devices:v.devices,scenes:v.scenes});
 const mode=(t:Target)=>t===null?"unchanged":t.state==="off"?"off":String(t.color_mode);
@@ -48,21 +51,39 @@ export class LightCadenceSceneDrafts extends LitElement{
   `];
   static properties={library:{attribute:false},lights:{attribute:false},enrolled:{attribute:false},instanceId:{type:String},physical:{type:Boolean},disabled:{type:Boolean},
     draft:{state:true},selectedId:{state:true},sceneKey:{state:true},baseRevision:{state:true},baseInstance:{state:true},
-    dirty:{state:true},importName:{state:true},sourceText:{state:true},message:{state:true},review:{state:true}};
+    dirty:{state:true},importName:{state:true},sourceText:{state:true},message:{state:true},review:{state:true},deviceFilter:{state:true}};
   declare library?:Library;declare lights:Light[];declare enrolled:string[];declare instanceId:string;declare physical:boolean;declare disabled:boolean;
   declare draft?:DraftValue;declare selectedId:string;declare sceneKey:string;declare baseRevision:number;declare baseInstance:string;
   declare dirty:boolean;declare importName:string;declare sourceText:string;declare message:string;declare review?:DraftReview;
+  declare deviceFilter:string;
   private fileGeneration=0;
+  private undoStack:HistoryEntry[]=[];
+  private redoStack:HistoryEntry[]=[];
+  private cleanValue?:DraftValue;
   constructor(){super();this.lights=[];this.enrolled=[];this.instanceId="";this.physical=false;this.disabled=true;this.selectedId="";this.sceneKey="";
-    this.baseRevision=-1;this.baseInstance="";this.dirty=false;this.importName="Imported scene matrix";this.sourceText="";this.message="";}
+    this.baseRevision=-1;this.baseInstance="";this.dirty=false;this.importName="Imported scene matrix";this.sourceText="";this.message="";this.deviceFilter="all";}
   private get current(){return !!this.draft&&this.baseInstance===this.instanceId&&this.baseRevision===this.library?.revision&&!this.library?.fault;}
   private get scene(){return this.draft?.scenes.find(s=>s.key===this.sceneKey);}
   private get currentReview(){const r=this.review;return this.current&&r&&r.instance_id===this.instanceId&&r.revision===this.library?.revision&&r.scene_key===this.sceneKey&&this.draft?.devices.every(d=>this.bindingValid(d))?r:undefined;}
   private clearReview(){this.review=undefined;this.dispatchEvent(new CustomEvent("scene-draft-spatial",{detail:undefined,bubbles:true,composed:true}));}
+  private resetHistory(saved:boolean){
+    this.undoStack=[];this.redoStack=[];
+    this.cleanValue=saved&&this.draft?asValue(this.draft):undefined;
+    this.dirty=!!this.draft&&!saved;
+  }
+  private updateDirty(){this.dirty=!!this.draft&&(!this.cleanValue||JSON.stringify(this.draft)!==JSON.stringify(this.cleanValue));}
+  private history(redo:boolean){
+    if(this.disabled||!this.current||!this.draft)return;
+    const from=redo?this.redoStack:this.undoStack,to=redo?this.undoStack:this.redoStack;
+    const entry=from.pop();if(!entry)return;
+    to.push({value:this.draft,sceneKey:this.sceneKey});
+    this.draft=entry.value;this.sceneKey=entry.sceneKey;
+    this.updateDirty();this.clearReview();
+  }
   private load(id:string){
     this.fileGeneration++;this.sourceText="";this.selectedId=id;const row=this.library?.scene_drafts?.find(d=>d.id===id);
     this.draft=row?asValue(row):undefined;this.sceneKey=this.draft?.scenes[0]?.key??"";this.baseRevision=this.library?.revision??-1;this.baseInstance=this.instanceId;
-    this.dirty=false;this.message="";this.clearReview();
+    this.resetHistory(!!row);this.deviceFilter="all";this.message="";this.clearReview();
   }
   private async readFile(e:Event){
     const file=(e.target as HTMLInputElement).files?.[0],seq=++this.fileGeneration;if(!file)return;
@@ -79,7 +100,19 @@ export class LightCadenceSceneDrafts extends LitElement{
       this.emit({op:"scene_draft_prepare",instance_id:this.instanceId,revision:this.library.revision,document,name:this.importName.trim()});
     }catch{this.message="Invalid JSON or duplicate source key. No draft saved.";}
   }
-  private edit(fn:(draft:DraftValue)=>void){if(this.disabled||!this.current||!this.draft)return;const next=clone(this.draft);fn(next);this.draft=next;this.dirty=true;this.clearReview();}
+  private edit(fn:(draft:DraftValue)=>void){
+    if(this.disabled||!this.current||!this.draft)return;
+    const next=clone(this.draft);fn(next);
+    if(JSON.stringify(next)===JSON.stringify(this.draft))return;
+    this.undoStack.push({value:this.draft,sceneKey:this.sceneKey});
+    if(this.undoStack.length>HISTORY_LIMIT)this.undoStack.shift();
+    this.redoStack=[];this.draft=next;this.updateDirty();this.clearReview();
+  }
+  private restoreScene(){this.edit(d=>{const s=d.scenes.find(x=>x.key===this.sceneKey);if(s)s.targets=clone(s.original);});}
+  private changed(scene:Scene,key:string){return JSON.stringify(scene.original[key])!==JSON.stringify(scene.targets[key]);}
+  private visibleDevices(d:DraftValue,s:Scene){return d.devices.filter(x=>this.deviceFilter==="all"||
+    (this.deviceFilter==="changed"&&this.changed(s,x.key))||
+    (this.deviceFilter==="unresolved"&&(!x.binding||!this.bindingValid(x))));}
   private options(d:Device){
     const aliases=new Set(this.draft?.devices.flatMap(x=>x.related_entity_ids)??[]);
     const used=new Set(this.draft?.devices.filter(x=>x.key!==d.key).map(x=>x.binding?.id)??[]);
@@ -116,7 +149,7 @@ export class LightCadenceSceneDrafts extends LitElement{
     if(command.instance_id!==state.instance_id||!state.library)return;
     if(command.op==="scene_draft_prepare"&&state.prepared_scene_draft){
       this.draft=asValue(state.prepared_scene_draft);this.selectedId="";this.sceneKey=this.draft.scenes[0]?.key??"";
-      this.baseRevision=state.library.revision;this.baseInstance=state.instance_id;this.dirty=true;this.sourceText="";this.clearReview();
+      this.baseRevision=state.library.revision;this.baseInstance=state.instance_id;this.resetHistory(false);this.deviceFilter="all";this.sourceText="";this.clearReview();
       this.message="Inactive draft prepared — originals retained; save explicitly.";
     }else if(command.op==="scene_draft_review"&&state.scene_draft_review&&this.draft&&JSON.stringify(command.value)===JSON.stringify(asValue(this.draft))&&command.scene_key===this.sceneKey){
       const r=state.scene_draft_review;if(r.revision!==this.baseRevision||r.instance_id!==this.baseInstance)return;
@@ -131,7 +164,7 @@ export class LightCadenceSceneDrafts extends LitElement{
       const row=command.id?state.library.scene_drafts?.find(d=>d.id===command.id):state.library.scene_drafts?.at(-1);
       if(!row)return;
       this.selectedId=row.id;this.draft=asValue(row);this.sceneKey=this.draft.scenes.some(s=>s.key===this.sceneKey)?this.sceneKey:this.draft.scenes[0]?.key??"";
-      this.baseRevision=state.library.revision;this.baseInstance=state.instance_id;this.dirty=false;this.clearReview();this.message="Inactive draft saved.";
+      this.baseRevision=state.library.revision;this.baseInstance=state.instance_id;this.resetHistory(true);this.clearReview();this.message="Inactive draft saved.";
     }else if(command.op==="library_delete"){this.load("");this.message="Inactive draft deleted.";}
   }
   private field(key:string,t:Target,field:string,label:string,min:number,max:number,step:number,index?:number){
@@ -155,10 +188,15 @@ export class LightCadenceSceneDrafts extends LitElement{
         ${s?html`<label>Draft scene name<input aria-label="Draft scene name" .value=${s.name} ?disabled=${locked} @input=${(e:Event)=>this.edit(x=>x.scenes.find(y=>y.key===this.sceneKey)!.name=(e.target as HTMLInputElement).value)}></label>
           <div class="actions"><button ?disabled=${locked||!this.valid} @click=${()=>this.requestReview()}>Review edited scene targets</button>
           <button ?disabled=${locked||!this.valid||!this.dirty} @click=${()=>this.save()}>Save inactive scene draft</button>
+          <button ?disabled=${locked||!this.undoStack.length} @click=${()=>this.history(false)}>Undo draft edit</button>
+          <button ?disabled=${locked||!this.redoStack.length} @click=${()=>this.history(true)}>Redo draft edit</button>
+          <button ?disabled=${locked||!d.devices.some(x=>this.changed(s,x.key))} @click=${()=>this.restoreScene()}>Restore all original targets in this scene</button>
           <button ?disabled=${this.disabled} @click=${()=>this.load(this.selectedId)}>Discard draft edits / reload</button>
           <button ?disabled=${locked||this.dirty||!this.selectedId} @click=${()=>this.save(true)}>Delete inactive draft</button></div>
           ${r?html`<p role="status">${r.complete?"Complete native proposal":"Incomplete or nominal-only proposal"} — hardware not qualified. Inspect original and edited targets on the saved floor.</p>`:nothing}
-          ${d.devices.map(device=>{const t=s.targets[device.key],m=mode(t),result=r?.targets[device.key];return html`<article><h3 class="identity">${device.entity_id}</h3>
+          <label>Show scene lights<select aria-label="Show scene lights" .value=${this.deviceFilter} @change=${(e:Event)=>this.deviceFilter=(e.target as HTMLSelectElement).value}><option value="all">All lights</option><option value="changed">Changed targets</option><option value="unresolved">Unresolved or stale bindings</option></select></label>
+          <p role="status">${this.visibleDevices(d,s).length} of ${d.devices.length} lights shown · ${d.devices.filter(x=>this.changed(s,x.key)).length} edited targets. Review and save always include the full matrix.</p>
+          ${this.visibleDevices(d,s).map(device=>{const t=s.targets[device.key],m=mode(t),result=r?.targets[device.key];return html`<article><h3 class="identity">${device.entity_id}</h3>
             ${device.related_entity_ids.length?html`<p>Related, not separately controlled: ${device.related_entity_ids.join(", ")}</p>`:nothing}
             <label>Registry binding<select aria-label=${device.key+" registry binding"} .value=${device.binding?.id??""} ?disabled=${locked} @change=${(e:Event)=>this.bind(device,(e.target as HTMLSelectElement).value)}><option value="">Unresolved — no physical target</option>
               ${device.binding&&!this.bindingValid(device)?html`<option value=${device.binding.id}>Stale binding — select again or clear</option>`:nothing}${this.options(device).map(l=>html`<option value=${l.id}>${l.entity_id} · ${l.name}${l.available?"":" (unavailable)"}</option>`)}</select></label>

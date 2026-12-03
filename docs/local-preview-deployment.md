@@ -125,3 +125,28 @@ hardware support. It cannot guarantee that config files remain unchanged after
 checking. The normal runtime still validates the configuration and takes its
 own exclusive locks before any physical output. No installation or lamp
 operation is authorized by a successful check.
+
+## Standalone synthetic Windows workbench (development only)
+
+The local workbench uses the original built Lit panel and original physical-
+candidate engine contracts with fixed, in-memory synthetic state ports and
+transports. It is not a real HA instance and cannot connect to HA or actual
+lamps. The bridge exposes only the loopback browser entry and simulation
+operations. All calibration anchors and transport metrics are synthetic.
+Use only the dedicated synthetic library volume; do not migrate it to HA.
+The ordinary preview and hardware builds remain separate. Build the original
+engine and panel from the same exact checkout; the separate development-only
+Dockerfile copies only the harness and the compiled panel onto the locally
+built engine image. Publish the container port only to 127.0.0.1:17843.
+No external service, Docker socket, host network, physical configuration or
+host data directory is required. The sample floor and matrix are invented.
+The volume retains explicitly saved drafts and effects across browser and
+container restarts; running sessions are not resumed after engine restart.
+
+The inactive scene matrix can now explicitly replace the existing layer or
+timeline editor with reviewed nominal ON goals, leaving OFF/unchanged rows in
+the inactive source. This does not save, start, or modify the original scene.
+A uniquely matching ordered zone is selected; otherwise save a new zone first.
+The timeline starts with editable four-second clips (not measured timing).
+The common renderer applies calibration once. Saved scene sample review also
+uses the existing full-domain compatibility check for declared CT exclusions.

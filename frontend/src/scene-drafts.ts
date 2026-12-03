@@ -11,7 +11,9 @@ export type DraftValue={name:string;source_schema:string;devices:Device[];scenes
 export type DraftRow=DraftValue&{id:string;revision:number};
 type Light={id:string;entity_id:string;name:string;available:boolean};
 type Library={revision:number;fault:boolean;scene_drafts?:DraftRow[]};
-type ReviewRow={original:Target;goal:Target;device_id:string|null;status:string;reason?:string;ha?:Record<string,unknown>;profile?:{name:string;scope:string;revision:number}|null;comparison_blocked?:string|null;ab_status?:string;ab_reason?:string};
+type Nominal={red:number;green:number;blue:number;brightness:number;kelvin?:number};
+export type DraftSeed={instance:string;revision:number;name:string;mode:"layered"|"timeline";targets:{id:string;entity_id:string;nominal:Nominal}[]};
+type ReviewRow={nominal?:Nominal|null;original:Target;goal:Target;device_id:string|null;status:string;reason?:string;ha?:Record<string,unknown>;profile?:{name:string;scope:string;revision:number}|null;comparison_blocked?:string|null;ab_status?:string;ab_reason?:string};
 export type DraftReview={instance_id:string;revision:number;scene_key:string;name:string;targets:Record<string,ReviewRow>;complete:boolean;comparison_ready?:boolean;hardware_qualified:false};
 type Fence={instance_id:string;revision:number};
 export type SceneDraftCommand=Fence&(
@@ -167,6 +169,19 @@ export class LightCadenceSceneDrafts extends LitElement{
       this.baseRevision=state.library.revision;this.baseInstance=state.instance_id;this.resetHistory(true);this.clearReview();this.message="Inactive draft saved.";
     }else if(command.op==="library_delete"){this.load("");this.message="Inactive draft deleted.";}
   }
+  private get seedTargets(){
+    const r=this.currentReview,s=this.scene,d=this.draft;if(!r||!s||!d)return undefined;
+    const rows=d.devices.filter(x=>s.targets[x.key]?.state==="on");
+    if(!rows.length||rows.some(x=>!x.binding||!this.bindingValid(x)))return undefined;
+    const targets=rows.map(x=>({id:x.binding!.id,entity_id:x.binding!.entity_id,nominal:r.targets[x.key]?.nominal,status:r.targets[x.key]?.status}));
+    if(targets.some(t=>!t.nominal||!["projected","preview_only"].includes(t.status??"")))return undefined;
+    return targets.map(({id,entity_id,nominal})=>({id,entity_id,nominal:nominal!}));
+  }
+  private stage(mode:DraftSeed["mode"]){
+    const targets=this.seedTargets;if(this.disabled||!targets||!this.scene)return;
+    const detail:DraftSeed={instance:this.instanceId,revision:this.baseRevision,name:this.scene.name,mode,targets};
+    this.dispatchEvent(new CustomEvent("scene-draft-seed",{detail,bubbles:true,composed:true}));
+  }
   private field(key:string,t:Target,field:string,label:string,min:number,max:number,step:number,index?:number){
     const v=index===undefined?t?.[field]:(t?.[field] as unknown[])?.[index];
     return html`<label>${label}<input aria-label=${key+" "+label} type="number" min=${min} max=${max} step=${step} .value=${v==null?"":String(v)}
@@ -194,6 +209,7 @@ export class LightCadenceSceneDrafts extends LitElement{
           <button ?disabled=${this.disabled} @click=${()=>this.load(this.selectedId)}>Discard draft edits / reload</button>
           <button ?disabled=${locked||this.dirty||!this.selectedId} @click=${()=>this.save(true)}>Delete inactive draft</button></div>
           ${r?html`<p role="status">${r.complete?"Complete native proposal":"Incomplete or nominal-only proposal"} — hardware not qualified. Inspect original and edited targets on the saved floor.</p><p role="status">${r.comparison_ready?"Both A/B sides compatible with declared native limits — no comparison started.":"Physical A/B not established — inspect per-light reasons. Visual floor comparison remains read-only."}</p>`:nothing}
+          ${r?html`<p>Prepare a separate effect using reviewed nominal ON goals only. OFF and unchanged targets remain in the original draft and are not included in the show. No calibrated command is copied back into the renderer.</p><button ?disabled=${locked||!this.seedTargets} @click=${()=>this.stage("layered")}>Replace effect editor with ON goals</button><button ?disabled=${locked||!this.seedTargets} @click=${()=>this.stage("timeline")}>Replace timeline with ON goals</button>`:nothing}
           <label>Show scene lights<select aria-label="Show scene lights" .value=${this.deviceFilter} @change=${(e:Event)=>this.deviceFilter=(e.target as HTMLSelectElement).value}><option value="all">All lights</option><option value="changed">Changed targets</option><option value="unresolved">Unresolved or stale bindings</option></select></label>
           <p role="status">${this.visibleDevices(d,s).length} of ${d.devices.length} lights shown · ${d.devices.filter(x=>this.changed(s,x.key)).length} edited targets. Review and save always include the full matrix.</p>
           ${this.visibleDevices(d,s).map(device=>{const t=s.targets[device.key],m=mode(t),result=r?.targets[device.key];return html`<article><h3 class="identity">${device.entity_id}</h3>

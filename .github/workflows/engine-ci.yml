@@ -76,6 +76,17 @@ jobs:
         run: python3 -m compileall -q engine custom_components tests
       - name: Original engine and loopback HTTP positive and negative regressions
         run: docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 --cap-drop ALL -v "$PWD/tests:/app/tests:ro" lightcadence-ci python -m unittest discover -s tests -v
+      - name: Integrated standalone synthetic workbench browser and engine
+        run: |
+          docker build --build-arg ENGINE_IMAGE=lightcadence-ci -f deployment/Dockerfile.workbench -t lightcadence-workbench-ci .
+          name="lightcadence-workbench-${GITHUB_RUN_ID}"
+          volume="${name}-data"
+          docker volume create "$volume"
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true; docker volume rm "$volume" >/dev/null 2>&1 || true' EXIT
+          docker run -d --name "$name" --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 -p 127.0.0.1:17843:17843 --mount type=volume,source="$volume",target=/workbench-data lightcadence-workbench-ci
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:17843/ >/dev/null && break; sleep 1; done
+          curl -fsS http://127.0.0.1:17843/ >/dev/null
+          (cd frontend && node --test test/workbench.test.mjs)
       - name: Pull versioned official HA runtime
         run: |
           docker pull ghcr.io/home-assistant/home-assistant:2026.11.2@sha256:493a07e8f6530fc640223f4a0a5248f20a61ca2f718bb1d31efbf08a2c5ea28f

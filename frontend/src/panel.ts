@@ -4,7 +4,7 @@ import "./floorplan";
 import "./timeline";
 import "./calibration";
 import "./scene-drafts";
-import type {DraftValue,DraftRow,DraftReview,SceneDraftCommand,LightCadenceSceneDrafts} from "./scene-drafts";
+import type {DraftValue,DraftRow,DraftReview,DraftSeed,SceneDraftCommand,LightCadenceSceneDrafts} from "./scene-drafts";
 import type {CalibrationCommand, CalibrationRow, CalibrationDraft, Projection, Coverage} from "./calibration";
 import {validTiming} from "./timeline";
 import type {Track,Timing} from "./timeline";
@@ -13,7 +13,7 @@ import type {Plan,SpatialPath,SceneReview} from "./floorplan";
 type HA = { callWS<T>(message: Record<string, unknown>): Promise<T> };
 type Light = {id: string; entity_id: string; name: string; area_id: string | null; available: boolean; transport?: {kind:string;interval_seconds:number;white_kelvin?:number;ct_min_kelvin?:number;ct_max_kelvin?:number}|null; observation?: {source: "ha_cache"; status: string; power: boolean | null; color_mode: string | null; rgb: number[] | null; brightness: number | null; kelvin?:number|null;hs?:number[]|null}};
 type Enrollment = {id:string;entity_id:string|null;name:string|null;status:string;shared_ha_device:boolean;observation?:Light["observation"]|null};
-type Catalog = {schema_version: 1; entries: string[]; lights: Light[]; physical_output_enabled: boolean; enrollment?:Enrollment[]; spatial_lights?:Light[]};
+type Catalog = {simulation_only?:boolean;schema_version: 1; entries: string[]; lights: Light[]; physical_output_enabled: boolean; enrollment?:Enrollment[]; spatial_lights?:Light[]};
 type MixState={master:number;groups:{gain:number;muted:boolean;solo:boolean}[]};
 type Session = {generation?:number;comparison?:{reference:string|null;variant?:"A"|"B";targets:Record<string,RGB>};scene_origin?:{scene_id:string;scene_revision:number;scene_name:string};mix?:MixState;timeline?:{beat?:number;duration_beats?:number;markers?:{name:string;time:number;seconds:number}[];duration:number;playhead:number;ended:boolean;loop:boolean;paused?:boolean;auto_end?:boolean;ending?:boolean};id: string; zone_id: string; phase: string; revision: number; devices: string[]; effect: {kind: string; audio_source?:string;tracks?:{name:string}[];layers?:{effect:{kind:string}}[]}};
 type RGB = {red: number; green: number; blue: number; brightness: number; kelvin?:number};
@@ -37,7 +37,7 @@ type Library={scene_drafts?:DraftRow[];calibrations?:CalibrationRow[];calibratio
 type LibraryCommand={op:"library_save"|"library_delete";instance_id:string;revision:number;kind:"zones"|"scenes"|"floorplans";id:string|null;value:Record<string,unknown>|null;identity_review?:{id:string;entity_id:string}[]};
 type CommunicationBudget={window_seconds:number;native_device_limit:number;native_connection_limit:number;local_limit:number;external_reserve:number;external_traffic_observed:false;control_headroom:number;continuous_limit:number;attempts:number;reserved:number;remaining:number;rejected:number};
 type TransportMetrics={submitted:number;deduplicated:number;safety_blocked:number;errors:number;prepare_errors:number;stop_unconfirmed:number;cleanup_errors:number;queued:number;discarded:number;in_flight:number;sample_count:number;sample_capacity:number;latency_p50_ms:number|null;latency_p95_ms:number|null;latency_p99_ms:number|null;queue_age_p95_ms:number|null;jitter_p95_ms:number|null};
-type Snapshot = {prepared_scene_draft?:DraftValue;scene_draft_review?:DraftReview;communication_budgets?:Record<string,CommunicationBudget>;saved_scene_review?:SavedReview;calibration_coverage?:Coverage;transport_metrics?:Record<string,TransportMetrics>;transport_status?:Record<string,{session_id:string;generation:number;outcome:string;sequence?:number|null}>;calibration_projection?:Projection;calibration_bindings?:Record<string,{model:string;firmware:string;transport:string}>;library?:Library;audio_sources?:AudioSource[];recovery_required?:Recovery[]; recovery_journal_fault?:boolean; schema_version: 1; instance_id: string; output_mode: "preview" | "physical_candidate"; physical_output_enabled: boolean; hardware_qualified?: boolean; enrolled_devices?: string[]; manual_result?: "confirmed" | "unconfirmed"; sessions: Session[]; targets: Record<string, {target: RGB}>};
+type Snapshot = {simulation_only?:boolean;prepared_scene_draft?:DraftValue;scene_draft_review?:DraftReview;communication_budgets?:Record<string,CommunicationBudget>;saved_scene_review?:SavedReview;calibration_coverage?:Coverage;transport_metrics?:Record<string,TransportMetrics>;transport_status?:Record<string,{session_id:string;generation:number;outcome:string;sequence?:number|null}>;calibration_projection?:Projection;calibration_bindings?:Record<string,{model:string;firmware:string;transport:string}>;library?:Library;audio_sources?:AudioSource[];recovery_required?:Recovery[]; recovery_journal_fault?:boolean; schema_version: 1; instance_id: string; output_mode: "preview" | "physical_candidate"; physical_output_enabled: boolean; hardware_qualified?: boolean; enrolled_devices?: string[]; manual_result?: "confirmed" | "unconfirmed"; sessions: Session[]; targets: Record<string, {target: RGB}>};
 type StopPolicy = "restore" | "hold" | "off";
 type Start = {stop_policy?: StopPolicy; instance_id?: string; op: "start"; request_id: string; zone_id: string; devices: string[]; positions?:Record<string,number>; effect: Timing & {kind: string; period_seconds: number; brightness: number; color?:number[];width?:number;kelvin?:number;audio_source?:string;layers?:Layer[];tracks?:Track[];loop?:boolean;auto_end?:boolean}};
 type Manual = {instance_id: string; op: "manual_set"; request_id: string; device_id: string; state: {power: true; brightness_pct: number} & ({rgb:number[]}|{kelvin:number})} | {instance_id: string; op: "manual_off"; request_id: string; device_id: string};
@@ -134,6 +134,21 @@ class LightCadencePanel extends LitElement {
   private sampleAttributes(t?:RGB):Record<string,unknown>|undefined{if(!t)return undefined;if(t.brightness===0||Math.max(t.red,t.green,t.blue)===0)return {state:"dark"};return {state:"on",brightness:Math.round(t.brightness*255),...(t.kelvin!==undefined?{color_temp_kelvin:t.kelvin}:{rgb_color:[t.red,t.green,t.blue].map(v=>Math.round(255*(v<=.0031308?12.92*v:1.055*v**(1/2.4)-.055)))})};}
   private get spatialReview():SceneReview|undefined{if(this.reviewSource==="draft"){const r=this.draftSpatialReview,s=this.snapshot;return this.online&&r&&s&&r.instance===s.instance_id&&r.revision===s.library?.revision&&!s.library?.fault&&Object.entries(r.bindings??{}).every(([id,entity])=>(this.catalog?.spatial_lights??this.catalog?.lights??[]).some(l=>l.id===id&&l.entity_id===entity))?r:undefined;}if(this.reviewSource==="saved"){const r=this.currentSavedReview;if(!r)return undefined;return {name:r.scene_name+" · "+r.elapsed+" s",revision:r.library_revision,instance:r.instance_id,complete:r.sample_clear,sample:true,rows:Object.fromEntries(Object.entries(r.targets).map(([id,row])=>[id,{original:this.sampleAttributes(row.nominal)!,corrected:row.status==="blocked"?undefined:this.sampleAttributes(row.corrected),status:row.status,reason:row.reason}]))};}const item=this.nativeInspection,p=this.nativeProjection,s=this.snapshot,f=this.nativeFence;if(!this.online||!item||!p||!s?.library||s.library.fault||!f||p.fingerprint!==item.fingerprint||p.instance_id!==s.instance_id||p.revision!==s.library.revision||f.instance!==s.instance_id||f.revision!==s.library.revision)return undefined;return {name:item.name,revision:p.revision,instance:p.instance_id,complete:p.complete,rows:Object.fromEntries((item.projection_targets??[]).map(t=>{const r=p.targets[t.device_id];return [t.device_id,{original:t.original,corrected:r?.ha,status:r?.status??"blocked",reason:r?.reason,comparisonBlocked:r?.comparison_blocked,offSupported:r?.off_comparison_supported}];}))};}
   private stageFloorCalibration(e:CustomEvent<{device:string;instance:string;revision:number}>){const v=e.detail,s=this.snapshot;if(!this.online||this.busy||this.pendingStart||this.pendingManual||!s?.physical_output_enabled||s.library?.fault||v.instance!==s.instance_id||v.revision!==s.library?.revision||!s.calibration_bindings?.[v.device]||!this.controlLights.some(l=>l.id===v.device&&l.available))return;this.floorSelection={...v};this.calibrationOpen=true;}
+  private stageDraftSeed(e:CustomEvent<DraftSeed>){
+    const v=e.detail,s=this.snapshot,lib=s?.library;
+    if(!this.online||this.busy||this.pendingStart||this.pendingManual||!lib||lib.fault||v.instance!==s?.instance_id||v.revision!==lib.revision||!v.targets.length)return;
+    const ids=v.targets.map(t=>t.id);
+    if(new Set(ids).size!==ids.length||!v.targets.every(t=>this.controlLights.some(l=>l.id===t.id&&l.entity_id===t.entity_id)))return;
+    if(!v.targets.every(({nominal:n})=>[n.red,n.green,n.blue,n.brightness].every(x=>Number.isFinite(x)&&x>=0&&x<=1)&&n.brightness>0&&(n.kelvin===undefined||this.validKelvin(n.kelvin))))return;
+    const leaves=v.targets.map(({id,nominal:n})=>({id,effect:{kind:n.kelvin===undefined?"static":"white",period_seconds:4,brightness:n.brightness,color:n.kelvin===undefined?[n.red,n.green,n.blue]:[1,1,1],width:.25,...(n.kelvin===undefined?{}:{kelvin:n.kelvin})}}));
+    const matches=lib.zones.filter(z=>z.devices.length===ids.length&&z.devices.every((id,i)=>id===ids[i]));
+    this.chosen=ids;this.selectedZone=matches.length===1?matches[0].id:"";this.zone=matches.length===1?matches[0].name:v.name+" ON goals";
+    this.selectedScene="";this.sceneName=v.name+" "+v.mode;this.loadedLibraryRevision=lib.revision;this.spatialPath="";this.effect=v.mode;
+    this.period=4;this.brightness=1;this.effectColor=[1,1,1];this.effectWidth=.25;this.audioSource="";this.timing={};this.timelineLoop=true;this.timelineAutoEnd=false;
+    this.layers=v.mode==="layered"?leaves.map(x=>({effect:x.effect,opacity:1,blend:"over",devices:[x.id]})):[];
+    this.tracks=v.mode==="timeline"?leaves.map(x=>({name:this.name(x.id),devices:[x.id],clips:[{start:0,duration:4,fade_in:0,fade_out:0,layer:{effect:x.effect,opacity:1,blend:"over"},keyframes:[]}]})):[];
+    this.status=matches.length===1?"Nominal ON goals prepared — no show started or saved.":"Nominal ON goals prepared — save a new zone before saving the effect.";
+  }
   private selectFloor(e:CustomEvent<{devices:string[];zone_id:string|null;name:string}>){
     if(this.busy||!this.online||this.pendingStart||this.pendingManual)return;
     const d=e.detail;
@@ -160,7 +175,7 @@ class LightCadencePanel extends LitElement {
   }
   private accept(s: Snapshot) {
     const physical=this.catalog?.physical_output_enabled===true;
-    if(s.schema_version!==1 || s.output_mode!==(physical?"physical_candidate":"preview") || s.physical_output_enabled!==physical || (physical && (s.hardware_qualified!==false || !Array.isArray(s.enrolled_devices)))) throw new Error("incompatible engine API");
+    if((s.simulation_only===true)!==(this.catalog?.simulation_only===true)||s.schema_version!==1 || s.output_mode!==(physical?"physical_candidate":"preview") || s.physical_output_enabled!==physical || (physical && (s.hardware_qualified!==false || !Array.isArray(s.enrolled_devices)))) throw new Error("incompatible engine API");
     if(this.snapshot && this.snapshot.instance_id!==s.instance_id) {this.pendingStart=undefined;this.pendingManual=undefined;this.nativeInspection=undefined;this.nativeFence=undefined;}
     this.snapshot=s;
     const allowed=new Set(this.controlLights.map(l=>l.id));
@@ -183,7 +198,7 @@ class LightCadencePanel extends LitElement {
       const state=await this.hass.callWS<Snapshot>({type:"lightcadence/state",entry_id:this.entry});
       if(epoch!==this.epoch) return;
       this.accept(state);
-      if(!this.online) this.status=state.physical_output_enabled?"Connected · hardware candidate (unqualified)":"Connected · preview only";
+      if(!this.online) this.status=state.simulation_only?"Connected · synthetic workbench":state.physical_output_enabled?"Connected · hardware candidate (unqualified)":"Connected · preview only";
       this.online=true;
     } catch(error) {
       if(epoch===this.epoch) {this.online=false; this.entry=undefined; this.status=explain(error);}
@@ -225,13 +240,23 @@ class LightCadencePanel extends LitElement {
       const command=physical?{...payload,instance_id:payload.instance_id??this.snapshot?.instance_id}:payload;
       const state=await this.hass.callWS<Snapshot>({type:physical?"lightcadence/physical":"lightcadence/preview",entry_id:this.entry,payload:command});
       if(epoch!==this.epoch) return;
+      const previous=this.snapshot?.library;
       this.accept(state);
       if(payload.op==="calibration_project")this.calibrationProjection=state.calibration_projection;
       if(payload.op==="scene_review")this.savedReview=state.saved_scene_review;
       if(payload.op==="scene_draft_prepare"||payload.op==="scene_draft_review"||((payload.op==="library_save"||payload.op==="library_delete")&&payload.kind==="scene_drafts"))(this.renderRoot.querySelector("lightcadence-scene-drafts") as LightCadenceSceneDrafts|null)?.confirmed(payload,state);
       if((payload.op==="library_save"||payload.op==="library_delete")&&(payload.kind==="calibrations"||payload.kind==="calibration_drafts")){(this.renderRoot.querySelector("lightcadence-calibration") as (HTMLElement & {confirmed:(command:CalibrationCommand,s:Snapshot)=>void})|null)?.confirmed(payload,state);}
       if((payload.op==="library_save"||payload.op==="library_delete")&&payload.kind==="floorplans"){(this.renderRoot.querySelector("lightcadence-floorplan") as (HTMLElement & {confirmed:()=>void})|null)?.confirmed();}
-      if(payload.op==="library_save"||payload.op==="library_delete"){this.spatialPath="";this.selectedZone="";this.selectedScene="";this.loadedLibraryRevision=-1;}
+      if(payload.op==="library_save"||payload.op==="library_delete"){
+        this.spatialPath="";this.selectedZone="";this.selectedScene="";this.loadedLibraryRevision=-1;
+        if(payload.op==="library_save"&&state.library&&previous&&(payload.kind==="zones"||payload.kind==="scenes")){
+          const rows=state.library[payload.kind],before=previous[payload.kind];
+          const added=rows.filter(r=>!before.some(b=>b.id===r.id));
+          const id=payload.id??(added.length===1?added[0].id:undefined);
+          if(payload.kind==="zones"&&id)this.loadZone(id);
+          if(payload.kind==="scenes"&&id){const saved=state.library.scenes.find(r=>r.id===id);if(saved){this.selectedZone=saved.zone_id;this.selectedScene=saved.id;this.loadedLibraryRevision=state.library.revision;}}
+        }
+      }
       if(payload.op==="start") this.pendingStart=undefined;
       if(manual) this.pendingManual=undefined;
       if(payload.op==="start") {this.chosen=[]; this.zone="";}
@@ -412,6 +437,7 @@ class LightCadencePanel extends LitElement {
   render() {
     const white=this.catalog?.lights.find(l=>l.id===this.manualDevice)?.transport;
     const physical=this.catalog?.physical_output_enabled===true;
+    const simulated=this.catalog?.simulation_only===true;
     const enrollment=this.catalog?.enrollment;
     const enrollmentIssues=enrollment?.filter(r=>r.status!=="registered"||r.shared_ha_device)??[];
     const active=this.snapshot?.sessions.filter(s=>s.phase!=="stopped")??[];
@@ -428,8 +454,8 @@ class LightCadencePanel extends LitElement {
     const validScene=this.validWhite()&&this.validTargetMasks(lib?.zones.find(z=>z.id===this.selectedZone)?.devices??[])&&(this.effect!=="timeline"||this.validTimeline())&&(this.effect!=="layered"||this.validLayers())&&!!this.sceneName.trim()&&!!lib?.zones.some(z=>z.id===this.selectedZone)&&Number.isFinite(this.period)&&this.period>0&&Number.isFinite(this.brightness)&&this.brightness>=0&&this.brightness<=1;
     return html`
       <main>
-        <header><div><h1>LightCadence</h1><p>${physical?"Hardware test workspace":"Live preview workspace"}</p></div><span class="badge" data-connected=${this.online?"yes":"no"}>${this.online?"Connected":"Disconnected"}</span></header>
-        <p class="notice">${physical?"Hardware candidate — real lamp commands are enabled for enrolled devices only. Not hardware-qualified. Use explicit LightCadence HA actions for cooperating automations. Ordinary light services and Google Home are not intercepted. Colours are targets, not optical feedback.":"Preview only — no physical lamps are controlled. Colours below are engine targets, not device feedback."}</p>
+        <header><div><h1>LightCadence</h1><p>${simulated?"Synthetic local workbench":physical?"Hardware test workspace":"Live preview workspace"}</p></div><span class="badge" data-connected=${this.online?"yes":"no"}>${this.online?"Connected":"Disconnected"}</span></header>
+        <p class="notice">${simulated?"SIMULATION ONLY — no HA connection, real devices, hardware measurements or optical feedback. All lamps, calibration values and transport timings are synthetic. Do not reuse this library in a real installation.":physical?"Hardware candidate — real lamp commands are enabled for enrolled devices only. Not hardware-qualified. Use explicit LightCadence HA actions for cooperating automations. Ordinary light services and Google Home are not intercepted. Colours are targets, not optical feedback.":"Preview only — no physical lamps are controlled. Colours below are engine targets, not device feedback."}</p>
         <div class="toolbar"><p role="status" aria-live="polite">${this.status}</p><button @click=${()=>this.refresh(true)} ?disabled=${this.busy}>Refresh</button></div>
         ${physical&&enrollment?html`<details><summary>Enrollment diagnostics · ${enrollment.length} enrolled · ${enrollmentIssues.length} need review</summary>
           <p>Read-only HA registry and cached light state, as of the last full refresh. Refresh to inspect changes. No live LAN probe or optical confirmation. Shared HA devices may represent independent channels; verify their physical identity before enrollment.</p>
@@ -471,7 +497,7 @@ class LightCadencePanel extends LitElement {
             <h3>Lamps · ${this.chosen.length} selected</h3>
             ${this.relatedLights.size?html`<p>Related light entities are represented with their primary device on the floor, not as separate show targets.</p>`:nothing}
             ${this.controlLights.length?this.controlLights.map(l=>html`<label class="lamp"><input type="checkbox" .checked=${this.chosen.includes(l.id)} ?disabled=${formLocked||blocked.has(l.id)||(locked.has(l.id)&&!this.chosen.includes(l.id))} @change=${(e:Event)=>this.toggle(l.id,(e.target as HTMLInputElement).checked)}><span>${l.name}<small>${l.entity_id} · ${blocked.has(l.id)?"Recovery required":locked.has(l.id)?(physical?"In show":"In preview"):l.available?"Available":"Unavailable in HA"}</small><small>${observationLabel(l)}</small>${l.transport?html`<small>${l.transport.kind==="tuya_v35"?"Tuya LAN 3.5":l.transport.kind==="yeelight_tcp"?"Normal Yeelight TCP":"Chroma V2 UDP"} · ${l.transport.interval_seconds}s cadence${l.transport.white_kelvin!==undefined?` · White only ${l.transport.white_kelvin} K`:""}</small>`:nothing}</span></label>`):html`<p>No registered lights available.</p>`}
-            <button class="primary" ?disabled=${!this.online||this.busy||fault||this.chosen.some(id=>blocked.has(id))||(!this.pendingStart&&(!this.zone.trim()||!this.chosen.length||this.chosen.some(id=>locked.has(id))||!(this.period>0)||!this.validWhite()||(this.needsAudio()&&!sources.some(s=>s.id===this.audioSource))||(this.effect==="layered"&&!this.validLayers())||(this.effect==="timeline"&&!this.validTimeline())))} @click=${()=>this.start()}>${this.pendingStart?"Retry same start":physical?"Start hardware test":"Start preview"}</button>
+            <button class="primary" ?disabled=${!this.online||this.busy||fault||this.chosen.some(id=>blocked.has(id))||(!this.pendingStart&&(!this.zone.trim()||!this.chosen.length||this.chosen.some(id=>locked.has(id))||!(this.period>0)||!this.validWhite()||(this.needsAudio()&&!sources.some(s=>s.id===this.audioSource))||(this.effect==="layered"&&!this.validLayers())||(this.effect==="timeline"&&!this.validTimeline())))} @click=${()=>this.start()}>${this.pendingStart?"Retry same start":simulated?"Start simulated show":physical?"Start hardware test":"Start preview"}</button>
             ${this.pendingStart&&!this.busy?html`<button @click=${()=>{this.pendingStart=undefined;this.status="Start retry cleared; refresh server state before a new start.";void this.refresh(true);this.requestUpdate();}}>Clear retry</button>`:nothing}
           </section>
           <div class="right-stack">
@@ -487,8 +513,8 @@ class LightCadencePanel extends LitElement {
             <button ?disabled=${libraryLocked||!validScene||!this.selectedScene} @click=${()=>this.libraryWrite("scenes")}>Update scene</button>
             <button ?disabled=${libraryLocked||!this.selectedScene} @click=${()=>this.libraryWrite("scenes",true)}>Delete scene</button>
             ${lib.scenes.find(s=>s.id===this.selectedScene)?.ha_source?html`<p>Imported from a native HA scene — independent copy, not synchronized.</p>`:nothing}
-            ${this.renderNativeImport(libraryLocked)}
-            ${lib.scene_drafts?html`<lightcadence-scene-drafts .library=${lib} .lights=${this.catalog?.spatial_lights??this.catalog?.lights??[]} .enrolled=${this.snapshot?.enrolled_devices??[]} .instanceId=${this.snapshot?.instance_id??""} .physical=${physical} .disabled=${libraryLocked} @scene-draft-command=${(e:CustomEvent<SceneDraftCommand>)=>this.send(e.detail)} @scene-draft-spatial=${(e:CustomEvent<SceneReview|undefined>)=>{this.draftSpatialReview=e.detail;if(e.detail)this.reviewSource="draft";}} @scene-draft-calibration=${(e:CustomEvent<{device:string;instance:string;revision:number}>)=>this.stageFloorCalibration(e)}></lightcadence-scene-drafts>`:nothing}
+            ${simulated?html`<p>Native HA scene access is not available in this standalone simulation.</p>`:this.renderNativeImport(libraryLocked)}
+            ${lib.scene_drafts?html`<lightcadence-scene-drafts .library=${lib} .lights=${this.catalog?.spatial_lights??this.catalog?.lights??[]} .enrolled=${this.snapshot?.enrolled_devices??[]} .instanceId=${this.snapshot?.instance_id??""} .physical=${physical} .disabled=${libraryLocked} @scene-draft-command=${(e:CustomEvent<SceneDraftCommand>)=>this.send(e.detail)} @scene-draft-spatial=${(e:CustomEvent<SceneReview|undefined>)=>{this.draftSpatialReview=e.detail;if(e.detail)this.reviewSource="draft";}} @scene-draft-seed=${(e:CustomEvent<DraftSeed>)=>this.stageDraftSeed(e)} @scene-draft-calibration=${(e:CustomEvent<{device:string;instance:string;revision:number}>)=>this.stageFloorCalibration(e)}></lightcadence-scene-drafts>`:nothing}
             ${physical&&this.selectedScene?this.renderSavedReview(libraryLocked):nothing}
             ${this.selectedScene?html`<p>HA automation scene UUID: <code style="overflow-wrap:anywhere">${this.selectedScene}</code></p><p>Use LightCadence start_scene and stop_scene actions for saved-scene automation. Panel quick starts use the current editor settings.</p>`:nothing}
           </section>`:nothing}

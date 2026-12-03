@@ -60,11 +60,11 @@ def read_bindings(path):
     tuya = []
     for item in raw["devices"]:
         fields(item, ("ha_registry_id", "model", "firmware", "host", "interval", "lan_id"),
-               ("chroma_port", "tcp_port", "discovery_port", "transport", "white_kelvin", "ct_min_kelvin", "ct_max_kelvin", "tuya"))
+               ("chroma_port", "tcp_port", "discovery_port", "transport", "white_kelvin", "ct_min_kelvin", "ct_max_kelvin", "tuya", "external_reserve_per_minute"))
         # One stable registry identity in the engine and HA, not an IP or entity_id.
         transport = item.get("transport", "chroma_v2")
         if transport == "tuya_v35":
-            if set(item) & {"chroma_port", "discovery_port", "white_kelvin", "ct_min_kelvin", "ct_max_kelvin"}:
+            if set(item) & {"chroma_port", "discovery_port", "white_kelvin", "ct_min_kelvin", "ct_max_kelvin", "external_reserve_per_minute"}:
                 raise ValueError("Tuya profile must not configure Yeelight endpoints or CT")
             settings = fields(item.get("tuya"), ("local_key", "power_dp", "mode_dp", "colour_dp"))
             p = ChromaProfile(item["ha_registry_id"], item["ha_registry_id"], item["model"],
@@ -82,7 +82,7 @@ def read_bindings(path):
                           item["firmware"], item["host"], item["interval"], port, transport,
                           item.get("white_kelvin"), item.get("ct_min_kelvin"), item.get("ct_max_kelvin"))
         bindings.append(LanBinding(p, item["lan_id"], item.get("tcp_port", 55443),
-                                   item.get("discovery_port", 1982)))
+                                   item.get("discovery_port", 1982), item.get("external_reserve_per_minute",0)))
     # Stable device/registry, model, firmware and protocol identity, not IP.
     keys = {b.profile.device_id: hashlib.sha256(json.dumps(
         [b.profile.ha_registry_id, b.profile.model, b.profile.firmware, b.lan_id.lower()],

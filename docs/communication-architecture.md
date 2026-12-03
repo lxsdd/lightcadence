@@ -73,3 +73,27 @@ samples. Lifetime counts and maximum remain distinct from the recent window.
 The authenticated panel renders a read-only collapsed diagnostics section using
 the existing state response, with no additional polling or device I/O. These
 statistics are transport timings, not optical performance or loss estimates.
+
+
+## Shared local normal-TCP command budget
+
+Every Yeelight binding shares one process-local rolling 60-second ledger across
+its state authority (including Chroma state reads/restore) and normal TCP
+streaming connection. Native cap 144 device-wide and the existing 60-message
+streaming connection limit are independent. Each state transaction reserves
+its maximum command count before discovery; actual native attempts, including
+failed/uncertain writes, consume capacity; unused reservation is released.
+Normal streaming leaves five commands of headroom (fresh snapshot, up to three
+restore transaction commands, independent readback). Admission checks capacity
+for snapshot and restore, plus one-shot OFF work if selected; manual admission
+checks five slots before detaching. State transactions can still exhaust the
+budget; an unconfirmed restore retains the existing lease/recovery behavior.
+No automatic retries, reconnects or quota evasion. Local reserve denial is not
+a wire failure. The optional owner-local Yeelight binding field
+`external_reserve_per_minute` is an integer 0..139 (default 0, not a measured HA
+reserve). This subtracts explicit capacity from the native cap; it is not
+measurement or coordination of external HA clients. The panel exposes usage,
+headroom and denials using its existing state snapshot, without device polls.
+The rolling history is process-local and lost on restart; firmware quota
+windows and other writers are not known. No claim of actual device-wide
+compliance, external traffic reservation or optical acceptance.

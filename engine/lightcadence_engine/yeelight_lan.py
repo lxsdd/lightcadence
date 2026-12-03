@@ -6,13 +6,14 @@ network scans, cache fallback, speculative retries or per-frame TCP operations.
 Default deployment remains preview-only.
 """
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from collections import deque
 from dataclasses import dataclass, replace
 import json
 from math import isfinite
 import re
 import socket
+from time import monotonic
 
 from .chroma import ChromaV2Adapter, _srgb, _unique_pairs, scene_parameters
 from .calibration import native_ct_command
@@ -24,10 +25,78 @@ from .sessions import DeviceState
 _SEARCH = b'M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1982\r\nMAN: "ssdp:discover"\r\nST: wifi_bulb\r\n\r\n'
 _PROPERTIES = ["power", "bright", "rgb", "color_mode", "flowing", "music_on"]
 _ID = re.compile(r"0x[0-9a-fA-F]{1,16}")
+# Public normal-LAN quota; max restore sequence = fresh read + transaction
+# (read, set_scene, set_power) + independent verification read.
+DEVICE_TCP_LIMIT = 144
+CONNECTION_TCP_LIMIT = 60
+CONTROL_HEADROOM = 5
 
 
 class LanStateError(OSError):
     """Safe error without device-provided content, addresses or identifiers."""
+
+
+class NativeCommandBudget:
+    """One bounded rolling TCP attempt ledger per explicitly bound device.
+
+    Reserve an entire state transaction before I/O, charge actual attempts
+    (including uncertain delivery), release only unused capacity. Continuous
+    output leaves room for the original worst-case restore path.
+    """
+    def __init__(self, external_reserve, clock=monotonic):
+        if type(external_reserve) is not int or not 0 <= external_reserve <= DEVICE_TCP_LIMIT-CONTROL_HEADROOM:
+            raise ValueError("invalid explicit external TCP reserve")
+        self.external_reserve = external_reserve
+        self.clock = clock
+        self.attempts = deque()
+        self.reserved = 0
+        self.rejected = 0
+
+    @property
+    def limit(self):
+        return DEVICE_TCP_LIMIT-self.external_reserve
+
+    def _prune(self):
+        now = self.clock()
+        while self.attempts and now-self.attempts[0] >= 60.:
+            self.attempts.popleft()
+        return now
+
+    def require(self, count, *, continuous=False):
+        self._prune()
+        limit = self.limit-(CONTROL_HEADROOM if continuous else 0)
+        if len(self.attempts)+self.reserved+count > limit:
+            self.rejected += 1
+            raise LanStateError("local aggregate TCP command budget exhausted")
+
+    @contextmanager
+    def reserve(self, count, *, continuous=False):
+        self.require(count,continuous=continuous)
+        remaining = count
+        self.reserved += count
+        def consume():
+            nonlocal remaining
+            if remaining <= 0:
+                raise LanStateError("native transaction exceeded its reservation")
+            now = self._prune()
+            self.attempts.append(now)
+            self.reserved -= 1
+            remaining -= 1
+        try:
+            yield consume
+        finally:
+            self.reserved -= remaining
+
+    def snapshot(self):
+        self._prune()
+        return {"window_seconds":60,"native_device_limit":DEVICE_TCP_LIMIT,
+                "native_connection_limit":CONNECTION_TCP_LIMIT,
+                "local_limit":self.limit,"external_reserve":self.external_reserve,
+                "external_traffic_observed":False,"control_headroom":CONTROL_HEADROOM,
+                "continuous_limit":self.limit-CONTROL_HEADROOM,
+                "attempts":len(self.attempts),"reserved":self.reserved,
+                "remaining":self.limit-len(self.attempts)-self.reserved,
+                "rejected":self.rejected}
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +105,7 @@ class LanBinding:
     lan_id: str
     tcp_port: int = 55443
     discovery_port: int = 1982
+    external_reserve_per_minute: int = 0
 
     def __post_init__(self):
         if (not isinstance(self.profile, ChromaProfile)
@@ -44,6 +114,8 @@ class LanBinding:
             raise ValueError("explicit Yeelight protocol identity required")
         if self.profile.transport == "yeelight_tcp" and self.profile.port != self.tcp_port:
             raise ValueError("TCP output endpoint must match the state binding")
+        if type(self.external_reserve_per_minute) is not int or not 0 <= self.external_reserve_per_minute <= DEVICE_TCP_LIMIT-CONTROL_HEADROOM:
+            raise ValueError("invalid explicit external TCP reserve")
         for port in (self.tcp_port, self.discovery_port):
             ChromaV2Adapter(self.profile.device_id, self.profile.host, port)
 
@@ -120,11 +192,14 @@ def _capabilities(raw, binding):
 
 
 class _Connection:
-    def __init__(self, reader, writer):
+    def __init__(self, reader, writer, before_call=None):
         self.reader, self.writer = reader, writer
         self.request_id = 0
+        self.before_call = before_call
 
     async def call(self, method, params):
+        if self.before_call is not None:
+            self.before_call()
         self.request_id += 1
         data = {"id": self.request_id, "method": method, "params": params}
         self.writer.write(json.dumps(data, separators=(",", ":")).encode("ascii") + b"\r\n")
@@ -182,7 +257,7 @@ class YeelightLanStatePort:
     and spoofing remain possible; hardware acceptance is separate.
     """
 
-    def __init__(self, bindings, *, timeout=2.0):
+    def __init__(self, bindings, *, timeout=2.0, clock=monotonic):
         bindings = tuple(bindings)
         if (not bindings or any(not isinstance(b, LanBinding) for b in bindings)
                 or isinstance(timeout, bool) or not isinstance(timeout, (int, float))
@@ -196,6 +271,7 @@ class YeelightLanStatePort:
         self._locks = {d: asyncio.Lock() for d in self._bindings}
         self._timeout = timeout
         self._ct_allowed = None
+        self._budgets = {b.profile.device_id:NativeCommandBudget(b.external_reserve_per_minute,clock) for b in bindings}
 
     def set_ct_guard(self, guard):
         self._ct_allowed = guard
@@ -205,6 +281,19 @@ class YeelightLanStatePort:
         if b is None or b.profile != profile:
             raise LanStateError("profile not explicitly bound")
         return b
+
+    def budget(self, profile):
+        self._binding(profile)
+        return self._budgets[profile.device_id]
+
+    def budget_snapshot(self, profile):
+        return self.budget(profile).snapshot()
+
+    def check_capacity(self, profile, operation):
+        # Admission includes the original snapshot plus a full stop/restore;
+        # OFF comparison also has one read/power/readback transaction.
+        needed = {"start":1+CONTROL_HEADROOM,"off_start":4+CONTROL_HEADROOM,"manual":CONTROL_HEADROOM}[operation]
+        self.budget(profile).require(needed)
 
     async def _probe(self, b):
         loop = asyncio.get_running_loop()
@@ -216,33 +305,34 @@ class YeelightLanStatePort:
         _capabilities(raw, b)
 
     @asynccontextmanager
-    async def _transaction(self, profile):
+    async def _transaction(self, profile, commands):
         binding = self._binding(profile)
         async with self._locks[profile.device_id]:
             try:
-                async with asyncio.timeout(self._timeout):
-                    await self._probe(binding)
-                    reader, writer = await asyncio.open_connection(
-                        profile.host, binding.tcp_port, family=socket.AF_INET, limit=8192)
-                    try:
-                        yield _Connection(reader, writer)
-                    finally:
-                        writer.close()
-                        await writer.wait_closed()
+                with self.budget(profile).reserve(commands) as consume:
+                    async with asyncio.timeout(self._timeout):
+                        await self._probe(binding)
+                        reader, writer = await asyncio.open_connection(
+                            profile.host, binding.tcp_port, family=socket.AF_INET, limit=8192)
+                        try:
+                            yield _Connection(reader, writer, consume)
+                        finally:
+                            writer.close()
+                            await writer.wait_closed()
             except (OSError, TimeoutError, ValueError) as exc:
                 if isinstance(exc, LanStateError):
                     raise
                 raise LanStateError("LAN transaction unavailable or invalid") from None
 
     async def read(self, profile):
-        async with self._transaction(profile) as conn:
+        async with self._transaction(profile,1) as conn:
             state = await conn.state(profile)
         return Observation(profile.device_id, profile.ha_registry_id, profile.model,
                            profile.firmware, "ct" if state.kelvin is not None else "rgb", state)
 
     async def power_off(self, profile, original):
         """Power only, conditional on the captured complete state; never set_scene."""
-        async with self._transaction(profile) as conn:
+        async with self._transaction(profile,2) as conn:
             current = await conn.state(profile)
             if current == replace(original,power=False):
                 return True
@@ -254,7 +344,7 @@ class YeelightLanStatePort:
     async def write(self, profile, state):
         # Reject unsupported/quantized manual targets without touching the device.
         params = _state_parameters(state, profile)
-        async with self._transaction(profile) as conn:
+        async with self._transaction(profile,3) as conn:
             current = await conn.state(profile)
             if current == state:
                 return True
@@ -338,16 +428,20 @@ class YeelightTcpOutput:
         now = self.clock()
         while self.attempts and now - self.attempts[0] >= 60.0:
             self.attempts.popleft()
-        if len(self.attempts) >= 60:
+        if len(self.attempts) >= CONNECTION_TCP_LIMIT:
             raise LanStateError("normal TCP local command quota reached")
-        self.attempts.append(now)
-        try:
-            async with asyncio.timeout(self.authority._timeout):
-                await self.connection.apply(method, params)
-        except BaseException:
-            # A failed/uncertain command is never replayed or reconnected.
-            self.close()
-            raise
+        # A local quota denial is not a failed wire write and does not close
+        # the persistent connection. An attempted wire write is never refunded.
+        with self.authority.budget(p).reserve(1,continuous=True) as consume:
+            consume()
+            self.attempts.append(now)
+            try:
+                async with asyncio.timeout(self.authority._timeout):
+                    await self.connection.apply(method, params)
+            except BaseException:
+                # A failed/uncertain command is never replayed or reconnected.
+                self.close()
+                raise
         self.last = command
         return True
 

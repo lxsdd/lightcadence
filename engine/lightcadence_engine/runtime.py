@@ -449,6 +449,9 @@ class PhysicalRuntime(PreviewRuntime):
                       device_transports=self.device_transports, calibration_bindings=self.device_bindings,
                       calibration_coverage=self.calibration_coverage(),
                       transport_metrics=self.physical.output.metrics(),
+                      communication_budgets={d:budget for d,a in self.physical._adapters.items()
+                          if callable(read_budget:=getattr(a.state_port,"budget_snapshot",None))
+                          and (budget:=read_budget(a.profile)) is not None},
                       transport_status={
                           device: asdict(status)
                           for device, status in self.physical.output.status.items()

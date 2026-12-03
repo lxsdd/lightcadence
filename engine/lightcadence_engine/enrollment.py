@@ -259,6 +259,11 @@ class PhysicalSessions:
             self.white_preflight(effect, selected)
         if comparison is None and self.effect_preflight is not None:
             self.effect_preflight(effect, selected)
+        for d in selected:
+            adapter = self._adapters[d]
+            check = getattr(adapter.state_port,"check_capacity",None)
+            if callable(check):
+                check(adapter.profile,"off_start" if d in off else "start")
         self._reserved.update(selected)
         self._pending.add(request_id)
         attempted = []
@@ -312,6 +317,10 @@ class PhysicalSessions:
         if device_id in self._reserved:
             raise Conflict({device_id: "operation_pending"})
         self._check_recovery((device_id,))
+        adapter = self._adapters[device_id]
+        check = getattr(adapter.state_port,"check_capacity",None)
+        if callable(check):
+            check(adapter.profile,"manual")
         self._reserved.add(device_id)
         try:
             owner = self.manager.owner(device_id)

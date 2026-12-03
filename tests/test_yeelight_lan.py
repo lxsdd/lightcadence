@@ -6,7 +6,7 @@ import unittest
 from engine.lightcadence_engine.enrollment import ChromaProfile
 from engine.lightcadence_engine.yeelight_lan import (
     LanBinding, LanStateError, YeelightLanStatePort, compose_lan_candidate,
-    _decode, YeelightTcpOutput,
+    _decode, YeelightTcpOutput, NativeCommandBudget,
 )
 
 
@@ -350,6 +350,48 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
         finally:
             adapter.close()
 
+    async def test_shared_budget_counts_reads_frames_and_reserves_whole_transactions(self):
+        from dataclasses import replace
+        from types import SimpleNamespace
+        from engine.lightcadence_engine.effects import LightTarget
+        binding=replace(self.tcp_binding(),external_reserve_per_minute=80)
+        now=[0.]
+        authority=YeelightLanStatePort([binding],timeout=.5,clock=lambda:now[0])
+        adapter=YeelightTcpOutput(binding.profile,authority,lambda:now[0])
+        frames=[SimpleNamespace(device_id="tcp-test",target=LightTarget(1,0,0,.5)),
+                SimpleNamespace(device_id="tcp-test",target=LightTarget(0,0,1,.5))]
+        try:
+            await adapter.acquire()
+            for i in range(59):
+                self.assertTrue(await adapter.send_frame(frames[i%2]))
+                self.assertFalse(await adapter.send_frame(frames[i%2]))
+            with self.assertRaisesRegex(LanStateError,"aggregate"):
+                await adapter.send_frame(frames[1])
+            self.assertFalse(adapter.connection.writer.is_closing())
+            self.assertEqual(len(self.commands),59)
+            for _ in range(3): await authority.read(binding.profile)
+            before=(len(self.commands),len(self.probes),self.connections)
+            # Only two slots remain; a possible three-command OFF restore
+            # must fail before discovery or the first state command.
+            with self.assertRaisesRegex(LanStateError,"aggregate"):
+                await authority.write(binding.profile,_decode("off",80,255))
+            self.assertEqual((len(self.commands),len(self.probes),self.connections),before)
+            for _ in range(2): await authority.read(binding.profile)
+            with self.assertRaises(LanStateError): await authority.read(binding.profile)
+            budget=authority.budget_snapshot(binding.profile)
+            self.assertEqual(budget["attempts"],64)
+            self.assertEqual(budget["remaining"],0)
+            self.assertEqual(budget["reserved"],0)
+            self.assertFalse(budget["external_traffic_observed"])
+            now[0]=60.
+            await adapter.send_frame(frames[1])
+            self.assertEqual(authority.budget_snapshot(binding.profile)["attempts"],1)
+            self.reject=True
+            with self.assertRaises(LanStateError): await adapter.send_frame(frames[0])
+            self.assertEqual(authority.budget_snapshot(binding.profile)["attempts"],2)
+            self.assertIsNone(adapter.connection)
+        finally: adapter.close()
+
     async def test_directed_identity_and_fresh_rgb(self):
         original = await self.port.read(self.profile)
         self.assertEqual(original.state, _decode("on", 60, 0xff0000))
@@ -505,3 +547,39 @@ class ChromaPeer(asyncio.DatagramProtocol):
             reply = {"id": msg["id"], "method": "udp_sess_token",
                      "params": {"token": "a" * 32}}
             self.transport.sendto(json.dumps(reply).encode(), addr)
+
+
+class RollingBudgetTests(unittest.TestCase):
+    def test_simulated_ten_minutes_continuous_pressure_and_control_headroom(self):
+        now=[0.]
+        budget=NativeCommandBudget(80,lambda:now[0])
+        submissions=0
+        denials=0
+        for tick in range(600*60):
+            now[0]=tick/60
+            if tick%(60*60)==0:
+                with budget.reserve(5) as consume:
+                    for _ in range(5): consume()
+            try:
+                with budget.reserve(1,continuous=True) as consume:
+                    consume()
+                    submissions+=1
+            except LanStateError:
+                denials+=1
+            self.assertLessEqual(len(budget.attempts)+budget.reserved,64)
+        self.assertGreater(submissions,0)
+        self.assertGreater(denials,0)
+        self.assertEqual(budget.reserved,0)
+        self.assertEqual(budget.rejected,denials)
+
+    def test_reservation_releases_only_unused_capacity(self):
+        budget=NativeCommandBudget(139,lambda:0.)
+        with self.assertRaises(RuntimeError):
+            with budget.reserve(5) as consume:
+                consume()
+                with self.assertRaises(LanStateError):
+                    with budget.reserve(1): pass
+                raise RuntimeError("synthetic uncertain write")
+        self.assertEqual(budget.snapshot()["attempts"],1)
+        self.assertEqual(budget.snapshot()["reserved"],0)
+        self.assertEqual(budget.snapshot()["remaining"],4)

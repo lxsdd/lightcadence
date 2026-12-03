@@ -301,6 +301,13 @@ class MixedStatePort:
     def normalize(self, profile, state):
         return self.tuya.normalize(profile, state)
 
+    def budget_snapshot(self, profile):
+        return None if profile.transport == "tuya_v35" else self.yeelight.budget_snapshot(profile)
+
+    def check_capacity(self, profile, operation):
+        if profile.transport != "tuya_v35":
+            self.yeelight.check_capacity(profile,operation)
+
     async def read(self, profile):
         return await self.port(profile).read(profile)
 

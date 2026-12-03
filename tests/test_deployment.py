@@ -51,6 +51,20 @@ class DeploymentTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 configured_runtime(self.env)
 
+    async def test_owner_local_external_reserve_is_explicit_and_no_io(self):
+        self.save({**self.document,"devices":[{**self.device,"external_reserve_per_minute":80}]})
+        with patch("socket.socket",side_effect=AssertionError("unexpected network")):
+            runtime=configured_runtime(self.env)
+            budget=runtime.state()["communication_budgets"]["synthetic"]
+            self.assertEqual(budget["local_limit"],64)
+            self.assertEqual(budget["continuous_limit"],59)
+            self.assertEqual(budget["attempts"],0)
+            self.assertFalse(budget["external_traffic_observed"])
+            await runtime.close()
+        for value in (True,-1,140,1.5,"80"):
+            self.save({**self.document,"devices":[{**self.device,"external_reserve_per_minute":value}]})
+            with self.assertRaises(ValueError): configured_runtime(self.env)
+
     async def test_white_profile_explicit_range_and_transport(self):
         white = {**self.device, "transport": "yeelight_tcp", "interval": 1.,
                  "white_kelvin": 4000, "ct_min_kelvin": 2700, "ct_max_kelvin": 6500}

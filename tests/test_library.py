@@ -127,6 +127,38 @@ class SceneDraftLibraryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(store.snapshot()["scenes"],[])
             store.close()
 
+    def test_private_handoff_audit_reads_zip_without_extraction_or_source_mutation(self):
+        from hashlib import sha256
+        import json
+        from zipfile import ZipFile
+        from engine.lightcadence_engine.handoff_review import load_source,review
+        source=self.source()
+        source.update(zones=[{"name":"zone","primary_entity_ids":[d["primary_entity_id"] for d in source["devices"]]}],
+                      originals=[{"name":"Original","actions":[{},{}]}],original_comparison=[{"original":"Original"},{"original":"Original"}],
+                      validation_cases=[{"id":"case","category":"geometry","execution_status":"prepared_not_run_in_product"}],
+                      geometry={"coordinate_system":{"measured":False},"meters_per_unit":None,"positions_file":"positions.json","svg_file":"floor.svg","mapping_file":"mapping.json"})
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/"private.zip"
+            with ZipFile(path,"w") as archive:
+                archive.writestr("review/source.json",json.dumps(source))
+                for name in ("positions.json","floor.svg","mapping.json"): archive.writestr("review/"+name,"synthetic")
+            original=path.read_bytes()
+            document,integrity,names=load_source(path,"review/source.json",sha256(original).hexdigest())
+            report=review(document,names,"review/source.json")
+            self.assertTrue(integrity["archive_crc_verified"] and integrity["expected_sha256_verified"])
+            self.assertEqual(report["cells"],6)
+            self.assertEqual(report["original_actions"],2)
+            self.assertFalse(report["validation_cases_executed"] or report["geometry_browser_import_executed"] or report["hardware_qualified"])
+            self.assertFalse(report["geometry_scale_supplied"])
+            self.assertEqual(path.read_bytes(),original)
+            self.assertEqual(list(Path(root).iterdir()),[path])
+            with self.assertRaises(ValueError): load_source(path,"review/source.json","0"*64)
+            with self.assertRaises(ValueError): review(document,["review/source.json"],"review/source.json")
+            source["original_comparison"].pop()
+            with self.assertRaises(ValueError): review(source)
+            with ZipFile(path,"a") as archive: archive.writestr("../unsafe","synthetic")
+            with self.assertRaises(ValueError): load_source(path,"review/source.json")
+
     async def test_preview_http_prepare_and_review_is_inactive(self):
         runtime=PreviewRuntime()
         source=self.source()

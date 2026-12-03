@@ -312,3 +312,19 @@ calibration assistant can be staged for mapped enrolled lamps without starting a
 comparison. Save/reopen/delete affect only the inactive local library. This
 workspace deliberately does not start physical A/B sessions or publish HA scenes;
 existing explicitly authorized native-scene A/B remains separate.
+
+## Private, read-only handoff qualification
+
+From an exact local source checkout, run `python -m engine.lightcadence_engine.handoff_review <source.json>`
+or supply a private ZIP plus `--member <exact-json-member>` and optionally an
+independently obtained `--sha256 <digest>`. The command does not extract files,
+start an engine, create a library or open a network connection. It validates
+source JSON using the same actual matrix importer, checks structural zone and
+original-action comparison coverage, reports source validation-case statuses,
+checks archive CRC and referenced geometry companions, and prints aggregate
+counts/digests only. An absent expected digest is not a trusted-origin check.
+It does not execute textual acceptance cases, prove original action semantic
+equivalence, qualify SVG browser import, derive geometry scale, import hardware
+calibration/safety ranges or establish device acceptance. Those remain explicit
+separate evidence checks. Raw household files must stay private and outside
+public GitHub and CI.

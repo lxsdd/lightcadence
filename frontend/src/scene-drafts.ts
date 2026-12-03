@@ -57,7 +57,7 @@ export class LightCadenceSceneDrafts extends LitElement{
     this.baseRevision=-1;this.baseInstance="";this.dirty=false;this.importName="Imported scene matrix";this.sourceText="";this.message="";}
   private get current(){return !!this.draft&&this.baseInstance===this.instanceId&&this.baseRevision===this.library?.revision&&!this.library?.fault;}
   private get scene(){return this.draft?.scenes.find(s=>s.key===this.sceneKey);}
-  private get currentReview(){const r=this.review;return this.current&&r&&r.instance_id===this.instanceId&&r.revision===this.library?.revision&&r.scene_key===this.sceneKey?r:undefined;}
+  private get currentReview(){const r=this.review;return this.current&&r&&r.instance_id===this.instanceId&&r.revision===this.library?.revision&&r.scene_key===this.sceneKey&&this.draft?.devices.every(d=>this.bindingValid(d))?r:undefined;}
   private clearReview(){this.review=undefined;this.dispatchEvent(new CustomEvent("scene-draft-spatial",{detail:undefined,bubbles:true,composed:true}));}
   private load(id:string){
     this.fileGeneration++;this.sourceText="";this.selectedId=id;const row=this.library?.scene_drafts?.find(d=>d.id===id);
@@ -75,6 +75,7 @@ export class LightCadenceSceneDrafts extends LitElement{
     try{
       const data=uniqueJson(this.sourceText);
       const document=Object.fromEntries(["schema","status","devices","native_scenes","scene_matrix"].map(k=>[k,data[k]]));
+      if(Array.isArray(data.devices))document.devices=data.devices.map((row:Record<string,unknown>)=>Object.fromEntries(["local_key","primary_entity_id","related_entity_ids","ha_registry_id"].map(k=>[k,row[k]])));
       this.emit({op:"scene_draft_prepare",instance_id:this.instanceId,revision:this.library.revision,document,name:this.importName.trim()});
     }catch{this.message="Invalid JSON or duplicate source key. No draft saved.";}
   }
@@ -120,6 +121,7 @@ export class LightCadenceSceneDrafts extends LitElement{
     }else if(command.op==="scene_draft_review"&&state.scene_draft_review&&this.draft&&JSON.stringify(command.value)===JSON.stringify(asValue(this.draft))&&command.scene_key===this.sceneKey){
       const r=state.scene_draft_review;if(r.revision!==this.baseRevision||r.instance_id!==this.baseInstance)return;
       this.review=r;const spatial:SceneReview={name:"Draft: "+r.name,revision:r.revision,instance:r.instance_id,complete:r.complete,draft:true,nominal:!this.physical,
+        bindings:Object.fromEntries(this.draft.devices.filter(d=>d.binding!==null).map(d=>[d.binding!.id,d.binding!.entity_id])),
         rows:Object.fromEntries(Object.values(r.targets).filter(x=>x.device_id!==null).map(x=>[x.device_id!,{
           original:x.original??{state:"unchanged"},corrected:x.goal===null?{state:"unchanged"}:x.ha??(x.status==="preview_only"?x.goal:undefined),
           status:x.status,reason:x.reason,comparisonBlocked:x.comparison_blocked}]))};

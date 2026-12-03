@@ -1,0 +1,9 @@
+# Build only from the locally built, exact-source original engine image.
+ARG ENGINE_IMAGE
+FROM ${ENGINE_IMAGE}
+USER root
+RUN mkdir /workbench-data && chown 10001:10001 /workbench-data
+COPY deployment/workbench.py /app/workbench.py
+COPY custom_components/lightcadence/frontend/panel.js /app/panel.js
+USER 10001:10001
+CMD ["python", "/app/workbench.py"]

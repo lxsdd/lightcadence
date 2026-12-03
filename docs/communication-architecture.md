@@ -1,0 +1,99 @@
+# Communication architecture contract
+
+Normative extension to the existing LightCadence engine and product architecture.
+Applies to calibration, scenes, timeline, effects and audio-reactive shows; no
+second scheduler, state authority, transport writer or management layer.
+
+| Principle | Required behavior |
+| --- | --- |
+| Event-driven first | Prefer native notifications and subscribed state deltas. Bounded reads only for initialization, reconciliation or protocols without reliable notifications; no per-frame polling. |
+| Filter early | Filter at the earliest supported kernel/socket/protocol boundary, then validate identity, generation and schema before dispatch. No extra capture privileges merely for diagnostics. |
+| Connection reuse | Reuse an authorized connection/session while valid; protocol quotas and exclusive HA coordination take precedence. No reconnect to evade limits. |
+| Single source of truth | SessionManager owns leases, generation and render intent; existing state port owns confirmed device observations. Submission is not confirmation. Unknown stays unknown. |
+| Latest value wins | Replace only pending continuous values for the same physical device and lease. Never replace an in-flight transaction or discrete command. |
+| Deduplication | Preserve request-ID/revision guards. Suppress equivalent continuous outputs only where native quantization, validity and protocol semantics permit; never suppress required keepalive, renewal, stop or restore. |
+| Backpressure | One pending frame and one in-flight operation per device; measured profile cadence, bounded protocol timeouts and no catch-up bursts. A slow device cannot block unrelated devices. |
+| Fail-safe | Invalidate old generations at stop/seek/handover; retain lease when cleanup or restore is uncertain. No stale replay after failure; reconnect only if the existing adapter policy permits. |
+| Observability | Measure monotonic submission duration, successive latency difference, queue age, depth, discards and communication errors; distinguish transport submission from independently confirmed state and physical light. |
+| Least privilege | Existing authenticated local paths only; no new privileges, credentials, raw captures or external listeners. Synthetic tests use no real devices. |
+
+## Protocol-specific obligations
+
+* Yeelight normal TCP: existing exclusive output lease, command quota and persistent
+  transport while valid; do not reconnect on uncertain commands or quota errors.
+  State transactions remain separate bounded operations only as required by the
+  established HA ownership/coordination contract.
+* Chroma UDP: preserve handshake/token acquisition, renewal, endpoint and reply
+  correlation; do not deduplicate or split these exchanges. UDP send is unverified.
+* Tuya: retain the existing authenticated persistent transport and complete
+  multi-DPS command sequences under the device lock. No automatic reconnect
+  after uncertain writes. No cloud fallback.
+* BLE/other HA integrations: use supported native event/notification and existing
+  state/transport interfaces after provenance and qualification; no parallel
+  implementation, unqualified event claims, or blanket polling removal.
+* Across adapters, serialize ordered multi-part transactions as an indivisible
+  output operation. Never coalesce stop/restore, authentication, session control,
+  or partial sequences. A fresh target after a permitted reconnect is not replay.
+
+## Evidence and diagnostics
+
+The existing SessionManager mailbox records overwritten and invalidated frames
+per active lease (reset on release); OutputCoordinator records process-lifetime
+counters for configured devices, queue depth (0/1), in-flight worker (0/1),
+successful submission duration/max, absolute difference from the previous
+successful submission duration (not optical jitter), queue age at submission,
+prepare/send errors, unconfirmed stop and cleanup failures. No unbounded sample
+history. The authenticated physical-candidate state response exposes these
+metrics separately from transport status. No automatic per-frame HA recorder
+events. Failed preparation discards pending values from the same generation;
+a subsequent frame is required before sending again. This does not authorize
+automatic reconnect of TCP or Tuya.
+
+Regression gates: original mailbox pressure, stop invalidation, failed
+preparation/recovery with fresh frame, transport error and latency accounting;
+retain original lease, unknown-state, protocol/sequence and stop tests.
+Future adapter-specific qualification must measure p50/p95/p99, loss, native
+feedback, reconnect and actual optical timing against a comparable baseline.
+No hardware or deployment acceptance is implied by synthetic or loopback tests.
+
+
+Native TCP and Tuya duplicate suppression reports a distinct
+deduplicated_unverified outcome through the original profiled adapter;
+deduplicated frames increment a separate counter and are not measured as
+transport submissions or latency samples. The Chroma UDP path remains
+unchanged; no unsupported delivery guarantee or suppression policy is inferred.
+
+
+Transport diagnostics now include nearest-rank p50/p95/p99 for submission
+latency, queue age at submission, and absolute consecutive submission latency
+variation. Each configured device retains only the latest 256 successful
+submission samples, process-local. Empty distributions are null; the initial
+jitter sample is absent. Native duplicates, blocked frames and errors are not
+samples. Lifetime counts and maximum remain distinct from the recent window.
+The authenticated panel renders a read-only collapsed diagnostics section using
+the existing state response, with no additional polling or device I/O. These
+statistics are transport timings, not optical performance or loss estimates.
+
+
+## Shared local normal-TCP command budget
+
+Every Yeelight binding shares one process-local rolling 60-second ledger across
+its state authority (including Chroma state reads/restore) and normal TCP
+streaming connection. Native cap 144 device-wide and the existing 60-message
+streaming connection limit are independent. Each state transaction reserves
+its maximum command count before discovery; actual native attempts, including
+failed/uncertain writes, consume capacity; unused reservation is released.
+Normal streaming leaves five commands of headroom (fresh snapshot, up to three
+restore transaction commands, independent readback). Admission checks capacity
+for snapshot and restore, plus one-shot OFF work if selected; manual admission
+checks five slots before detaching. State transactions can still exhaust the
+budget; an unconfirmed restore retains the existing lease/recovery behavior.
+No automatic retries, reconnects or quota evasion. Local reserve denial is not
+a wire failure. The optional owner-local Yeelight binding field
+`external_reserve_per_minute` is an integer 0..139 (default 0, not a measured HA
+reserve). This subtracts explicit capacity from the native cap; it is not
+measurement or coordination of external HA clients. The panel exposes usage,
+headroom and denials using its existing state snapshot, without device polls.
+The rolling history is process-local and lost on restart; firmware quota
+windows and other writers are not known. No claim of actual device-wide
+compliance, external traffic reservation or optical acceptance.

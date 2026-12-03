@@ -6,11 +6,11 @@ import tempfile
 import unittest
 from zipfile import ZipFile
 from workbench import read_private_reference, mark_volume, runtime_for, selection_fence, lights_for
-from test_library import SceneDraftLibraryTests
+import test_library
 
 class ReferenceWorkbenchTests(unittest.IsolatedAsyncioTestCase):
     def archive(self, root, mutate=None):
-        d=SceneDraftLibraryTests().source(29,24)
+        d=test_library.SceneDraftLibraryTests().source(29,24)
         d["devices"][0]["related_entity_ids"]=["light.synthetic_alias"]
         d.update(zones=[{"name":"zone","primary_entity_ids":[r["primary_entity_id"] for r in d["devices"]]}],
                  originals=[{"name":"Original","actions":[{}]}],original_comparison=[{"original":"Original"}],

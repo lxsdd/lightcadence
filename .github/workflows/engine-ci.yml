@@ -79,7 +79,7 @@ jobs:
       - name: Integrated standalone synthetic workbench browser and engine
         run: |
           docker build --build-arg ENGINE_IMAGE=lightcadence-ci -f deployment/Dockerfile.workbench -t lightcadence-workbench-ci .
-          docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 --cap-drop ALL -v "$PWD/tests:/app/tests:ro" -v "$PWD/deployment/workbench_reference_regression.py:/app/tests/test_workbench_reference.py:ro" lightcadence-workbench-ci python -m unittest discover -s tests -p test_workbench_reference.py -v
+          docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 --cap-drop ALL -e PYTHONPATH=/app:/app/tests -v "$PWD/tests:/app/tests:ro" -v "$PWD/deployment/workbench_reference_regression.py:/app/workbench_reference_regression.py:ro" lightcadence-workbench-ci python -m unittest workbench_reference_regression -v
           name="lightcadence-workbench-${GITHUB_RUN_ID}"
           volume="${name}-data"
           docker volume create "$volume"

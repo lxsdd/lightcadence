@@ -1,0 +1,175 @@
+import {LitElement,html,css,nothing} from "lit";
+import {workspaceStyles} from "./workspace-styles";
+import {uniqueJson} from "./floor-import";
+import type {SceneReview} from "./floorplan";
+
+type Target=Record<string,unknown>|null;
+type Binding={id:string;entity_id:string};
+type Device={key:string;entity_id:string;related_entity_ids:string[];source_registry_id:string|null;binding:Binding|null};
+type Scene={key:string;name:string;original:Record<string,Target>;targets:Record<string,Target>};
+export type DraftValue={name:string;source_schema:string;devices:Device[];scenes:Scene[]};
+export type DraftRow=DraftValue&{id:string;revision:number};
+type Light={id:string;entity_id:string;name:string;available:boolean};
+type Library={revision:number;fault:boolean;scene_drafts?:DraftRow[]};
+type ReviewRow={original:Target;goal:Target;device_id:string|null;status:string;reason?:string;ha?:Record<string,unknown>;profile?:{name:string;scope:string;revision:number}|null;comparison_blocked?:string|null};
+export type DraftReview={instance_id:string;revision:number;scene_key:string;name:string;targets:Record<string,ReviewRow>;complete:boolean;hardware_qualified:false};
+type Fence={instance_id:string;revision:number};
+export type SceneDraftCommand=Fence&(
+ {op:"scene_draft_prepare";document:Record<string,unknown>;name:string}|
+ {op:"scene_draft_review";value:DraftValue;scene_key:string}|
+ {op:"library_save"|"library_delete";kind:"scene_drafts";id:string|null;value:DraftValue|null});
+type Result={instance_id:string;library?:Library;prepared_scene_draft?:DraftValue;scene_draft_review?:DraftReview};
+const clone=<T,>(v:T):T=>structuredClone(v);
+const asValue=(v:DraftValue):DraftValue=>clone({name:v.name,source_schema:v.source_schema,devices:v.devices,scenes:v.scenes});
+const mode=(t:Target)=>t===null?"unchanged":t.state==="off"?"off":String(t.color_mode);
+const number=(x:unknown,a:number,b:number,integer=false)=>typeof x==="number"&&Number.isFinite(x)&&x>=a&&x<=b&&(!integer||Number.isInteger(x));
+const range=(x:unknown,n:number,a:number,b:number,integer=false)=>Array.isArray(x)&&x.length===n&&x.every(v=>number(v,a,b,integer));
+function validTarget(t:Target){
+  if(t===null)return true;
+  if(t.state==="off")return Object.keys(t).length===1;
+  if(t.state!=="on"||!number(t.brightness,1,255,true))return false;
+  return t.color_mode==="rgb"?range(t.rgb_color,3,0,255,true)&&(t.rgb_color as number[]).some(Boolean):
+    t.color_mode==="hs"?Array.isArray(t.hs_color)&&t.hs_color.length===2&&number(t.hs_color[0],0,360)&&number(t.hs_color[1],0,100):
+    t.color_mode==="color_temp"&&number(t.color_temp_kelvin,1700,6500,true);
+}
+function format(t?:Target){return t===undefined?"Unavailable":t===null?"Unchanged":t.state==="off"?"OFF":
+  (t.color_temp_kelvin!==undefined?String(t.color_temp_kelvin)+" K":
+   t.rgb_color!==undefined?"RGB "+String(t.rgb_color):t.hs_color!==undefined?"HS "+String(t.hs_color):"Incomplete color")+
+  " · brightness "+String(t.brightness??"—");}
+export class LightCadenceSceneDrafts extends LitElement{
+  static styles=[workspaceStyles,css`
+    :host{display:block;min-block-size:0;background:transparent}
+    .row{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:12px}
+    .row>*{min-inline-size:0}
+    .actions{display:flex;flex-wrap:wrap;gap:8px;margin-block:12px}
+    .numbers{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,6rem),1fr));gap:8px}
+    .identity{overflow-wrap:anywhere}
+    summary{min-block-size:44px;align-content:center;cursor:pointer;font-weight:600}
+  `];
+  static properties={library:{attribute:false},lights:{attribute:false},enrolled:{attribute:false},instanceId:{type:String},physical:{type:Boolean},disabled:{type:Boolean},
+    draft:{state:true},selectedId:{state:true},sceneKey:{state:true},baseRevision:{state:true},baseInstance:{state:true},
+    dirty:{state:true},importName:{state:true},sourceText:{state:true},message:{state:true},review:{state:true}};
+  declare library?:Library;declare lights:Light[];declare enrolled:string[];declare instanceId:string;declare physical:boolean;declare disabled:boolean;
+  declare draft?:DraftValue;declare selectedId:string;declare sceneKey:string;declare baseRevision:number;declare baseInstance:string;
+  declare dirty:boolean;declare importName:string;declare sourceText:string;declare message:string;declare review?:DraftReview;
+  private fileGeneration=0;
+  constructor(){super();this.lights=[];this.enrolled=[];this.instanceId="";this.physical=false;this.disabled=true;this.selectedId="";this.sceneKey="";
+    this.baseRevision=-1;this.baseInstance="";this.dirty=false;this.importName="Imported scene matrix";this.sourceText="";this.message="";}
+  private get current(){return !!this.draft&&this.baseInstance===this.instanceId&&this.baseRevision===this.library?.revision&&!this.library?.fault;}
+  private get scene(){return this.draft?.scenes.find(s=>s.key===this.sceneKey);}
+  private get currentReview(){const r=this.review;return this.current&&r&&r.instance_id===this.instanceId&&r.revision===this.library?.revision&&r.scene_key===this.sceneKey?r:undefined;}
+  private clearReview(){this.review=undefined;this.dispatchEvent(new CustomEvent("scene-draft-spatial",{detail:undefined,bubbles:true,composed:true}));}
+  private load(id:string){
+    this.fileGeneration++;this.sourceText="";this.selectedId=id;const row=this.library?.scene_drafts?.find(d=>d.id===id);
+    this.draft=row?asValue(row):undefined;this.sceneKey=this.draft?.scenes[0]?.key??"";this.baseRevision=this.library?.revision??-1;this.baseInstance=this.instanceId;
+    this.dirty=false;this.message="";this.clearReview();
+  }
+  private async readFile(e:Event){
+    const file=(e.target as HTMLInputElement).files?.[0],seq=++this.fileGeneration;if(!file)return;
+    try{const source=await file.text();if(seq===this.fileGeneration&&!this.disabled&&!this.dirty){this.sourceText=source;this.message="Private source loaded locally — prepare to validate.";}}
+    catch{if(seq===this.fileGeneration)this.message="Cannot read local source file.";}
+  }
+  private emit(command:SceneDraftCommand){this.dispatchEvent(new CustomEvent("scene-draft-command",{detail:command,bubbles:true,composed:true}));}
+  private prepare(){
+    if(this.disabled||this.dirty||!this.library||this.library.fault||!this.sourceText||!this.importName.trim())return;
+    try{
+      const data=uniqueJson(this.sourceText);
+      const document=Object.fromEntries(["schema","status","devices","native_scenes","scene_matrix"].map(k=>[k,data[k]]));
+      this.emit({op:"scene_draft_prepare",instance_id:this.instanceId,revision:this.library.revision,document,name:this.importName.trim()});
+    }catch{this.message="Invalid JSON or duplicate source key. No draft saved.";}
+  }
+  private edit(fn:(draft:DraftValue)=>void){if(this.disabled||!this.current||!this.draft)return;const next=clone(this.draft);fn(next);this.draft=next;this.dirty=true;this.clearReview();}
+  private options(d:Device){
+    const aliases=new Set(this.draft?.devices.flatMap(x=>x.related_entity_ids)??[]);
+    const used=new Set(this.draft?.devices.filter(x=>x.key!==d.key).map(x=>x.binding?.id)??[]);
+    return this.lights.filter(l=>!aliases.has(l.entity_id)&&!used.has(l.id)&&(!d.source_registry_id||l.id===d.source_registry_id));
+  }
+  private bindingValid(d:Device){return !d.binding||this.options(d).some(l=>l.id===d.binding!.id&&l.entity_id===d.binding!.entity_id);}
+  private bind(d:Device,id:string){
+    const l=this.options(d).find(x=>x.id===id);if(id&&!l)return;
+    this.edit(v=>{v.devices.find(x=>x.key===d.key)!.binding=l?{id:l.id,entity_id:l.entity_id}:null;});
+  }
+  private get valid(){const d=this.draft;return !!d?.name.trim()&&d.devices.every(x=>this.bindingValid(x))&&d.scenes.every(s=>s.name.trim()&&Object.values(s.targets).every(validTarget));}
+  private setTarget(key:string,target:Target){this.edit(d=>{const s=d.scenes.find(x=>x.key===this.sceneKey);if(s)s.targets[key]=target;});}
+  private setMode(key:string,t:Target,m:string){
+    const brightness=t?.state==="on"?t.brightness:null;
+    this.setTarget(key,m==="unchanged"?null:m==="off"?{state:"off"}:{state:"on",color_mode:m,brightness,
+      ...(m==="rgb"?{rgb_color:[null,null,null]}:m==="hs"?{hs_color:[null,null]}:{color_temp_kelvin:null})});
+  }
+  private num(key:string,t:Target,field:string,value:number,index?:number){
+    if(!t)return;
+    const target=clone(t),v=Number.isFinite(value)?value:null;
+    if(index===undefined)target[field]=v;else{const a=[...(target[field] as unknown[])];a[index]=v;target[field]=a;}
+    this.setTarget(key,target);
+  }
+  private save(remove=false){
+    if(this.disabled||!this.current||!this.draft||(!remove&&!this.valid)||remove&&(!this.selectedId||this.dirty))return;
+    this.emit({op:remove?"library_delete":"library_save",kind:"scene_drafts",id:this.selectedId||null,revision:this.baseRevision,
+      instance_id:this.instanceId,value:remove?null:asValue(this.draft)});
+  }
+  private requestReview(){
+    if(this.disabled||!this.current||!this.valid||!this.scene||!this.draft)return;
+    this.clearReview();this.emit({op:"scene_draft_review",instance_id:this.instanceId,revision:this.baseRevision,value:asValue(this.draft),scene_key:this.sceneKey});
+  }
+  confirmed(command:SceneDraftCommand,state:Result){
+    if(command.instance_id!==state.instance_id||!state.library)return;
+    if(command.op==="scene_draft_prepare"&&state.prepared_scene_draft){
+      this.draft=asValue(state.prepared_scene_draft);this.selectedId="";this.sceneKey=this.draft.scenes[0]?.key??"";
+      this.baseRevision=state.library.revision;this.baseInstance=state.instance_id;this.dirty=true;this.sourceText="";this.clearReview();
+      this.message="Inactive draft prepared — originals retained; save explicitly.";
+    }else if(command.op==="scene_draft_review"&&state.scene_draft_review&&this.draft&&JSON.stringify(command.value)===JSON.stringify(asValue(this.draft))&&command.scene_key===this.sceneKey){
+      const r=state.scene_draft_review;if(r.revision!==this.baseRevision||r.instance_id!==this.baseInstance)return;
+      this.review=r;const spatial:SceneReview={name:"Draft: "+r.name,revision:r.revision,instance:r.instance_id,complete:r.complete,draft:true,nominal:!this.physical,
+        rows:Object.fromEntries(Object.values(r.targets).filter(x=>x.device_id!==null).map(x=>[x.device_id!,{
+          original:x.original??{state:"unchanged"},corrected:x.goal===null?{state:"unchanged"}:x.ha??(x.status==="preview_only"?x.goal:undefined),
+          status:x.status,reason:x.reason,comparisonBlocked:x.comparison_blocked}]))};
+      this.dispatchEvent(new CustomEvent("scene-draft-spatial",{detail:spatial,bubbles:true,composed:true}));
+      this.message="Draft reviewed — no lamp or scene changed.";
+    }else if(command.op==="library_save"){
+      const row=command.id?state.library.scene_drafts?.find(d=>d.id===command.id):state.library.scene_drafts?.at(-1);
+      if(!row)return;
+      this.selectedId=row.id;this.draft=asValue(row);this.sceneKey=this.draft.scenes.some(s=>s.key===this.sceneKey)?this.sceneKey:this.draft.scenes[0]?.key??"";
+      this.baseRevision=state.library.revision;this.baseInstance=state.instance_id;this.dirty=false;this.clearReview();this.message="Inactive draft saved.";
+    }else if(command.op==="library_delete"){this.load("");this.message="Inactive draft deleted.";}
+  }
+  private field(key:string,t:Target,field:string,label:string,min:number,max:number,step:number,index?:number){
+    const v=index===undefined?t?.[field]:(t?.[field] as unknown[])?.[index];
+    return html`<label>${label}<input aria-label=${key+" "+label} type="number" min=${min} max=${max} step=${step} .value=${v==null?"":String(v)}
+      ?disabled=${this.disabled||!this.current} @input=${(e:Event)=>this.num(key,t,field,(e.target as HTMLInputElement).valueAsNumber,index)}></label>`;
+  }
+  render(){
+    const d=this.draft,s=this.scene,r=this.currentReview,locked=this.disabled||!this.current;
+    return html`<details><summary>Private scene draft workspace</summary>
+      <p>Prepare a review-only handoff JSON. Only scene evidence is imported; no geometry, calibration measurements, safety limits, HA scene changes or device commands are inferred. Bind each source light explicitly; unresolved rows can be saved but not controlled.</p>
+      <label>Saved inactive draft<select aria-label="Saved inactive draft" .value=${this.selectedId} ?disabled=${this.disabled||this.dirty} @change=${(e:Event)=>this.load((e.target as HTMLSelectElement).value)}><option value="">New draft</option>${(this.library?.scene_drafts??[]).map(x=>html`<option value=${x.id}>${x.name}</option>`)}</select></label>
+      <label>Private handoff JSON<input aria-label="Private handoff JSON" type="file" accept=".json,application/json" ?disabled=${this.disabled||this.dirty} @change=${(e:Event)=>void this.readFile(e)}></label>
+      <label>New draft name<input aria-label="New draft name" .value=${this.importName} ?disabled=${this.disabled||this.dirty} @input=${(e:Event)=>this.importName=(e.target as HTMLInputElement).value}></label>
+      <button ?disabled=${this.disabled||this.dirty||!this.sourceText||!this.importName.trim()} @click=${()=>this.prepare()}>Prepare private scene draft</button>
+      ${this.message?html`<p role="status">${this.message}</p>`:nothing}
+      ${d?html`<p>${d.devices.length} source lights · ${d.scenes.length} scenes · ${d.devices.length*d.scenes.length} cells · ${d.devices.filter(x=>!x.binding).length} unresolved identities</p>
+        ${!this.current?html`<p role="alert">Library or engine changed — reload before saving or reviewing.</p>`:nothing}
+        <label>Draft name<input aria-label="Draft name" .value=${d.name} ?disabled=${locked} @input=${(e:Event)=>this.edit(x=>x.name=(e.target as HTMLInputElement).value)}></label>
+        <label>Draft scene<select aria-label="Draft scene" .value=${this.sceneKey} ?disabled=${locked} @change=${(e:Event)=>{this.sceneKey=(e.target as HTMLSelectElement).value;this.clearReview();}}>${d.scenes.map(x=>html`<option value=${x.key}>${x.name}</option>`)}</select></label>
+        ${s?html`<label>Draft scene name<input aria-label="Draft scene name" .value=${s.name} ?disabled=${locked} @input=${(e:Event)=>this.edit(x=>x.scenes.find(y=>y.key===this.sceneKey)!.name=(e.target as HTMLInputElement).value)}></label>
+          <div class="actions"><button ?disabled=${locked||!this.valid} @click=${()=>this.requestReview()}>Review edited scene targets</button>
+          <button ?disabled=${locked||!this.valid||!this.dirty} @click=${()=>this.save()}>Save inactive scene draft</button>
+          <button ?disabled=${this.disabled} @click=${()=>this.load(this.selectedId)}>Discard draft edits / reload</button>
+          <button ?disabled=${locked||this.dirty||!this.selectedId} @click=${()=>this.save(true)}>Delete inactive draft</button></div>
+          ${r?html`<p role="status">${r.complete?"Complete native proposal":"Incomplete or nominal-only proposal"} — hardware not qualified. Inspect original and edited targets on the saved floor.</p>`:nothing}
+          ${d.devices.map(device=>{const t=s.targets[device.key],m=mode(t),result=r?.targets[device.key];return html`<article><h3 class="identity">${device.entity_id}</h3>
+            ${device.related_entity_ids.length?html`<p>Related, not separately controlled: ${device.related_entity_ids.join(", ")}</p>`:nothing}
+            <label>Registry binding<select aria-label=${device.key+" registry binding"} .value=${device.binding?.id??""} ?disabled=${locked} @change=${(e:Event)=>this.bind(device,(e.target as HTMLSelectElement).value)}><option value="">Unresolved — no physical target</option>
+              ${device.binding&&!this.bindingValid(device)?html`<option value=${device.binding.id}>Stale binding — select again or clear</option>`:nothing}${this.options(device).map(l=>html`<option value=${l.id}>${l.entity_id} · ${l.name}${l.available?"":" (unavailable)"}</option>`)}</select></label>
+            ${device.source_registry_id?html`<small>Source registry identity: ${device.source_registry_id}</small>`:nothing}
+            <div class="row"><div><strong>Original</strong><p>${format(s.original[device.key])}</p></div><div><strong>Edited goal</strong><p>${format(t)}</p></div></div>
+            <label>Target mode<select aria-label=${device.key+" target mode"} .value=${m} ?disabled=${locked} @change=${(e:Event)=>this.setMode(device.key,t,(e.target as HTMLSelectElement).value)}>${["unchanged","off","rgb","hs","color_temp"].map(x=>html`<option value=${x}>${x}</option>`)}</select></label>
+            ${t?.state==="on"?html`<div class="numbers">${this.field(device.key,t,"brightness","Brightness (1–255)",1,255,1)}${m==="rgb"?["Red","Green","Blue"].map((x,i)=>this.field(device.key,t,"rgb_color",x,0,255,1,i)):m==="hs"?[this.field(device.key,t,"hs_color","Hue",0,360,.1,0),this.field(device.key,t,"hs_color","Saturation",0,100,.1,1)]:this.field(device.key,t,"color_temp_kelvin","Kelvin",1700,6500,1)}</div>`:nothing}
+            <button ?disabled=${locked} @click=${()=>this.setTarget(device.key,clone(s.original[device.key]))}>Restore original target</button>
+            ${this.physical&&device.binding&&this.enrolled.includes(device.binding.id)?html`<button ?disabled=${locked||!this.bindingValid(device)} @click=${()=>this.dispatchEvent(new CustomEvent("scene-draft-calibration",{detail:{device:device.binding!.id,instance:this.instanceId,revision:this.baseRevision},bubbles:true,composed:true}))}>Prepare lamp for calibration</button>`:nothing}
+            ${result?html`<p>Review: ${result.status}${result.reason?" — "+result.reason:""}${result.profile?" · "+result.profile.name:""}${result.comparison_blocked?" · A/B blocked: "+result.comparison_blocked:""}</p><p>Calibrated/native: ${format(result.ha)}</p>`:nothing}
+          </article>`;})}`:nothing}
+      `:nothing}
+    </details>`;
+  }
+}
+customElements.define("lightcadence-scene-drafts",LightCadenceSceneDrafts);

@@ -299,3 +299,16 @@ projection and safety guard, or nominal preview if no physical engine exists.
 No device commands, scene writes, activation or inferred geometry, profiles or
 hardware measurements. Source evidence outside the scene matrix remains in the
 original private handoff, not in public source or CI.
+
+The responsive private scene draft workspace reads the selected JSON locally and
+sends only matrix evidence to the owner-local engine after explicit Prepare.
+Each light has an explicit stable registry selector, with related entities
+excluded from primary choices. The original target is immutable and separately
+visible; edited target mode, native brightness and RGB/HS/Kelvin fields can be
+changed or restored individually. Unknown values remain unresolved. Review
+of unsaved edits uses the original native projection, with instance/revision
+and local edit invalidation, and can feed the existing saved floor views. The
+calibration assistant can be staged for mapped enrolled lamps without starting a
+comparison. Save/reopen/delete affect only the inactive local library. This
+workspace deliberately does not start physical A/B sessions or publish HA scenes;
+existing explicitly authorized native-scene A/B remains separate.

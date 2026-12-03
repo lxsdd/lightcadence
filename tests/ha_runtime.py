@@ -376,6 +376,15 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             projected=await command(ws,35,"lightcadence/ha_scene_project",**{**args,"scene_id":hs_id,"fingerprint":hs["result"]["fingerprint"]})
             assert projected["success"] and projected["result"]["complete"],projected
             assert len(authority.writes)==before_hs and authority.states==originals
+            target={"state":"on","color_mode":"hs","hs_color":[120,100],"brightness":128}
+            value={"name":"Synthetic draft","source_schema":"lightcadence-handoff.v1","devices":[{"key":"d","entity_id":b.entity_id,"related_entity_ids":[],"source_registry_id":None,"binding":{"id":b.id,"entity_id":b.entity_id}}],"scenes":[{"key":"s","name":"Scene","original":{"d":target},"targets":{"d":target}}]}
+            body={"op":"scene_draft_review","instance_id":runtime.instance_id,"revision":runtime.library.data["revision"],"value":value,"scene_key":"s"}
+            draft=await command(ws,36,"lightcadence/physical",entry_id=entry_id,payload=body)
+            assert draft["success"] and draft["result"]["scene_draft_review"]["complete"],draft
+            assert len(authority.writes)==before_hs and authority.states==originals
+            value["devices"][0]["binding"]["entity_id"]="light.wrong"
+            rejected=await command(ws,37,"lightcadence/physical",entry_id=entry_id,payload=body)
+            assert not rejected["success"] and rejected["error"]["code"]=="invalid_selection",rejected
         assert await hass.config_entries.async_unload(entry_id)
         try:
             await hass.services.async_call("lightcadence", "turn_off", {"entity_id": a.entity_id}, blocking=True)
@@ -632,6 +641,19 @@ async def main():
                         assert not rejected["success"] and rejected["error"]["code"] == "invalid_request", rejected
                         before = await command(ws, 7, "lightcadence/state", entry_id=entry_id)
                         assert before["result"]["sessions"] == stopped["result"]["sessions"]
+                        source={"schema":"lightcadence-handoff.v1","status":"LOCAL_PRIVATE_REVIEW_ONLY_NOT_LIBRARY_IMPORT","devices":[{"local_key":"one","primary_entity_id":b.entity_id,"related_entity_ids":[],"ha_registry_id":None}],"native_scenes":[{"id":"s","name":"Synthetic","entities":{b.entity_id:{"state":"off"}}}],"scene_matrix":[{"local_key":"one","primary_entity_id":b.entity_id,"null_means":"absent","targets":{"s":{"state":"off"}}}]}
+                        prepare={"op":"scene_draft_prepare","instance_id":instance,"revision":4,"document":source,"name":"Synthetic draft"}
+                        async with await auth(session,admin) as draft_ws:
+                            result=await command(draft_ws,1,"lightcadence/preview",entry_id=entry_id,payload=prepare)
+                            assert result["success"],result
+                            value=result["result"]["prepared_scene_draft"]
+                            assert value["devices"][0]["binding"] is None
+                            value["devices"][0]["binding"]={"id":b.id,"entity_id":b.entity_id}
+                            saved=await command(draft_ws,2,"lightcadence/preview",entry_id=entry_id,payload={"op":"library_save","kind":"scene_drafts","instance_id":instance,"revision":4,"id":None,"value":value})
+                            assert saved["success"] and saved["result"]["library"]["revision"]==5,saved
+                            review=await command(draft_ws,3,"lightcadence/preview",entry_id=entry_id,payload={"op":"scene_draft_review","instance_id":instance,"revision":5,"value":value,"scene_key":"s"})
+                            assert review["success"] and review["result"]["scene_draft_review"]["targets"]["one"]["status"]=="preview_only",review
+                            assert review["result"]["sessions"]==before["result"]["sessions"]
                         assert await hass.config_entries.async_unload(entry_id)
                         missing = await command(ws, 8, "lightcadence/state", entry_id=entry_id)
                         assert not missing["success"] and missing["error"]["code"] == "not_found"

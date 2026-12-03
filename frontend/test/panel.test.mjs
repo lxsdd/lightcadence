@@ -931,4 +931,58 @@ try {
     assert.equal(await page.evaluate(()=>window.importCalls.length),1);
     await page.close();
   });
+
+  await test("private scene draft import edit review persistence and responsive workspace",async()=>{
+    const page=await browser.newPage({viewport:{width:390,height:844}});
+    await page.goto(origin);
+    await page.evaluate(async()=>{
+      await customElements.whenDefined("lightcadence-panel");
+      const panel=document.querySelector("lightcadence-panel");window.draftCalls=[];
+      const lights=[{id:"a",entity_id:"light.a",name:"Synthetic A",available:true,area_id:null}];
+      const goal={state:"on",color_mode:"hs",hs_color:[120,50],brightness:100};
+      const value={name:"Draft",source_schema:"lightcadence-handoff.v1",
+        devices:[{key:"one",entity_id:"light.a",related_entity_ids:[],source_registry_id:null,binding:null},
+                 {key:"two",entity_id:"light.b",related_entity_ids:[],source_registry_id:null,binding:null}],
+        scenes:[{key:"s",name:"Scene",original:{one:goal,two:null},targets:{one:structuredClone(goal),two:null}}]};
+      const state={schema_version:1,instance_id:"draft",output_mode:"preview",physical_output_enabled:false,sessions:[],targets:{},
+        library:{revision:0,zones:[],scenes:[],scene_drafts:[],persistent:true,fault:false}};
+      panel.hass={callWS:async msg=>{
+        if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["entry"],physical_output_enabled:false,lights};
+        const p=msg.payload;if(p){window.draftCalls.push(structuredClone(p));
+          if(p.op==="scene_draft_prepare")return {...structuredClone(state),prepared_scene_draft:structuredClone(value)};
+          if(p.op==="scene_draft_review")return {...structuredClone(state),scene_draft_review:{instance_id:"draft",revision:p.revision,scene_key:p.scene_key,name:"Scene",complete:false,hardware_qualified:false,targets:{one:{original:goal,goal:p.value.scenes[0].targets.one,device_id:"a",status:"preview_only"},two:{original:null,goal:null,device_id:null,status:"unchanged"}}}};
+          if(p.op==="library_save"){state.library.revision++;state.library.scene_drafts=[{...structuredClone(p.value),id:"saved-draft",revision:1}];}
+        }
+        return structuredClone(state);
+      }};
+    });
+    await page.getByText("Connected",{exact:true}).waitFor();
+    await page.getByText("Private scene draft workspace",{exact:true}).click();
+    const source={schema:"lightcadence-handoff.v1",status:"LOCAL_PRIVATE_REVIEW_ONLY_NOT_LIBRARY_IMPORT",devices:[],native_scenes:[],scene_matrix:[],private_other:"not sent"};
+    await page.getByLabel("Private handoff JSON",{exact:true}).setInputFiles({name:"synthetic.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(source))});
+    await page.getByText("Private source loaded locally — prepare to validate.",{exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>window.draftCalls.length),0);
+    await page.getByRole("button",{name:"Prepare private scene draft",exact:true}).click();
+    await page.getByText("Inactive draft prepared — originals retained; save explicitly.",{exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>Object.hasOwn(window.draftCalls[0].document,"private_other")),false);
+    await page.getByLabel("one registry binding",{exact:true}).selectOption("a");
+    await page.getByLabel("one Brightness (1–255)",{exact:true}).fill("140");
+    await page.getByRole("button",{name:"Review edited scene targets",exact:true}).click();
+    await page.getByText("Draft reviewed — no lamp or scene changed.",{exact:true}).waitFor();
+    await page.getByLabel("one Brightness (1–255)",{exact:true}).fill("141");
+    assert.equal(await page.getByText("Incomplete or nominal-only proposal",{exact:false}).count(),0);
+    await page.getByRole("button",{name:"Save inactive scene draft",exact:true}).click();
+    await page.getByText("Inactive draft saved.",{exact:true}).waitFor();
+    assert.deepEqual(await page.evaluate(()=>window.draftCalls.map(p=>p.op)),["scene_draft_prepare","scene_draft_review","library_save"]);
+    const stored=await page.evaluate(()=>window.draftCalls.at(-1).value.scenes[0]);
+    assert.equal(stored.original.one.brightness,100);assert.equal(stored.targets.one.brightness,141);
+    await page.getByLabel("Saved inactive draft",{exact:true}).selectOption("");
+    await page.getByLabel("Saved inactive draft",{exact:true}).selectOption("saved-draft");
+    assert.equal(await page.getByLabel("one Brightness (1–255)",{exact:true}).inputValue(),"141");
+    for(const width of [390,820,1280]){
+      await page.setViewportSize({width,height:844});
+      assert.equal(await page.evaluate(()=>{const e=document.querySelector("lightcadence-panel").shadowRoot.querySelector("lightcadence-scene-drafts");return e.scrollWidth<=e.clientWidth+1;}),true);
+    }
+    await page.close();
+  });
 } finally {await browser.close();await new Promise(resolve=>server.close(resolve));}

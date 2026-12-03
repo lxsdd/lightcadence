@@ -60,7 +60,7 @@ function shape(e:Element,k:string):Point[]{
   }
   return fail("Unsupported mapped SVG shape");
 }
-function uniqueJson(raw:string){
+export function uniqueJson(raw:string){
   // Let the platform validate JSON grammar. Scan only validated string/key
   // tokens so duplicate decoded keys cannot silently change an identity.
   const value=JSON.parse(raw),stack:(Set<string>|null)[]=[];

@@ -1,7 +1,7 @@
 """One render loop and explicit, mutually exclusive preview/physical runtimes."""
 import asyncio
 from dataclasses import asdict
-from math import isfinite
+from math import isfinite, ceil, floor
 from time import monotonic
 from uuid import uuid4
 
@@ -388,6 +388,7 @@ class PhysicalRuntime(PreviewRuntime):
         self.device_bindings = {p.device_id: {"model":p.model,"firmware":p.firmware,"transport":p.transport} for p in profiles}
         self.targets = {}
         self.physical.white_preflight = self.validate_white_goals
+        self.physical.effect_preflight = self.require_effect_compatibility
         self._closing = False
         self._manual = {}
         self._ending = {}
@@ -490,6 +491,70 @@ class PhysicalRuntime(PreviewRuntime):
 
         return {"nominal":asdict(nominal),"corrected":asdict(target),"native":command,"ha":attrs}
 
+    def effect_compatibility(self, effect, devices):
+        """Whole-domain conservative proof against declared native CT exclusions.
+
+        Not a physical safety certificate: unrecorded hardware limits, transient
+        firmware behavior and competing clients are outside this contract.
+        """
+        if self.library.fault:
+            raise OSError("calibration library unavailable")
+        effect.validate_targets(devices)
+        rows = {}
+        for device in devices:
+            row = {"status":"clear_declared_limits","ranges":[],"reasons":[]}
+            rows[device] = row
+            if device not in self.device_bindings:
+                row.update(status="incompatible",reasons=["Device not enrolled"])
+                continue
+            transport = self.device_transports[device]
+            correction = self.correction(device)
+            for span in effect.output_envelopes(device):
+                try:
+                    if span["mode"] == "kelvin":
+                        target = self.calibrate(device, KelvinTarget(1,1,1,span["upper"],span["kelvin"]),allow_dim=True)
+                        command = native_ct_command(target,transport.get("white_kelvin"))
+                        # Native white correction has a monotone brightness curve.
+                        minimum = correction.minimum if correction is not None and span["upper"]>0 else 0.
+                    elif transport.get("white_kelvin") is not None:
+                        # All RGB channels and premultiplied composition are
+                        # bounded by one. Fixed-white RGB bypasses correction.
+                        command = (transport["white_kelvin"],None)
+                        target = LightTarget(1,1,1,span["upper"])
+                        minimum = 0.
+                    else:
+                        continue
+                except ValueError as exc:
+                    row["status"]="incompatible"
+                    row["reasons"].append(str(exc))
+                    continue
+                if command is None:
+                    # Explicit white projected via recorded RGB anchors; no
+                    # native CT command exists. Other constraints remain unknown.
+                    continue
+                upper = min(100,ceil(100*target.brightness))
+                lower = max(1,floor(100*minimum))
+                blocked = [level for level in range(lower,upper+1)
+                           if not self.ct_allowed(device,(command[0],level))]
+                row["ranges"].append({**span,"native_kelvin":command[0],
+                    "positive_pct_min":lower if upper>=lower else None,
+                    "positive_pct_max":upper if upper>=lower else None,
+                    "excluded_pct":blocked})
+                if blocked and row["status"]!="incompatible":
+                    row["status"]="potential_overlap"
+            if row["status"]=="potential_overlap":
+                row["reasons"].append("Whole-effect envelope intersects excluded native CT range")
+        return {"scope":"declared_native_ct_exclusions","covers_live_mixer":True,
+                "covers_all_elapsed":True,"hardware_qualified":False,
+                "clear":all(row["status"]=="clear_declared_limits" for row in rows.values()),
+                "devices":rows}
+
+    def require_effect_compatibility(self, effect, devices):
+        report = self.effect_compatibility(effect,devices)
+        if not report["clear"]:
+            raise ValueError("effect compatibility blocked: "+ "; ".join(
+                reason for row in report["devices"].values() for reason in row["reasons"]))
+
     def review_saved_scene(self, body):
         """Read-only exact saved scene sample. Never creates a session or calls an adapter."""
         fields(body,("op","scene_id","library_revision","devices","elapsed"),("audio_source","floorplan_id","path_id"))
@@ -500,6 +565,7 @@ class PhysicalRuntime(PreviewRuntime):
         self.validate_primary_devices(devices)
         self.validate_audio(effect)
         coords=positions if positions is not None else ordered_positions(devices)
+        compatibility=self.effect_compatibility(effect,devices)
         rows={}
         for d in devices:
             nominal=effect.render(elapsed,coords[d],None,d)
@@ -522,6 +588,7 @@ class PhysicalRuntime(PreviewRuntime):
             rows[d]=row
         return {**self.state(),"saved_scene_review":{"instance_id":self.instance_id,**origin,
             "elapsed":elapsed,"audio_fallback":effect.audio_source is not None,
+            "compatibility":compatibility,
             "sample_clear":all(row["status"]=="sample_not_excluded" for row in rows.values()),"targets":rows}}
 
     def validate_scene_comparison(self, targets):

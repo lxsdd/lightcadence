@@ -326,8 +326,17 @@ class NativeCtExclusionTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(ValueError,"excluded"):
                     await runtime.command(body)
             self.assertEqual(runtime.manager.snapshots(),())
-            state=await runtime.command(dict(op="start",request_id="show",zone_id="show",devices=["a"],
-                       effect={**WHITE,"kelvin":3100,"brightness":.25}))
+            unsafe=dict(op="start",request_id="show",zone_id="show",devices=["a"],
+                        effect={**WHITE,"kelvin":3100,"brightness":.25})
+            with self.assertRaisesRegex(ValueError,"effect compatibility blocked"):
+                await runtime.command(unsafe)
+            self.assertEqual(runtime.manager.snapshots(),())
+            self.assertEqual(runtime.physical._adapters["a"].transport.frames,[])
+            # Deliberately disable admission only in this synthetic regression:
+            # the original per-frame safety guard must still independently work.
+            runtime.physical.effect_preflight=None
+            state=await runtime.command(unsafe)
+            runtime.physical.effect_preflight=runtime.require_effect_compatibility
             await runtime.physical.output.drain()
             self.assertEqual(runtime.physical._adapters["a"].transport.frames,[])
             self.assertEqual(runtime.state()["transport_status"]["a"]["outcome"],"safety_blocked")
@@ -588,4 +597,60 @@ class SavedSceneReviewTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(blocked["sample_clear"])
             self.assertEqual(blocked["targets"]["a"]["status"],"blocked")
             self.assertEqual(runtime.manager.snapshots(),())
+        finally: await runtime.close()
+
+
+class WholeEffectCompatibilityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_short_clip_and_all_live_gains_checked_without_samples_or_io(self):
+        class NoIO(Authority):
+            async def read(self,p): raise AssertionError("admission must reject before I/O")
+            async def write(self,p,s): raise AssertionError("no write")
+        profile=ChromaProfile("a","a","synthetic","test","127.0.0.1",1,10001,"yeelight_tcp",None,2700,6500)
+        runtime=PhysicalRuntime([profile],NoIO(),enabled=True,transport_factory=lambda p,c:Adapter(p))
+        try:
+            binding={**BIND,"transport":"yeelight_tcp"}
+            value={**VALUE,"selector":binding,"points":[],"brightness":[{"goal":.5,"command":.4}],"minimum":0,
+                "white_points":[{"goal":3000,"command":3100},{"goal":4000,"command":4300}],
+                "excluded_ct":[{"kelvin_min":3700,"kelvin_max":3700,"brightness_min":20,"brightness_max":30}]}
+            await runtime.command(dict(op="library_save",kind="calibrations",id=None,revision=0,value=value))
+            await runtime.command(dict(op="library_save",kind="calibrations",id=None,revision=1,
+                value={**value,"selector":{**binding,"device_id":"a"},"excluded_ct":[]}))
+            clip={"start":9000.,"duration":.001,"layer":{"effect":{**WHITE,"brightness":1.},"opacity":.9,"blend":"over"},
+                  "fade_in":.0005,"fade_out":.0005,"keyframes":[{"time":0.,"value":.8,"curve":"smooth"},{"time":.001,"value":.2,"curve":"hold"}]}
+            effect={"kind":"timeline","period_seconds":4,"color":[1,0,0],"width":.25,"brightness":1.,
+                    "tracks":[{"name":"short","clips":[clip]}],"loop":True}
+            decoded=decode_effect(effect)
+            self.assertEqual(decoded.render(0.,0.,None,"a").brightness,0)
+            report=runtime.effect_compatibility(decoded,["a"])
+            self.assertFalse(report["clear"])
+            self.assertTrue(report["covers_all_elapsed"])
+            self.assertFalse(report["hardware_qualified"])
+            span=report["devices"]["a"]["ranges"][0]
+            self.assertEqual(span["native_kelvin"],3700)
+            self.assertEqual(span["excluded_pct"],list(range(20,31)))
+            self.assertEqual(span["start"],9000.)
+            with self.assertRaisesRegex(ValueError,"effect compatibility blocked"):
+                await runtime.command(dict(op="start",request_id="short",zone_id="zone",devices=["a"],effect=effect))
+            self.assertEqual(runtime.manager.snapshots(),())
+            # Exact native range disjoint from recorded exclusion.
+            safe=decode_effect({**WHITE,"kelvin":3000})
+            self.assertTrue(runtime.effect_compatibility(safe,["a"])["clear"])
+            # Positive floor skips the recorded unsafe interval for every live gain.
+            row=runtime.library.data["calibrations"][1]
+            await runtime.command(dict(op="library_save",kind="calibrations",id=row["id"],revision=2,
+                value={**value,"selector":row["selector"],"excluded_ct":[],"minimum":.4}))
+            self.assertTrue(runtime.effect_compatibility(decoded,["a"])["clear"])
+            self.assertEqual(runtime.effect_compatibility(decoded,["missing"])["devices"]["missing"]["status"],"incompatible")
+        finally: await runtime.close()
+
+    async def test_fixed_white_rgb_audio_bound_and_zero(self):
+        profile=ChromaProfile("a","a","synthetic","test","127.0.0.1",1,10001,"yeelight_tcp",3500,3500,3500)
+        runtime=PhysicalRuntime([profile],Authority(),enabled=True,transport_factory=lambda p,c:Adapter(p))
+        try:
+            value={**VALUE,"selector":{**BIND,"transport":"yeelight_tcp"},"points":[],"brightness":[],"minimum":0,
+                "excluded_ct":[{"kelvin_min":3500,"kelvin_max":3500,"brightness_min":10,"brightness_max":20}]}
+            await runtime.command(dict(op="library_save",kind="calibrations",id=None,revision=0,value=value))
+            audio=decode_effect({"kind":"audio_spectrum","audio_source":"synthetic","brightness":.8})
+            self.assertFalse(runtime.effect_compatibility(audio,["a"])["clear"])
+            self.assertTrue(runtime.effect_compatibility(decode_effect({"kind":"pulse","brightness":0}),["a"])["clear"])
         finally: await runtime.close()

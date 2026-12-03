@@ -1,7 +1,7 @@
 """Deterministic linear-light effect targets; transport conversion is separate."""
 from dataclasses import dataclass
 from enum import StrEnum
-from math import cos, isfinite, pi
+from math import cos, isfinite, pi, nextafter, inf
 import colorsys
 from .tempo import TempoMap, Marker, decode_tempo, decode_markers, number
 
@@ -177,31 +177,60 @@ class Effect:
             raise ValueError("every selected lamp must belong to a nonempty layer or track")
         self.white_goals(devices)
 
+    def _target_spans(self, device):
+        if self.kind is EffectKind.LAYERED:
+            return [(0., 1., layer, layer.opacity) for layer in self.layers
+                    if layer.devices is None or device in layer.devices]
+        if self.kind is EffectKind.TIMELINE:
+            return [(c.start, c.start+c.duration, c.layer,
+                     upper_product(c.layer.opacity, min(1., nextafter(max(
+                         (key.value for key in c.keyframes), default=1.), inf))))
+                    for track in self.tracks if track.devices is None or device in track.devices
+                    for c in track.clips]
+        return []
+
     def white_goals(self, devices):
-        """Enumerate every reachable white goal; reject undefined cross-mode blends."""
+        """Enumerate every declared white goal; reject undefined cross-mode blends."""
         goals = []
         for device in devices:
             if self.kind is EffectKind.WHITE:
                 goals.append((device, self.kelvin))
                 continue
-            if self.kind is EffectKind.LAYERED:
-                spans = [(0., 1., l) for l in self.layers
-                         if l.devices is None or device in l.devices]
-            elif self.kind is EffectKind.TIMELINE:
-                spans = [(c.start, c.start+c.duration, c.layer)
-                         for t in self.tracks if t.devices is None or device in t.devices
-                         for c in t.clips]
-            else:
-                continue
-            for i, (start, end, layer) in enumerate(spans):
+            spans = self._target_spans(device)
+            for i, (start, end, layer, _maximum) in enumerate(spans):
                 if layer.effect.kind is not EffectKind.WHITE:
                     continue
                 if layer.blend is not Blend.OVER or any(
                         i != j and start < b and a < end
-                        for j, (a, b, _) in enumerate(spans)):
+                        for j, (a, b, _, _maximum) in enumerate(spans)):
                     raise ValueError("white targets require exclusive nonoverlapping lamp spans and over blend")
                 goals.append((device, layer.effect.kelvin))
         return tuple(goals)
+
+    def output_envelopes(self, device):
+        """Conservative bounds over all time, input audio and allowed mixer gains.
+
+        White spans are exclusive (the original white_goals contract).
+        RGB composites are bounded by the renderer's normalized peak and master
+        brightness, not by a sampled waveform. Empty/dark gaps add no CT level.
+        Time bounds for timeline white spans are in authored units.
+        """
+        self.white_goals((device,))
+        if self.kind is EffectKind.WHITE:
+            return ({"mode":"kelvin","kelvin":self.kelvin,
+                     "upper":self.brightness,"start":None,"end":None},)
+        spans = self._target_spans(device)
+        result = []
+        for start,end,layer,opacity in spans:
+            if layer.effect.kind is EffectKind.WHITE:
+                result.append({"mode":"kelvin","kelvin":layer.effect.kelvin,
+                    "upper":upper_product(layer.effect.brightness,opacity,self.brightness),
+                    "start":start if self.kind is EffectKind.TIMELINE else None,
+                    "end":end if self.kind is EffectKind.TIMELINE else None})
+        if self.kind not in (EffectKind.LAYERED,EffectKind.TIMELINE) or any(
+                layer.effect.kind is not EffectKind.WHITE for _,_,layer,_ in spans):
+            result.append({"mode":"rgb","upper":self.brightness,"start":None,"end":None})
+        return tuple(result)
 
     def render(self, elapsed: float, position: float, audio=None, device_id=None, group_gains=None) -> LightTarget:
         if (not isfinite(elapsed) or elapsed < 0 or
@@ -263,6 +292,17 @@ class Effect:
         else:
             level = (1 - cos(2 * pi * phase)) / 2
         return LightTarget(*self.color, self.brightness * level)
+
+
+def upper_product(*values):
+    # All factors are in [0,1]. Outward rounding also covers underflow of a
+    # positive authored value before the positive calibration floor is applied.
+    if not all(values):
+        return 0.
+    result = 1.
+    for value in values:
+        result = min(1., nextafter(result * value, inf))
+    return result
 
 
 class Blend(StrEnum):

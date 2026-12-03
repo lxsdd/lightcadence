@@ -198,6 +198,7 @@ class PhysicalSessions:
         self._pending = set()
         self._requests = {}
         self.white_preflight = None
+        self.effect_preflight = None
         self.state_allowed = None
 
     def _release(self, device):
@@ -256,6 +257,8 @@ class PhysicalSessions:
             if self.white_preflight is None:
                 raise SessionError("explicit white goals require capability and calibration preflight")
             self.white_preflight(effect, selected)
+        if comparison is None and self.effect_preflight is not None:
+            self.effect_preflight(effect, selected)
         self._reserved.update(selected)
         self._pending.add(request_id)
         attempted = []

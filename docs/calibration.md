@@ -242,3 +242,28 @@ throughout a timeline. Dark render targets do not mean power OFF. The panel
 can display the sample on the same saved floor; changes of scene, time, path,
 instance or library revision invalidate it. Native HA proposals and saved
 LightCadence scene samples remain distinct, with no automatic reapplication.
+
+
+## Whole-effect compatibility (declared CT safety domain)
+
+Unlike sample review, the same physical admission path now checks a conservative
+whole-domain envelope before any state read or transport acquisition. All
+exclusive explicit white spans are enumerated, including arbitrarily short or
+late clips, authored keyframe maxima, fades (bounded by one), loops, tempo maps,
+and all live group/master gains in [0,1]. RGB composites use the renderer's
+normalized brightness bound; fixed-white RGB uses its native Kelvin and that
+bound. Existing white mapping and monotone calibration curves are reused. The
+positive calibration floor may exclude unreachable low levels. Conservative
+native integer-percent bounds are tested against the existing cumulative model
+and device CT guard. Zero output does not energize a CT command. An envelope
+intersection blocks admission even if a more precise analysis might prove the
+combination unreachable. Per-frame guard and original restore guard remain
+independent. No time-grid scanning or duration-dependent sample count.
+
+The saved-scene report separates current sampled targets from this full-domain
+compatibility result. It covers declared native CT exclusions and white mapping
+compatibility, not unknown flicker limits, real hardware transitions, external
+writers, power/restore behavior or optical safety. RGB-only devices with no CT
+command are not asserted physically safe. Missing enrollment or incompatible
+white mapping blocks admission. Existing profile-edit fencing protects admitted
+shows against changed profiles; existing raw comparison preflight is unchanged.

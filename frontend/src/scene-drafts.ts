@@ -51,10 +51,10 @@ export class LightCadenceSceneDrafts extends LitElement{
     .identity{overflow-wrap:anywhere}
     summary{min-block-size:44px;align-content:center;cursor:pointer;font-weight:600}
   `];
-  static properties={library:{attribute:false},lights:{attribute:false},enrolled:{attribute:false},instanceId:{type:String},physical:{type:Boolean},disabled:{type:Boolean},
+  static properties={library:{attribute:false},lights:{attribute:false},enrolled:{attribute:false},instanceId:{type:String},physical:{type:Boolean},privateReference:{type:Boolean},disabled:{type:Boolean},
     draft:{state:true},selectedId:{state:true},sceneKey:{state:true},baseRevision:{state:true},baseInstance:{state:true},
     dirty:{state:true},importName:{state:true},sourceText:{state:true},message:{state:true},review:{state:true},deviceFilter:{state:true}};
-  declare library?:Library;declare lights:Light[];declare enrolled:string[];declare instanceId:string;declare physical:boolean;declare disabled:boolean;
+  declare library?:Library;declare lights:Light[];declare enrolled:string[];declare instanceId:string;declare physical:boolean;declare privateReference:boolean;declare disabled:boolean;
   declare draft?:DraftValue;declare selectedId:string;declare sceneKey:string;declare baseRevision:number;declare baseInstance:string;
   declare dirty:boolean;declare importName:string;declare sourceText:string;declare message:string;declare review?:DraftReview;
   declare deviceFilter:string;
@@ -62,7 +62,7 @@ export class LightCadenceSceneDrafts extends LitElement{
   private undoStack:HistoryEntry[]=[];
   private redoStack:HistoryEntry[]=[];
   private cleanValue?:DraftValue;
-  constructor(){super();this.lights=[];this.enrolled=[];this.instanceId="";this.physical=false;this.disabled=true;this.selectedId="";this.sceneKey="";
+  constructor(){super();this.lights=[];this.enrolled=[];this.instanceId="";this.physical=false;this.privateReference=false;this.disabled=true;this.selectedId="";this.sceneKey="";
     this.baseRevision=-1;this.baseInstance="";this.dirty=false;this.importName="Imported scene matrix";this.sourceText="";this.message="";this.deviceFilter="all";}
   private get current(){return !!this.draft&&this.baseInstance===this.instanceId&&this.baseRevision===this.library?.revision&&!this.library?.fault;}
   private get scene(){return this.draft?.scenes.find(s=>s.key===this.sceneKey);}
@@ -124,6 +124,14 @@ export class LightCadenceSceneDrafts extends LitElement{
   private bind(d:Device,id:string){
     const l=this.options(d).find(x=>x.id===id);if(id&&!l)return;
     this.edit(v=>{v.devices.find(x=>x.key===d.key)!.binding=l?{id:l.id,entity_id:l.entity_id}:null;});
+  }
+  private bindReference(){
+    if(!this.privateReference||this.disabled||!this.current||!this.draft)return;
+    const pending=this.draft.devices.filter(x=>!x.binding&&x.source_registry_id===null);
+    const matches=pending.map(x=>({key:x.key,options:this.options(x).filter(l=>l.entity_id===x.entity_id&&l.id.startsWith("sim-"))}));
+    if(matches.some(x=>x.options.length!==1)) {this.message="Reference mapping incomplete — bind individually.";return;}
+    this.edit(v=>{for(const m of matches){const l=m.options[0];v.devices.find(x=>x.key===m.key)!.binding={id:l.id,entity_id:l.entity_id};}});
+    this.message="Matched synthetic identities only — review and save explicitly.";
   }
   private get valid(){const d=this.draft;return !!d?.name.trim()&&d.devices.every(x=>this.bindingValid(x))&&d.scenes.every(s=>s.name.trim()&&Object.values(s.targets).every(validTarget));}
   private setTarget(key:string,target:Target){this.edit(d=>{const s=d.scenes.find(x=>x.key===this.sceneKey);if(s)s.targets[key]=target;});}
@@ -198,6 +206,7 @@ export class LightCadenceSceneDrafts extends LitElement{
       ${this.message?html`<p role="status">${this.message}</p>`:nothing}
       ${d?html`<p>${d.devices.length} source lights · ${d.scenes.length} scenes · ${d.devices.length*d.scenes.length} cells · ${d.devices.filter(x=>!x.binding).length} unresolved identities</p>
         ${!this.current?html`<p role="alert">Library or engine changed — reload before saving or reviewing.</p>`:nothing}
+        ${this.privateReference?html`<p>Original private reference targets. Registry bindings in this workspace are synthetic, not HA identities.</p><button ?disabled=${locked||!d.devices.some(x=>!x.binding)} @click=${()=>this.bindReference()}>Match exact synthetic reference identities</button>`:nothing}
         <label>Draft name<input aria-label="Draft name" .value=${d.name} ?disabled=${locked} @input=${(e:Event)=>this.edit(x=>x.name=(e.target as HTMLInputElement).value)}></label>
         <label>Draft scene<select aria-label="Draft scene" .value=${this.sceneKey} ?disabled=${locked} @change=${(e:Event)=>{this.sceneKey=(e.target as HTMLSelectElement).value;this.clearReview();}}>${d.scenes.map(x=>html`<option value=${x.key}>${x.name}</option>`)}</select></label>
         ${s?html`<label>Draft scene name<input aria-label="Draft scene name" .value=${s.name} ?disabled=${locked} @input=${(e:Event)=>this.edit(x=>x.scenes.find(y=>y.key===this.sceneKey)!.name=(e.target as HTMLInputElement).value)}></label>

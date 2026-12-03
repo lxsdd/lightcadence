@@ -112,6 +112,7 @@ class TimelineEditor extends LitElement {
         <label>Curve <select aria-label=${"Key "+(ki+1)+" curve"} .value=${k.curve} ?disabled=${this.locked} @change=${(e:Event)=>this.setClip(i,j,c=>c.keyframes[ki].curve=(e.target as HTMLSelectElement).value as Key["curve"])}>${["linear","hold","smooth"].map(v=>html`<option value=${v}>${v}</option>`)}</select></label>
         <button aria-label=${"Remove key "+(ki+1)} ?disabled=${this.locked} @click=${()=>this.setClip(i,j,c=>c.keyframes.splice(ki,1))}>Remove</button></div>`)}
       <div class="actions"><button ?disabled=${this.locked||(clip.keyframes.at(-1)?.time??-1)>=clip.duration} @click=${()=>this.setClip(i,j,c=>{const last=c.keyframes.at(-1)?.time;c.keyframes.push({time:last===undefined?0:Math.min(c.duration,last+1),value:1,curve:"linear"});})}>Add keyframe</button>
+      <button ?disabled=${this.locked} @click=${()=>this.edit(ts=>{const c=structuredClone(ts[i].clips[j]);c.start+=c.duration;ts[i].clips.splice(j+1,0,c);this.selected=i+"/"+(j+1);})}>Duplicate clip after original</button>
       <button ?disabled=${this.locked||j===0} @click=${()=>this.clipMove(i,j,-1)}>Earlier priority</button><button ?disabled=${this.locked||j===this.tracks[i].clips.length-1} @click=${()=>this.clipMove(i,j,1)}>Later priority</button>
       <button ?disabled=${this.locked} @click=${()=>{this.edit(t=>t[i].clips.splice(j,1));this.selected="";}}>Remove clip</button></div>
     </article>`:html`<p>Select a clip to edit timing and keys.</p>`}

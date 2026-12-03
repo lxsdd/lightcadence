@@ -66,6 +66,13 @@ await test("original panel and engine synthetic end-to-end workspace",async()=>{
   await fill(mobile,"Clip duration","5");
   await mobile.getByLabel("Clip duration",{exact:true}).press("Tab");
   await mobile.getByText("Prepared effect or library changed — validate again.",{exact:true}).waitFor();
+  await click(mobile,"Undo timeline edit");
+  assert.equal(await mobile.getByLabel("Clip duration",{exact:true}).inputValue(),"4");
+  await click(mobile,"Redo timeline edit");
+  assert.equal(await mobile.getByLabel("Clip duration",{exact:true}).inputValue(),"5");
+  await click(mobile,"Duplicate clip after original");
+  await mobile.getByRole("button",{name:"Clip 2: pulse · 5 s",exact:true}).waitFor();
+  await click(mobile,"Undo timeline edit");
   await click(mobile,"Validate whole prepared effect");
   await mobile.getByText("Complete timeline duration: 5.000 s.",{exact:true}).waitFor();
   await click(mobile,"Save new scene");

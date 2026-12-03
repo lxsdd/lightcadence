@@ -163,3 +163,26 @@ A scene save requires the same ordered lights as its selected saved zone.
 The integrated browser regression additionally restarts the isolated engine
 container and checks that floor, correction profile, inactive matrix and
 timeline re-open from the same real library volume without resuming sessions.
+
+### Owner-local reference mode
+
+With a separately mounted, read-only private ZIP at /private-reference.zip,
+start the workbench with explicit --private-sha256 and --source-member.
+The original handoff audit checks the matrix and companion paths. The archive
+manifest must cover the source and three geometry companions. The dedicated
+library marker binds the volume to the archive digest; never reuse an example
+or differently bound volume. Source geometry and goals remain original local
+references, whereas every registry identity, model, state, capability, anchor
+and transport sample in this simulation is synthetic. The private mode uses
+uniform simulated dual RGB/CT capability, not a reconstruction of actual
+hardware limitations. Related entities are spatial aliases, never enrolled
+show targets. A provisional positive scale must be entered explicitly. The
+original scene workspace can explicitly match all unresolved exact synthetic
+entity names in one undoable edit; nothing is automatically saved or started.
+No private data is included in source or CI. The synthetic regression uses an
+invented matrix and checks digest, alias, identity and volume mismatch fences.
+Timeline edit history covers tracks, clips, timing, loop and end action, with
+40 browser-local snapshots; loading a scene or replacing the editor clears
+history. Explicit save is still the persistent checkpoint. Duplicate clip
+copies the current clip immediately after its original; validation remains
+necessary for overlaps or target compatibility.

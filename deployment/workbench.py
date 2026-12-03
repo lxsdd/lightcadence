@@ -1,11 +1,16 @@
 """Standalone, synthetic-only browser boundary for the original LightCadence runtime.
 
 Not an HA integration, device simulator of optical response, or installable
-hardware candidate. Fixed synthetic enrollment; no real transport constructors
+hardware candidate. Synthetic enrollment; no real transport constructors
 are used for frame delivery. No device addresses, credentials or HA endpoints
 are read from the environment, browser or library.
 """
+import argparse
 import asyncio
+from hashlib import sha256
+import io
+import json
+from zipfile import ZipFile
 from dataclasses import replace
 from pathlib import Path
 import secrets
@@ -14,6 +19,9 @@ from aiohttp import web
 from engine.lightcadence_engine.effects import LightTarget, KelvinTarget
 from engine.lightcadence_engine.enrollment import ChromaProfile, Observation
 from engine.lightcadence_engine.library import ProjectLibrary
+from engine.lightcadence_engine.handoff_review import load_source, review, SECTIONS, ARCHIVE_LIMIT
+from engine.lightcadence_engine.scene_drafts import prepare_scene_draft
+from engine.lightcadence_engine.chroma import _unique_pairs
 from engine.lightcadence_engine.runtime import PhysicalRuntime
 from engine.lightcadence_engine.sessions import Conflict, DeviceState, StaleRevision
 
@@ -25,8 +33,8 @@ IDS = ("sim-reference", "sim-rgb", "sim-tuya")
 
 
 class SyntheticAuthority:
-    def __init__(self):
-        self.states = {d: DeviceState(True, LightTarget(1, 1, 1, .5)) for d in IDS}
+    def __init__(self, ids=IDS):
+        self.states = {d: DeviceState(True, LightTarget(1, 1, 1, .5)) for d in ids}
 
     async def read(self, profile):
         state = self.states[profile.device_id]
@@ -75,8 +83,7 @@ class SyntheticTransport:
         self.acquired = False
 
 
-def runtime_for(directory):
-    authority = SyntheticAuthority()
+def runtime_for(directory, reference=None):
     profiles = [
         ChromaProfile(IDS[0], IDS[0], "synthetic-reference", "simulation-v1", "127.0.0.1", 1., 19001,
                       transport="yeelight_tcp", ct_min_kelvin=2700, ct_max_kelvin=6500),
@@ -84,6 +91,12 @@ def runtime_for(directory):
         ChromaProfile(IDS[2], IDS[2], "synthetic-tuya", "simulation-v1", "127.0.0.1", .05, 19003,
                       transport="tuya_v35"),
     ]
+    if reference is not None:
+        # Simulation capabilities, deliberately independent of real device models.
+        profiles = [ChromaProfile(row['id'],row['id'],'synthetic-dual-rgb-ct','simulation-v1',
+                    '127.0.0.1',1.,19000+i,transport='yeelight_tcp',ct_min_kelvin=1700,ct_max_kelvin=6500)
+                    for i,row in enumerate(reference['primary'])]
+    authority = SyntheticAuthority([p.device_id for p in profiles])
     lib = ProjectLibrary(directory)
     try:
         runtime = PhysicalRuntime(profiles, authority, enabled=True,
@@ -96,7 +109,9 @@ def runtime_for(directory):
         raise
 
 
-def lights_for(runtime):
+def lights_for(runtime, reference=None):
+    if reference is not None:
+        return [{**r,'transport':runtime.device_transports[r['id']]} for r in reference['primary']]
     names = ("SIM Reference", "SIM RGB", "SIM Tuya")
     return [dict(id=d, entity_id="light."+d.replace("-", "_"), name=name, area_id=None,
                  available=True, transport=runtime.device_transports[d]) for d,name in zip(IDS,names)]
@@ -126,20 +141,21 @@ def examples():
             "scenes.json":handoff}
 
 
-def selection_fence(payload, lights):
+def selection_fence(payload, lights, spatial=None):
     actual = {r["id"]:r["entity_id"] for r in lights}
+    spatial_actual = {r['id']:r['entity_id'] for r in (spatial if spatial is not None else lights)}
     value = payload.get("value")
     if payload.get("op") == "library_save" and payload.get("kind") == "floorplans":
         if not isinstance(value,dict):
             raise ValueError("invalid floor")
         ids = [d for f in value["features"] if f.get("device_id") for d in [f["device_id"],*f.get("related_device_ids",[])]]
-        if len(set(ids))!=len(ids) or not set(ids)<=actual.keys():
+        if len(set(ids))!=len(ids) or not set(ids)<=spatial_actual.keys():
             raise ValueError("unknown synthetic light")
         review = payload.pop("identity_review", None)
         if payload.get("id") is None and "source_scale" in value and review is None:
             raise ValueError("identity review required")
         if review is not None and (not isinstance(review,list) or len(review)!=len(ids) or
-                any(not isinstance(r,dict) or set(r)!={"id","entity_id"} or actual.get(r["id"])!=r["entity_id"] for r in review)
+                any(not isinstance(r,dict) or set(r)!={"id","entity_id"} or spatial_actual.get(r["id"])!=r["entity_id"] for r in review)
                 or {r["id"] for r in review}!=set(ids)):
             raise ValueError("invalid synthetic identity review")
     if "identity_review" in payload:
@@ -168,11 +184,81 @@ PAGE = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewp
 <lightcadence-panel></lightcadence-panel><script type="module" src="/bridge.js"></script></html>"""
 
 
-def create_app(runtime, bundle):
+def read_private_reference(path, member, expected_sha):
+    """Read an owner-local archive; no extraction, network or real enrollment."""
+    document, integrity, names = load_source(path, member, expected_sha)
+    report = review(document, names, member)
+    matrix = {key:document[key] for key in SECTIONS}
+    draft = prepare_scene_draft(matrix,"Private reference")
+    # Real stable registry IDs must never be treated as simulator enrollment.
+    if any(row["source_registry_id"] is not None for row in draft["devices"]):
+        raise ValueError("private reference requires unresolved registry identities")
+    raw = Path(path).read_bytes()
+    if len(raw)>ARCHIVE_LIMIT or sha256(raw).hexdigest()!=integrity["input_sha256"]:
+        raise ValueError("reference changed during review")
+    from pathlib import PurePosixPath
+    root=PurePosixPath(member).parent
+    with ZipFile(io.BytesIO(raw)) as archive:
+        manifest=str(root/"SHA256SUMS.txt")
+        if manifest not in names:
+            raise ValueError("private reference manifest missing")
+        hashes={}
+        for line in archive.read(manifest).decode("utf-8-sig").splitlines():
+            if not line.strip(): continue
+            digest,name=line.split(maxsplit=1)
+            name=name.removeprefix("*").removeprefix("./")
+            full=str(root/name)
+            if full in hashes or full not in names or sha256(archive.read(full)).hexdigest()!=digest.lower():
+                raise ValueError("reference manifest mismatch")
+            hashes[full]=digest
+        geo=document["geometry"]
+        companions={k:str(root/geo[k]) for k in ("positions_file","svg_file","mapping_file")}
+        if not {member,*companions.values()}<=hashes.keys():
+            raise ValueError("reference manifest incomplete")
+        positions=json.loads(archive.read(companions["positions_file"]),object_pairs_hook=_unique_pairs)
+        mapping=json.loads(archive.read(companions["mapping_file"]),object_pairs_hook=_unique_pairs)
+        svg=archive.read(companions["svg_file"]).decode("utf-8-sig")
+    source={r["entity_id"]:r for r in draft["devices"]}
+    rows=positions["devices"]
+    if len(rows)!=len(source) or {r["entity_id"] for r in rows}!=source.keys():
+        raise ValueError("reference position identity mismatch")
+    primary=[]; aliases=[]
+    for row in rows:
+        entity=row["entity_id"]
+        related=source[entity]["related_entity_ids"]
+        if row.get("related_entity_ids",[])!=related:
+            raise ValueError("reference related identity mismatch")
+        if "registry_id" in row or "related_registry_ids" in row:
+            raise ValueError("real registry identity cannot be used for simulation")
+        def light(e,name):
+            return dict(id="sim-"+sha256(e.encode()).hexdigest(),entity_id=e,
+                        name=name,area_id=None,available=True)
+        primary.append(light(entity,"SIM · "+row["name"]))
+        aliases.extend(light(e,"SIM alias · "+e) for e in related)
+    return {"digest":integrity["input_sha256"],"primary":primary,"aliases":aliases,
+            "examples":{"floor.svg":svg,"positions.json":positions,"mapping.json":mapping,
+                        "scenes.json":matrix},"report":report}
+
+
+def mark_volume(directory, reference=None):
+    marker=directory/"SYNTHETIC-WORKBENCH"
+    expected="synthetic-only-v1\n" if reference is None else "private-reference-v1:"+reference["digest"]+"\n"
+    if marker.is_symlink():
+        raise ValueError("invalid marker")
+    if not marker.exists():
+        if any(directory.iterdir()):
+            raise ValueError("refusing nonempty unmarked library")
+        with marker.open("x",encoding="ascii") as f: f.write(expected)
+    if marker.read_text(encoding="ascii")!=expected:
+        raise ValueError("workbench library belongs to another reference")
+
+
+def create_app(runtime, bundle, reference=None):
     # Per-process capability. Only the exact loopback Host can obtain it.
     # Not the HA/engine bearer token. No CORS, remote assets or HA credentials.
     capability=secrets.token_urlsafe(32)
-    lights=lights_for(runtime)
+    lights=lights_for(runtime,reference)
+    spatial=lights+(reference['aliases'] if reference is not None else [])
     @web.middleware
     async def guard(request, handler):
         if request.host != HOST or request.headers.get("Sec-Fetch-Site") == "cross-site":
@@ -201,7 +287,11 @@ def create_app(runtime, bundle):
     app.cleanup_ctx.append(lifecycle)
 
     async def home(_):
-        return web.Response(text=PAGE,content_type="text/html")
+        page=PAGE
+        if reference is not None:
+            page=page.replace("Use only synthetic examples in this workspace.","PRIVATE LOCAL REFERENCE — original geometry and scene goals; simulated device identities, capabilities, states and measurements.")
+            page=page.replace("Example scale 0.1 m/unit is invented for software testing.","Reference scale is unmeasured. Use an explicitly provisional positive scale only for software testing.")
+        return web.Response(text=page,content_type="text/html")
     async def panel(_):
         return web.Response(body=bundle,content_type="text/javascript")
     async def bridge(_):
@@ -213,7 +303,7 @@ panel.hass={callWS:async message=>{
 }};"""
         return web.Response(text=js.replace("CAPABILITY",capability),content_type="text/javascript")
     async def example(request):
-        item=examples().get(request.match_info["name"])
+        item=(examples() if reference is None else reference["examples"]).get(request.match_info["name"])
         if item is None:
             raise web.HTTPNotFound()
         if isinstance(item,str):
@@ -236,7 +326,7 @@ panel.hass={callWS:async message=>{
             kind=message.get("type")
             if kind=="lightcadence/catalog" and set(message)=={"type"}:
                 return web.json_response(dict(schema_version=1,entries=[ENTRY],lights=lights,
-                    physical_output_enabled=True,simulation_only=True))
+                    physical_output_enabled=True,simulation_only=True,private_reference=reference is not None,spatial_lights=spatial))
             if message.get("entry_id")!=ENTRY:
                 return error("not_found",404)
             if kind=="lightcadence/state" and set(message)=={"type","entry_id"}:
@@ -246,7 +336,7 @@ panel.hass={callWS:async message=>{
             payload=message["payload"]
             if not isinstance(payload,dict) or payload.pop("instance_id",None)!=runtime.instance_id:
                 return error("stale_instance",409)
-            selection_fence(payload,lights)
+            selection_fence(payload,lights,spatial)
             result=await runtime.command(payload)
             return web.json_response({**result,"simulation_only":True})
         except Conflict:
@@ -270,18 +360,21 @@ def main():
     directory=Path("/workbench-data")
     if not directory.is_dir() or directory.is_symlink():
         raise ValueError("dedicated synthetic workbench volume required")
-    # Refuse unmarked existing data instead of opening a production library.
-    marker=directory/"SYNTHETIC-WORKBENCH"
-    if marker.is_symlink():
-        raise ValueError("invalid marker")
-    if not marker.exists():
-        if any(directory.iterdir()):
-            raise ValueError("refusing nonempty unmarked library")
-        marker.write_text("synthetic-only-v1\n",encoding="ascii")
-    if marker.read_text(encoding="ascii")!="synthetic-only-v1\n":
-        raise ValueError("invalid workbench marker")
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--private-sha256")
+    parser.add_argument("--source-member")
+    args=parser.parse_args()
+    reference=None
+    try:
+        if bool(args.private_sha256)!=bool(args.source_member):
+            raise ValueError("explicit reference digest and member required")
+        if args.private_sha256:
+            reference=read_private_reference("/private-reference.zip",args.source_member,args.private_sha256)
+        mark_volume(directory,reference)
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError,OverflowError):
+        raise SystemExit("WORKBENCH_REFERENCE_BLOCKED: invalid archive, digest or dedicated volume") from None
     bundle=Path("/app/panel.js").read_bytes()
-    web.run_app(create_app(runtime_for(directory),bundle),host="0.0.0.0",port=PORT,access_log=None,print=None)
+    web.run_app(create_app(runtime_for(directory,reference),bundle,reference),host="0.0.0.0",port=PORT,access_log=None,print=None)
 
 
 if __name__=="__main__":

@@ -858,6 +858,52 @@ try {
     await page.close();
   });
 
+  await test("schematic source review requires neither metric scale nor registry and cannot write",async()=>{
+    const page=await browser.newPage({viewport:{width:390,height:844}});
+    await page.goto(origin);
+    await page.evaluate(async()=>{
+      await customElements.whenDefined("lightcadence-panel");
+      const panel=document.querySelector("lightcadence-panel");window.schematicCalls=[];
+      const state={schema_version:1,instance_id:"schematic",output_mode:"preview",physical_output_enabled:false,sessions:[],targets:{},library:{revision:0,zones:[],scenes:[],floorplans:[],spatial_paths:[],persistent:false,fault:false}};
+      panel.hass={callWS:async msg=>{
+        if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["entry"],physical_output_enabled:false,lights:[]};
+        if(msg.payload)window.schematicCalls.push(structuredClone(msg.payload));
+        return structuredClone(state);
+      }};
+    });
+    await page.getByText("Connected",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Open floorplan editor"}).click();
+    await page.getByRole("button",{name:"Local schematic import"}).click();
+    const svg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="10 20 100 80"><rect x="10" y="20" width="100" height="80"/><line x1="10" y1="20" x2="110" y2="20"/></svg>';
+    const positions={schema:"spatial-position-review.v1",coordinate_system:{viewBox:[10,20,100,80],units:"schematic_svg_units",measured:false},furniture:[],devices:[{number:1,name:"Synthetic light",zone:"Zone",entity_id:"light.synthetic",related_entity_ids:["light.related"],x:50,y:50,confirmed:true}]};
+    const mapping=[{index:1,kind:"room",name:"Room"},{index:2,kind:"wall",name:"Wall"}];
+    await page.getByLabel("Architecture SVG").setInputFiles({name:"test.svg",mimeType:"image/svg+xml",buffer:Buffer.from(svg)});
+    await page.getByLabel("Position JSON").setInputFiles({name:"test.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(positions))});
+    await page.getByLabel("Shape mapping JSON file").setInputFiles({name:"mapping.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(mapping))});
+    await page.getByRole("button",{name:"Review schematic without scale"}).click();
+    await page.getByText("Schematic review ready — source units only. No registry binding, draft or command.",{exact:true}).waitFor();
+    const preview=page.getByRole("img",{name:"Unscaled schematic preview"});
+    assert.equal(await preview.getAttribute("viewBox"),"10 20 100 80");
+    assert.equal(await preview.locator("g.geometry").count(),3);
+    await page.getByText("3 geometry items · 1 light positions · 1 related identities · 1 zones. Source units only; no measured scale or registry confirmation.",{exact:true}).waitFor();
+    assert.equal(await page.getByLabel("Meters per SVG unit").inputValue(),"");
+    assert.equal(await page.getByRole("button",{name:"Save floor",exact:true}).isDisabled(),true);
+    assert.equal(await page.evaluate(()=>window.schematicCalls.length),0);
+    await page.getByRole("button",{name:"Prepare imported draft"}).click();
+    await page.getByText("Set explicit positive schematic scale",{exact:true}).waitFor();
+    await page.getByLabel("Meters per SVG unit").fill("0.1");
+    await page.getByRole("button",{name:"Prepare imported draft"}).click();
+    await page.getByText("Unresolved or duplicate light identity: light.synthetic",{exact:true}).waitFor();
+    await page.getByLabel("Shape mapping JSON",{exact:true}).fill(JSON.stringify(mapping.slice(0,1)));
+    assert.equal(await preview.count(),0);
+    await page.getByRole("button",{name:"Review schematic without scale"}).click();
+    await page.getByText("Classify or explicitly ignore every SVG shape",{exact:true}).waitFor();
+    assert.equal(await preview.count(),0);
+    assert.equal(await page.getByRole("button",{name:"Save floor",exact:true}).isDisabled(),true);
+    assert.equal(await page.evaluate(()=>window.schematicCalls.length),0);
+    await page.close();
+  });
+
   await test("local schematic import preserves confirmed aliases and makes no commands before save",async()=>{
     const page=await browser.newPage({viewport:{width:390,height:844}});
     await page.goto(origin);

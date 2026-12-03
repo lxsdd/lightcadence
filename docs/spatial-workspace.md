@@ -64,3 +64,16 @@ An explicit save/reload clears local history and uses the existing revisioned
 engine library as the sole persistent authority. Undoing back to the saved
 value is clean; an unsaved imported draft still requires an explicit save.
 No device command, HA scene write or automatic persistence is added.
+
+## Unscaled source review before a floor draft
+
+The existing local import area accepts the mapping JSON as a file or text and
+can display the validated source geometry in original SVG units without a
+metric scale or any HA registry records. Both source review and actual import
+use the same structural parser. The view consists only of safe numeric
+vertices and escaped labels; imported markup is not rendered. It is not a
+library draft, has no generated registry bindings or metric dimensions, and
+cannot be saved or used for light selection. Source changes invalidate the
+review. The usual explicit scale, live registry resolution, ordered zone
+membership, identity confirmation and revision fences still apply to actual
+import and save. No owner data is included in source or CI fixtures.

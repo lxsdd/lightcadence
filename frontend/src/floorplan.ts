@@ -1,5 +1,6 @@
 import {LitElement,html,svg,css,nothing} from "lit";
-import {importFloor,inspectSvg} from "./floor-import";
+import {importFloor,inspectSvg,reviewSchematic} from "./floor-import";
+import type {SchematicReview} from "./floor-import";
 import type {Coverage} from "./calibration";
 type IdentityReviewRow={id:string;entity_id:string;role:string;feature:string};
 export type SceneReviewRow={original:Record<string,unknown>;corrected?:Record<string,unknown>;status:string;reason?:string;comparisonBlocked?:string|null;offSupported?:boolean};
@@ -25,7 +26,7 @@ const kinds:Record<string,string>={room:"Room outline",zone:"Functional zone",fu
 
 class FloorplanEditor extends LitElement {
   static properties={library:{attribute:false},lights:{attribute:false},disabled:{type:Boolean},targetColors:{attribute:false},instanceId:{attribute:false},coverage:{attribute:false},sceneReview:{attribute:false},reviewMode:{state:true},calibrationDisabled:{type:Boolean},
-    draft:{state:true},selected:{state:true},planId:{state:true},kind:{state:true},featureName:{state:true},device:{state:true},zone:{state:true},points:{state:true},snap:{state:true},message:{state:true},dirty:{state:true},zoom:{state:true},viewX:{state:true},viewY:{state:true},panMode:{state:true},showGrid:{state:true},importOpen:{state:true},importSvg:{state:true},importJson:{state:true},importMapping:{state:true},importScale:{state:true},importName:{state:true},importReport:{state:true},importIdentityReview:{state:true},importIdentityConfirmed:{state:true},actualMode:{state:true},selectMode:{state:true},selectionDisabled:{type:Boolean}};
+    draft:{state:true},selected:{state:true},planId:{state:true},kind:{state:true},featureName:{state:true},device:{state:true},zone:{state:true},points:{state:true},snap:{state:true},message:{state:true},dirty:{state:true},zoom:{state:true},viewX:{state:true},viewY:{state:true},panMode:{state:true},showGrid:{state:true},importOpen:{state:true},importSvg:{state:true},importJson:{state:true},importMapping:{state:true},importScale:{state:true},importName:{state:true},importReport:{state:true},importReview:{state:true},importIdentityReview:{state:true},importIdentityConfirmed:{state:true},actualMode:{state:true},selectMode:{state:true},selectionDisabled:{type:Boolean}};
   declare library?:Library;
   declare lights:Light[];
   declare disabled:boolean;
@@ -54,6 +55,8 @@ class FloorplanEditor extends LitElement {
   declare showGrid:boolean;
   declare importOpen:boolean; declare importSvg:string; declare importJson:string; declare importMapping:string;
   declare importScale:number; declare importName:string; declare importReport:string;
+  declare importReview?:SchematicReview;
+  private importReadGeneration={svg:0,json:0,mapping:0};
   declare importIdentityReview:IdentityReviewRow[];declare importIdentityConfirmed:boolean;
   declare actualMode:boolean; declare selectMode:boolean; declare selectionDisabled:boolean;
   private panDrag?:{pointer:number;start:DOMPoint;inverse:DOMMatrix;x:number;y:number};
@@ -105,24 +108,53 @@ class FloorplanEditor extends LitElement {
     const v=this.view();this.setView(v.x+dx*v.w/4,v.y+dy*v.h/4);
   }
   private point(e:PointerEvent):Point|undefined{
-    const canvas=this.renderRoot.querySelector("svg");
+    const canvas=this.renderRoot.querySelector<SVGSVGElement>('svg[aria-label="Floor drawing surface"]');
     const m=canvas?.getScreenCTM();if(!m)return;
     const v=new DOMPoint(e.clientX,e.clientY).matrixTransform(m.inverse());
     const limit=(n:number,max:number)=>Math.max(0,Math.min(max,this.snap>0?Math.round(n/this.snap)*this.snap:n));
     return [limit(v.x,this.draft.width),limit(v.y,this.draft.height)];
   }
-  private async readImport(e:Event,kind:"svg"|"json"){
+  private async readImport(e:Event,kind:"svg"|"json"|"mapping"){
     const input=e.target as HTMLInputElement,file=input.files?.[0];if(!file)return;
-    try{const contents=await file.text();if(kind==="svg"){this.importReport=inspectSvg(contents);this.importSvg=contents;}else this.importJson=contents;}
-    catch(error){if(kind==="svg")this.importSvg="";else this.importJson="";this.importReport=error instanceof Error?error.message:"Invalid local file";}
-    finally{input.value="";}
+    const generation=++this.importReadGeneration[kind];
+    this.importReview=undefined;this.importReport="";
+    const assign=(value:string)=>{if(kind==="svg")this.importSvg=value;else if(kind==="json")this.importJson=value;else this.importMapping=value;};
+    assign("");
+    try{const contents=await file.text();if(generation!==this.importReadGeneration[kind])return;
+      if(kind==="svg")this.importReport=inspectSvg(contents);
+      assign(contents);}
+    catch(error){if(generation===this.importReadGeneration[kind])this.importReport=error instanceof Error?error.message:"Invalid local file";}
+    finally{if(generation===this.importReadGeneration[kind])input.value="";}
+  }
+  private reviewImport(){
+    this.importReview=undefined;
+    try{this.importReview=reviewSchematic(this.importSvg,this.importJson,this.importMapping);this.importReport="Schematic review ready — source units only. No registry binding, draft or command.";}
+    catch(error){this.importReport=error instanceof Error?error.message:"Invalid local import";}
+  }
+  private renderImportReview(){
+    const review=this.importReview;if(!review)return nothing;
+    const [x,y,w,h]=review.viewBox,r=Math.min(w,h)/80,pts=(points:Point[])=>points.map(v=>v.join(",")).join(" ");
+    const order=["room","furniture","wall","opening","zone","effect_path","strip","lamp"];
+    const visible=[...review.features].sort((a,b)=>order.indexOf(a.kind)-order.indexOf(b.kind));
+    const lamps=review.features.filter(f=>f.source),aliases=lamps.reduce((n,f)=>n+(f.source?.related_entity_ids.length??0),0);
+    return html`<section aria-label="Read-only schematic review">
+      <p>${review.features.length} geometry items · ${lamps.length} light positions · ${aliases} related identities · ${review.zones.length} zones. Source units only; no measured scale or registry confirmation.</p>
+      <svg aria-label="Unscaled schematic preview" role="img" class="schematic-preview" style=${"aspect-ratio:"+w+"/"+h} viewBox=${[x,y,w,h].join(" ")}>
+        <rect x=${x} y=${y} width=${w} height=${h} fill="var(--primary-background-color,#202735)"/>
+        ${visible.map(g=>svg`<g class=${"geometry "+g.kind}><title>${g.name}</title>
+          ${g.kind==="lamp"?svg`<circle cx=${g.points[0][0]} cy=${g.points[0][1]} r=${r*2} fill="var(--primary-color,#448bd0)"/>`:polygon(g.kind)?svg`<polygon points=${pts(g.points)} vector-effect="non-scaling-stroke"/>`:svg`<polyline points=${pts(g.points)} vector-effect="non-scaling-stroke"/>`}
+        </g>`)}
+      </svg>
+      <details><summary>Source lights and zones (unbound)</summary>${lamps.map(f=>html`<p style="overflow-wrap:anywhere">${f.name} · ${f.zone} · ${f.source?.entity_id}${f.source?.related_entity_ids.length?html` · Related: ${f.source.related_entity_ids.join(", ")}`:nothing}</p>`)}</details>
+      <p>Preparing a savable floor still requires an explicit positive scale and current HA registry review.</p>
+    </section>`;
   }
   private prepareImport(){
     if(this.disabled||this.dirty||this.points.length||this.planId||!this.library)return;
     try{const next=importFloor(this.importSvg,this.importJson,this.importMapping,this.importScale,this.importName,this.lights,this.library.zones);
       const review=next.features.flatMap(f=>f.device_id?[{id:f.device_id,role:"Primary",feature:f.name},...(f.related_device_ids??[]).map(id=>({id,role:"Related",feature:f.name}))]:[]).map(row=>{const entity=this.lights.find(l=>l.id===row.id)?.entity_id;if(!entity)throw new Error("Missing registry identity");return {...row,entity_id:entity};});
       this.change(next);this.importIdentityReview=review;this.importIdentityConfirmed=false;this.fit();this.importReport="Draft prepared — review geometry and save explicitly. No commands sent.";
-      this.importSvg="";this.importJson="";this.importMapping="[]";
+      this.importSvg="";this.importJson="";this.importMapping="[]";this.importReview=undefined;
     }catch(error){this.importReport=error instanceof Error?error.message:"Invalid local import";}
   }
   private get identityReviewCurrent(){
@@ -257,10 +289,13 @@ class FloorplanEditor extends LitElement {
           <label>Position JSON<input aria-label="Position JSON" type="file" accept=".json,application/json" @change=${(e:Event)=>void this.readImport(e,"json")}></label>
           <label>Imported floor name<input aria-label="Imported floor name" .value=${this.importName} @input=${(e:Event)=>this.importName=(e.target as HTMLInputElement).value}></label>
           <label>Meters per SVG unit<input aria-label="Meters per SVG unit" type="number" min="0" step="any" .value=${Number.isFinite(this.importScale)?String(this.importScale):""} @input=${(e:Event)=>this.importScale=(e.target as HTMLInputElement).valueAsNumber}></label>
-          <label>Shape mapping JSON<textarea aria-label="Shape mapping JSON" rows="5" style="width:100%;box-sizing:border-box" .value=${this.importMapping} @input=${(e:Event)=>this.importMapping=(e.target as HTMLTextAreaElement).value}></textarea></label>
+          <label>Shape mapping JSON file<input aria-label="Shape mapping JSON file" type="file" accept=".json,application/json" @change=${(e:Event)=>void this.readImport(e,"mapping")}></label>
+          <label>Shape mapping JSON<textarea aria-label="Shape mapping JSON" rows="5" style="width:100%;box-sizing:border-box" .value=${this.importMapping} @input=${(e:Event)=>{this.importReadGeneration.mapping++;this.importMapping=(e.target as HTMLTextAreaElement).value;this.importReview=undefined;this.importReport="";}}></textarea></label>
           <p>Fields: index (1-based), kind, name, zone for zone/effect_path. Ignore needs index and kind. Unsupported paths/transforms must be flattened explicitly.</p>
           <pre role="status" style="white-space:pre-wrap;overflow-wrap:anywhere">${this.importReport}</pre>
-          <button ?disabled=${this.disabled||this.dirty||!!this.points.length||!!this.planId||!this.importSvg||!this.importJson} @click=${()=>this.prepareImport()}>Prepare imported draft</button>
+          <button ?disabled=${!this.importSvg||!this.importJson||!this.importMapping} @click=${()=>this.reviewImport()}>Review schematic without scale</button>
+          ${this.renderImportReview()}
+          <button ?disabled=${this.disabled||this.dirty||!!this.points.length||!!this.planId||!this.importSvg||!this.importJson||!this.importMapping} @click=${()=>this.prepareImport()}>Prepare imported draft</button>
         </section>`:nothing}
         ${this.draft.source_scale?html`<p>Imported schematic scale: ${this.draft.source_scale.meters_per_unit} m/unit · not measured.</p>`:nothing}
         <label>Saved floor <select aria-label="Saved floor" .value=${this.planId} ?disabled=${this.disabled||this.dirty||!!this.points.length} @change=${(e:Event)=>this.load((e.target as HTMLSelectElement).value)}><option value="">New floor</option>${this.library?.floorplans?.map(p=>html`<option value=${p.id}>${p.name}</option>`)}</select></label>
@@ -313,7 +348,7 @@ class FloorplanEditor extends LitElement {
     :host{display:block;min-inline-size:0;color:var(--primary-text-color,#eef1f5)}
     *{box-sizing:border-box} .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.buttons{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
     label{display:block;margin:8px 0;min-inline-size:0} input,select,button{font:inherit;color:inherit;min-block-size:44px;min-inline-size:0;background:var(--secondary-background-color,#303948);border:1px solid var(--divider-color,#657080);border-radius:6px;padding:8px}input,select{inline-size:100%;display:block}button:disabled{opacity:.5}button[aria-pressed="true"]{border-color:var(--primary-color,#448bd0);background:var(--primary-color,#448bd0);color:var(--text-primary-color,#fff)}svg.panning,svg.panning .vertex{cursor:grab}svg.panning:active{cursor:grabbing}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--primary-color,#448bd0)}
-    svg{display:block;inline-size:100%;min-block-size:180px;aspect-ratio:auto;touch-action:none;border:1px solid var(--divider-color,#657080);border-radius:8px} .geometry polygon{fill:var(--primary-color,#448bd0);fill-opacity:.13;stroke:var(--primary-color,#448bd0);stroke-width:1.5}.geometry.furniture polygon{fill:var(--secondary-text-color,#aab3c0);stroke:var(--secondary-text-color,#aab3c0)}.geometry.zone polygon{stroke-dasharray:5 4}.geometry polyline,.draft-line{fill:none;stroke:var(--primary-text-color,#eef1f5);stroke-width:2}.geometry.opening polyline,.geometry.effect_path polyline{stroke-dasharray:5 3}.geometry.strip polyline{stroke-width:5}.geometry text{fill:var(--primary-text-color,#eef1f5);pointer-events:none}.vertex{fill:var(--card-background-color,#202735);stroke:var(--primary-color,#448bd0);stroke-width:.03;cursor:grab}.draft-line{stroke:var(--primary-color,#448bd0);pointer-events:none}
+    svg{display:block;inline-size:100%;min-block-size:180px;aspect-ratio:auto;touch-action:none;border:1px solid var(--divider-color,#657080);border-radius:8px} svg.schematic-preview{touch-action:pan-y} .geometry polygon{fill:var(--primary-color,#448bd0);fill-opacity:.13;stroke:var(--primary-color,#448bd0);stroke-width:1.5}.geometry.furniture polygon{fill:var(--secondary-text-color,#aab3c0);stroke:var(--secondary-text-color,#aab3c0)}.geometry.zone polygon{stroke-dasharray:5 4}.geometry polyline,.draft-line{fill:none;stroke:var(--primary-text-color,#eef1f5);stroke-width:2}.geometry.opening polyline,.geometry.effect_path polyline{stroke-dasharray:5 3}.geometry.strip polyline{stroke-width:5}.geometry text{fill:var(--primary-text-color,#eef1f5);pointer-events:none}.vertex{fill:var(--card-background-color,#202735);stroke:var(--primary-color,#448bd0);stroke-width:.03;cursor:grab}.draft-line{stroke:var(--primary-color,#448bd0);pointer-events:none}
   `;
 }
 customElements.define("lightcadence-floorplan",FloorplanEditor);

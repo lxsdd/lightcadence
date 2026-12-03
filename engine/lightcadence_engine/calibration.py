@@ -7,6 +7,7 @@ manual native state never pass through this correction.
 """
 from dataclasses import dataclass
 from math import isfinite
+from colorsys import hsv_to_rgb
 from uuid import UUID
 from .effects import LightTarget, KelvinTarget, linear_channel
 
@@ -234,6 +235,23 @@ def raw_targets(value, devices):
                           else LightTarget(*rgb(item["rgb"]), level))
     return result
 
+
+
+def scene_raw_target(item):
+    """Normalize explicit HA HS goals through full-value sRGB8, with separate brightness.
+
+    This is a declared color-space conversion, not native-mode or optical
+    equivalence. Keep the original HS values in the source/scene draft.
+    """
+    if isinstance(item,dict) and set(item)=={"hs","brightness"}:
+        hs=item["hs"]
+        if (not isinstance(hs,list) or len(hs)!=2 or
+                not all(type(v) in (int,float) and isfinite(v) for v in hs) or
+                not 0<=hs[0]<=360 or not 0<=hs[1]<=100):
+            raise ValueError("explicit hue 0..360 and saturation 0..100 required")
+        channels=[round(v*255) for v in hsv_to_rgb((hs[0]%360)/360,hs[1]/100,1.)]
+        return LightTarget(*rgb(channels),unit(item["brightness"]))
+    return raw_targets({"target":item},("target",))["target"]
 
 
 DRAFT_FIELDS = ("name", "reference", "device", "reference_binding", "profile", "targets", "source")

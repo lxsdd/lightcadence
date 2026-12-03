@@ -6,6 +6,7 @@ for every scene integration. Qualified against the pinned native HA runtime.
 """
 from hashlib import sha256
 import json
+from math import isfinite
 
 from homeassistant.components.homeassistant.scene import DATA_PLATFORM, HomeAssistantScene
 from homeassistant.helpers import entity_registry as er
@@ -62,6 +63,17 @@ def inspect_scene(hass, scene_id, enrolled=None, related=()):
                 projection_targets.append({"device_id":device,"entity_id":entity_id,
                     "original":{"state":"on","color_temp_kelvin":k,"brightness":brightness},
                     "raw":{"kelvin":k,"brightness":brightness/255}})
+                projection_reason = None
+        elif attrs.get("color_mode") == "hs":
+            hs=attrs.get("hs_color")
+            if (not isinstance(hs,(list,tuple)) or len(hs)!=2 or
+                    not all(type(v) in (int,float) and isfinite(v) for v in hs) or
+                    not 0<=hs[0]<=360 or not 0<=hs[1]<=100):
+                projection_reason = "Explicit supported HS required"
+            else:
+                projection_targets.append({"device_id":device,"entity_id":entity_id,
+                    "original":{"state":"on","hs_color":list(hs),"brightness":brightness},
+                    "raw":{"hs":list(hs),"brightness":brightness/255}})
                 projection_reason = None
         elif (attrs.get("color_mode") in (None,"rgb")
               and not (attrs.get("color_mode") is None and any(k in attrs for k in ("color_temp","color_temp_kelvin","hs_color","xy_color","rgbw_color","rgbww_color","white")))

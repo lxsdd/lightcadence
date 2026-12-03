@@ -6,7 +6,7 @@ from time import monotonic
 from uuid import uuid4
 
 from .effects import LightTarget, KelvinTarget, PowerOffTarget, linear_channel, decode_effect, Effect, EffectKind
-from .calibration import compile_profiles, raw_targets, selector, supports_native_white, validate_raw, Correction, native_ct_command, decode_draft
+from .calibration import compile_profiles, raw_targets, selector, supports_native_white, validate_raw, Correction, native_ct_command, decode_draft, scene_raw_target
 from .sessions import DeviceState, Phase, SessionManager, StopPolicy, ordered_positions
 from .enrollment import PhysicalSessions
 from .audio import AudioHub
@@ -708,7 +708,7 @@ class PhysicalRuntime(PreviewRuntime):
                 if value == {"state":"off"}:
                     parsed[d] = None
                 else:
-                    parsed[d] = raw_targets({d:value}, [d])[d]
+                    parsed[d] = scene_raw_target(value)
             rows = {}
             for d, nominal in parsed.items():
                 if nominal is None:
@@ -748,7 +748,7 @@ class PhysicalRuntime(PreviewRuntime):
             values = body["targets"]
             if not isinstance(values,dict) or set(values) != set(devices):
                 raise ValueError("one scene target per device required")
-            baseline = {d:PowerOffTarget() if value == {"state":"off"} else raw_targets({d:value},[d])[d] for d,value in values.items()}
+            baseline = {d:PowerOffTarget() if value == {"state":"off"} else scene_raw_target(value) for d,value in values.items()}
             self.validate_scene_comparison(baseline)
             corrected = {d:t if isinstance(t,PowerOffTarget) else self.calibrate(d,t) for d,t in baseline.items()}
             self.validate_scene_comparison(corrected)

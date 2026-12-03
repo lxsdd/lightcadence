@@ -367,6 +367,15 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
                 payload={"op":"stop","instance_id":runtime.instance_id,"session_id":off["id"],"revision":off["revision"]})
             assert stopped["success"],stopped
             assert authority.states==originals
+            hs_id=next(row["id"] for row in scenes["result"] if row["entity_id"]=="scene.synthetic_hs_import")
+            before_hs=len(authority.writes)
+            hs=await command(ws,34,"lightcadence/ha_scene_inspect",entry_id=entry_id,scene_id=hs_id)
+            assert hs["success"] and not hs["result"]["importable"],hs
+            assert hs["result"]["projection_targets"][0]["raw"]=={"hs":[120,100],"brightness":128/255},hs
+            assert hs["result"]["projection_targets"][0]["original"]["hs_color"]==[120,100],hs
+            projected=await command(ws,35,"lightcadence/ha_scene_project",**{**args,"scene_id":hs_id,"fingerprint":hs["result"]["fingerprint"]})
+            assert projected["success"] and projected["result"]["complete"],projected
+            assert len(authority.writes)==before_hs and authority.states==originals
         assert await hass.config_entries.async_unload(entry_id)
         try:
             await hass.services.async_call("lightcadence", "turn_off", {"entity_id": a.entity_id}, blocking=True)
@@ -403,7 +412,9 @@ async def main():
                     "scene": [{"id": "synthetic_rgb_import", "name": "Synthetic RGB import",
                                "entities": {"light.synthetic_b": {"state": "on", "color_mode": "rgb", "rgb_color": [64, 128, 255], "brightness": 120}}},
                               {"id": "synthetic_off_import", "name": "Synthetic off import",
-                               "entities": {"light.synthetic_b": {"state": "off"}}}],
+                               "entities": {"light.synthetic_b": {"state": "off"}}},
+                              {"id": "synthetic_hs_import", "name": "Synthetic HS import",
+                               "entities": {"light.synthetic_b": {"state": "on","color_mode":"hs","hs_color":[120,100],"brightness":128}}}],
                 }, hass)
                 assert result is hass, "HA bootstrap failed"
                 await hass.async_start()

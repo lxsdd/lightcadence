@@ -654,3 +654,41 @@ class WholeEffectCompatibilityTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(runtime.effect_compatibility(audio,["a"])["clear"])
             self.assertTrue(runtime.effect_compatibility(decode_effect({"kind":"pulse","brightness":0}),["a"])["clear"])
         finally: await runtime.close()
+
+
+class ExplicitHsSceneTests(unittest.IsolatedAsyncioTestCase):
+    def test_hs_normalization_and_strict_bounds(self):
+        from engine.lightcadence_engine.calibration import scene_raw_target
+        for hue,sat,rgb8 in ((0,100,[255,0,0]),(360,100,[255,0,0]),(120,100,[0,255,0]),
+                             (240,100,[0,0,255]),(210,0,[255,255,255]),(60,50,[255,255,128])):
+            self.assertEqual(scene_raw_target({"hs":[hue,sat],"brightness":.4}),
+                LightTarget(*(linear_channel(c) for c in rgb8),.4))
+        for bad in ([True,20],[-1,20],[361,20],[0,-1],[0,101],[float("nan"),50],
+                    [0,float("inf")],[0],["90",50]):
+            with self.assertRaises(ValueError):
+                scene_raw_target({"hs":bad,"brightness":.4})
+        with self.assertRaises(ValueError):
+            scene_raw_target({"hs":[0,100],"rgb":[255,0,0],"brightness":.4})
+
+    async def test_native_scene_hs_uses_existing_correction_and_comparison(self):
+        from engine.lightcadence_engine.calibration import scene_raw_target
+        profile=ChromaProfile("a","a","synthetic","test","127.0.0.1",0,10001)
+        authority=Authority()
+        runtime=PhysicalRuntime([profile],authority,enabled=True,transport_factory=lambda p,c:Adapter(p))
+        try:
+            raw={"hs":[120,100],"brightness":.5}
+            correction={**VALUE,"points":[{"goal":[0,255,0],"command":[10,220,20]}]}
+            await runtime.command(dict(op="library_save",kind="calibrations",id=None,revision=0,value=correction))
+            body=dict(op="calibration_scene_project",revision=1,devices=["a"],targets={"a":raw})
+            review=(await runtime.command(body))["scene_projection"]
+            self.assertTrue(review["complete"])
+            self.assertEqual(review["targets"]["a"]["ha"]["rgb_color"],[10,220,20])
+            self.assertEqual(runtime.manager.snapshots(),())
+            self.assertEqual(authority.states,{})
+            state=await runtime.command({**body,"op":"calibration_scene_start","request_id":"hs"})
+            session=state["sessions"][0]
+            self.assertEqual(runtime.manager.comparison_state(session["id"])["targets"]["a"],scene_raw_target(raw))
+            await runtime.physical.output.drain()
+            await runtime.command(dict(op="stop",session_id=session["id"],revision=session["revision"]))
+            self.assertEqual(authority.states["a"],ORIGINAL)
+        finally: await runtime.close()

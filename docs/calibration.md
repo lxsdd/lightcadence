@@ -267,3 +267,17 @@ writers, power/restore behavior or optical safety. RGB-only devices with no CT
 command are not asserted physically safe. Missing enrollment or incompatible
 white mapping blocks admission. Existing profile-edit fencing protects admitted
 shows against changed profiles; existing raw comparison preflight is unchanged.
+
+
+## Explicit HS scene targets
+
+The existing native scene inspection and scene projection/comparison path also
+accepts explicit HA `color_mode: hs` with finite hue 0..360 and saturation
+0..100, keeping the original HS and brightness in the inspection. The engine
+normalizes hue 360 to 0, converts HSV with value=1 to nearest sRGB8, and applies
+the existing linear-light conversion and independent brightness/calibration.
+Mixed raw fields, unknown modes, active manufacturer effects and invalid HS
+are rejected; no color-mode guess. The A/B baseline is the normalized color
+intent, not an exact native-HS protocol replay. Legacy RGB-only scene copying
+is unchanged; HS/CT/OFF require the more expressive scene review path. No new
+transport capability or physical acceptance is implied.

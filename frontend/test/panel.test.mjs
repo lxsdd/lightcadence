@@ -927,11 +927,11 @@ try {
     await page.getByLabel("Position JSON").setInputFiles({name:"test.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(source))});
     await page.getByLabel("Imported floor name").fill("Imported floor");
     await page.getByLabel("Meters per SVG unit").fill("0.1");
-    await page.getByLabel("Shape mapping JSON").fill(JSON.stringify([{index:1,kind:"room",name:"Room"}]));
+    await page.getByLabel("Shape mapping JSON",{exact:true}).fill(JSON.stringify([{index:1,kind:"room",name:"Room"}]));
     await page.getByRole("button",{name:"Prepare imported draft"}).click();
     await page.getByText("Classify or explicitly ignore every SVG shape",{exact:true}).waitFor();
     assert.equal(await page.evaluate(()=>window.importCalls.length),0);
-    await page.getByLabel("Shape mapping JSON").fill(JSON.stringify([{index:1,kind:"room",name:"Room"},{index:2,kind:"wall",name:"Wall"}]));
+    await page.getByLabel("Shape mapping JSON",{exact:true}).fill(JSON.stringify([{index:1,kind:"room",name:"Room"},{index:2,kind:"wall",name:"Wall"}]));
     await page.getByLabel("Position JSON").setInputFiles({name:"duplicate.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(source).replace('"entity_id":"light.a"','"entity_id":"light.b","entity_id":"light.a"'))});
     await page.getByRole("button",{name:"Prepare imported draft"}).click();
     await page.getByText("Duplicate JSON object key",{exact:true}).waitFor();

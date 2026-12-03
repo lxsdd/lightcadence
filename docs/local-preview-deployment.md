@@ -150,3 +150,16 @@ A uniquely matching ordered zone is selected; otherwise save a new zone first.
 The timeline starts with editable four-second clips (not measured timing).
 The common renderer applies calibration once. Saved scene sample review also
 uses the existing full-domain compatibility check for declared CT exclusions.
+
+Before saving or starting an edited effect, Validate whole prepared effect
+uses the same serialized template as save and start. Engine revision and
+instance fences, target masks, timing and white-mode overlap are checked by
+the original decoder. Physical-candidate contracts (including the synthetic
+workbench) additionally use the existing whole-domain CT/white compatibility
+proof. Preview-only reports structure, not native capability. Changes to the
+editor or library invalidate the displayed report. This does not start a
+session, guarantee path placement, live audio or unknown optical limits.
+A scene save requires the same ordered lights as its selected saved zone.
+The integrated browser regression additionally restarts the isolated engine
+container and checks that floor, correction profile, inactive matrix and
+timeline re-open from the same real library volume without resuming sessions.

@@ -753,3 +753,42 @@ class PhysicalSceneDraftReviewTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(runtime.manager.snapshots(),())
             self.assertEqual(runtime.library.data["scene_drafts"],[])
         finally: await runtime.close()
+
+class UnsavedEffectReviewTests(unittest.IsolatedAsyncioTestCase):
+    async def test_late_short_white_clip_and_revision_fence_without_io(self):
+        class NoIO(Authority):
+            async def read(self,p): raise AssertionError("template review must not read hardware")
+            async def write(self,p,s): raise AssertionError("template review must not write hardware")
+        from copy import deepcopy
+        p=ChromaProfile("a","a","synthetic","test","127.0.0.1",1.,10001,
+                        transport="yeelight_tcp",ct_min_kelvin=2700,ct_max_kelvin=6500)
+        runtime=PhysicalRuntime([p],NoIO(),enabled=True,transport_factory=lambda p,c:Adapter(p))
+        try:
+            leaf=dict(kind="white",period_seconds=4,brightness=.8,color=[1,1,1],width=.25,kelvin=3200)
+            clip=dict(start=99.,duration=.01,fade_in=0.,fade_out=0.,
+                      layer=dict(effect=leaf,opacity=1.,blend="over"),keyframes=[])
+            effect=dict(kind="timeline",period_seconds=4,brightness=1.,color=[1,1,1],width=.25,
+                        tracks=[dict(name="Synthetic",devices=["a"],clips=[clip])],loop=False)
+            body=dict(op="effect_template_review",revision=0,devices=["a"],effect=effect)
+            review=(await runtime.command(body))["effect_template_review"]
+            self.assertTrue(review["valid"] and review["compatibility"]["clear"])
+            self.assertAlmostEqual(review["duration_seconds"],99.01)
+            self.assertTrue(review["compatibility"]["covers_all_elapsed"])
+            profile=dict(name="Synthetic exclusion",selector={**runtime.device_bindings["a"],"device_id":"a"},
+                         points=[],brightness=[],minimum=0.,excluded_ct=[
+                         dict(kelvin_min=3200,kelvin_max=3200,brightness_min=50,brightness_max=60)])
+            await runtime.command(dict(op="library_save",kind="calibrations",id=None,revision=0,value=profile))
+            with self.assertRaises(StaleRevision): await runtime.command(body)
+            blocked=(await runtime.command({**body,"revision":1}))["effect_template_review"]
+            self.assertTrue(blocked["valid"])
+            self.assertFalse(blocked["compatibility"]["clear"])
+            self.assertEqual(blocked["compatibility"]["devices"]["a"]["ranges"][0]["start"],99.)
+            overlap=deepcopy(effect)
+            overlap["tracks"][0]["clips"].append(deepcopy(clip))
+            invalid=(await runtime.command({**body,"revision":1,"effect":overlap}))["effect_template_review"]
+            self.assertFalse(invalid["valid"])
+            self.assertIn("exclusive",invalid["reason"])
+            self.assertEqual(runtime.manager.snapshots(),())
+            self.assertEqual(runtime.library.data["scenes"],[])
+            self.assertFalse(runtime.physical._reserved)
+        finally: await runtime.close()

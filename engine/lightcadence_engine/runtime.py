@@ -373,7 +373,39 @@ class PreviewRuntime:
                 "complete":physical and all(row["status"] in ("unchanged","off_preserved","projected") for row in rows.values()),
                 "comparison_ready":comparison_ready,"hardware_qualified":False}}
 
+    def review_effect_template(self, body):
+        """Review the exact unsaved editor template, without acquiring any lease."""
+        fields(body,("op","revision","devices","effect"))
+        from .sessions import StaleRevision
+        if type(body["revision"]) is not int or body["revision"]!=self.library.data["revision"]:
+            raise StaleRevision("refresh effect library")
+        if self.library.fault:
+            raise OSError("library unavailable")
+        devices=body["devices"]
+        if (not isinstance(devices,list) or not devices
+                or not all(isinstance(d,str) and d.strip() for d in devices)
+                or len(set(devices))!=len(devices)):
+            raise ValueError("unique effect targets required")
+        self.validate_primary_devices(devices)
+        report={"instance_id":self.instance_id,"revision":body["revision"],
+                "valid":False,"hardware_qualified":False}
+        try:
+            effect=decode_effect(body["effect"],template=True)
+            effect.validate_targets(devices)
+            duration=effect.duration if effect.kind is EffectKind.TIMELINE else None
+            if duration is not None and (not isfinite(duration) or duration<=0):
+                raise ValueError("finite positive timeline duration required")
+            compatibility=self.effect_compatibility(effect,devices) if hasattr(self,"physical") else None
+        except (ValueError,TypeError,OverflowError) as exc:
+            report["reason"]=str(exc)
+        else:
+            report.update(valid=True,duration_seconds=duration,compatibility=compatibility,
+                          audio_selection_required=effect.audio_source is not None)
+        return {**self.state(),"effect_template_review":report}
+
     def command(self, body):
+        if isinstance(body,dict) and body.get("op")=="effect_template_review":
+            return self.review_effect_template(body)
         if isinstance(body, dict) and body.get("op") in ("scene_draft_prepare","scene_draft_review"):
             return self.scene_draft_operation(body)
         if isinstance(body, dict) and body.get("op") == "scene_start":
@@ -793,6 +825,8 @@ class PhysicalRuntime(PreviewRuntime):
     async def command(self, body):
         if self._closing:
             raise ValueError("runtime closing")
+        if isinstance(body,dict) and body.get("op")=="effect_template_review":
+            return self.review_effect_template(body)
         if isinstance(body,dict) and body.get("op") in ("scene_draft_prepare","scene_draft_review"):
             return self.scene_draft_operation(body)
         if isinstance(body, dict) and body.get("op") == "calibration_project":

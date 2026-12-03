@@ -87,6 +87,10 @@ jobs:
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:17843/ >/dev/null && break; sleep 1; done
           curl -fsS http://127.0.0.1:17843/ >/dev/null
           (cd frontend && node --test test/workbench.test.mjs)
+          docker restart "$name"
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:17843/ >/dev/null && break; sleep 1; done
+          curl -fsS http://127.0.0.1:17843/ >/dev/null
+          (cd frontend && node --test test/workbench-restart.test.mjs)
       - name: Pull versioned official HA runtime
         run: |
           docker pull ghcr.io/home-assistant/home-assistant:2026.11.2@sha256:493a07e8f6530fc640223f4a0a5248f20a61ca2f718bb1d31efbf08a2c5ea28f

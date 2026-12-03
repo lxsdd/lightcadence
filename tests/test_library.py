@@ -214,3 +214,24 @@ class SceneDraftLibraryTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(result["complete"] or result["comparison_ready"])
             self.assertEqual(runtime.manager.snapshots(),())
             self.assertEqual(runtime.library.data["scene_drafts"],[])
+
+    async def test_unsaved_template_review_http_is_fenced_and_inactive(self):
+        runtime=PreviewRuntime()
+        headers={"Authorization":"Bearer "+"x"*40}
+        async with TestServer(create_app("x"*40,runtime)) as server,ClientSession() as client:
+            url=server.make_url("/v1/preview")
+            body=dict(op="effect_template_review",instance_id=runtime.instance_id,revision=0,devices=["a"],effect=EFFECT)
+            for changed in ({**body,"instance_id":"old"},{**body,"revision":1}):
+                async with client.post(url,headers=headers,json=changed) as response:
+                    self.assertEqual(response.status,409)
+            async with client.post(url,headers=headers,json=body) as response:
+                self.assertEqual(response.status,200)
+                report=(await response.json())["effect_template_review"]
+                self.assertTrue(report["valid"])
+                self.assertIsNone(report["compatibility"])
+                self.assertFalse(report["hardware_qualified"])
+            async with client.post(url,headers=headers,json={**body,"effect":{**EFFECT,"period_seconds":0}}) as response:
+                self.assertEqual(response.status,200)
+                self.assertFalse((await response.json())["effect_template_review"]["valid"])
+            self.assertEqual(runtime.library.data["revision"],0)
+            self.assertEqual(runtime.manager.snapshots(),())

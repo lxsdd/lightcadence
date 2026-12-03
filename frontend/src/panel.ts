@@ -29,6 +29,8 @@ type SceneProjection={instance_id:string;revision:number;fingerprint:string;comp
 type SavedReviewRow={nominal:RGB;corrected?:RGB;position:number;status:string;reason?:string;profile?:{name:string;scope:string;revision:number}|null;transport?:{kind:string;interval_seconds:number}|null;owner:string|null;recovery_required:boolean};
 type CompatibilityRow={status:"clear_declared_limits"|"potential_overlap"|"incompatible";reasons:string[];ranges:{mode:string;native_kelvin:number;positive_pct_min:number|null;positive_pct_max:number|null;excluded_pct:number[];start:number|null;end:number|null}[]};
 type Compatibility={scope:string;clear:boolean;covers_live_mixer:boolean;covers_all_elapsed:boolean;hardware_qualified:false;devices:Record<string,CompatibilityRow>};
+type EffectTemplateReview={instance_id:string;revision:number;valid:boolean;reason?:string;duration_seconds?:number|null;compatibility?:Compatibility|null;audio_selection_required?:boolean;hardware_qualified:false};
+type EffectTemplateCommand={op:"effect_template_review";instance_id:string;revision:number;devices:string[];effect:PresetEffect};
 type SavedReview={compatibility?:Compatibility;instance_id:string;library_revision:number;scene_id:string;scene_revision:number;scene_name:string;floorplan_id:string|null;path_id:string|null;elapsed:number;audio_fallback:boolean;sample_clear:boolean;targets:Record<string,SavedReviewRow>};
 type SceneReviewCommand={op:"scene_review";instance_id:string;library_revision:number;scene_id:string;devices:string[];elapsed:number;floorplan_id?:string;path_id?:string;audio_source?:string};
 type NativeInspection={projection_targets?:{device_id:string;entity_id:string;original:Record<string,unknown>;raw:Record<string,unknown>}[];projection_problems?:{entity_id:string;reason:string}[];scene_id:string;entity_id:string;name:string;fingerprint:string;importable:boolean;targets:{device_id:string;entity_id:string;rgb:number[];brightness:number}[];problems:{entity_id:string;reason:string}[]};
@@ -37,13 +39,13 @@ type Library={scene_drafts?:DraftRow[];calibrations?:CalibrationRow[];calibratio
 type LibraryCommand={op:"library_save"|"library_delete";instance_id:string;revision:number;kind:"zones"|"scenes"|"floorplans";id:string|null;value:Record<string,unknown>|null;identity_review?:{id:string;entity_id:string}[]};
 type CommunicationBudget={window_seconds:number;native_device_limit:number;native_connection_limit:number;local_limit:number;external_reserve:number;external_traffic_observed:false;control_headroom:number;continuous_limit:number;attempts:number;reserved:number;remaining:number;rejected:number};
 type TransportMetrics={submitted:number;deduplicated:number;safety_blocked:number;errors:number;prepare_errors:number;stop_unconfirmed:number;cleanup_errors:number;queued:number;discarded:number;in_flight:number;sample_count:number;sample_capacity:number;latency_p50_ms:number|null;latency_p95_ms:number|null;latency_p99_ms:number|null;queue_age_p95_ms:number|null;jitter_p95_ms:number|null};
-type Snapshot = {simulation_only?:boolean;prepared_scene_draft?:DraftValue;scene_draft_review?:DraftReview;communication_budgets?:Record<string,CommunicationBudget>;saved_scene_review?:SavedReview;calibration_coverage?:Coverage;transport_metrics?:Record<string,TransportMetrics>;transport_status?:Record<string,{session_id:string;generation:number;outcome:string;sequence?:number|null}>;calibration_projection?:Projection;calibration_bindings?:Record<string,{model:string;firmware:string;transport:string}>;library?:Library;audio_sources?:AudioSource[];recovery_required?:Recovery[]; recovery_journal_fault?:boolean; schema_version: 1; instance_id: string; output_mode: "preview" | "physical_candidate"; physical_output_enabled: boolean; hardware_qualified?: boolean; enrolled_devices?: string[]; manual_result?: "confirmed" | "unconfirmed"; sessions: Session[]; targets: Record<string, {target: RGB}>};
+type Snapshot = {simulation_only?:boolean;effect_template_review?:EffectTemplateReview;prepared_scene_draft?:DraftValue;scene_draft_review?:DraftReview;communication_budgets?:Record<string,CommunicationBudget>;saved_scene_review?:SavedReview;calibration_coverage?:Coverage;transport_metrics?:Record<string,TransportMetrics>;transport_status?:Record<string,{session_id:string;generation:number;outcome:string;sequence?:number|null}>;calibration_projection?:Projection;calibration_bindings?:Record<string,{model:string;firmware:string;transport:string}>;library?:Library;audio_sources?:AudioSource[];recovery_required?:Recovery[]; recovery_journal_fault?:boolean; schema_version: 1; instance_id: string; output_mode: "preview" | "physical_candidate"; physical_output_enabled: boolean; hardware_qualified?: boolean; enrolled_devices?: string[]; manual_result?: "confirmed" | "unconfirmed"; sessions: Session[]; targets: Record<string, {target: RGB}>};
 type StopPolicy = "restore" | "hold" | "off";
 type Start = {stop_policy?: StopPolicy; instance_id?: string; op: "start"; request_id: string; zone_id: string; devices: string[]; positions?:Record<string,number>; effect: Timing & {kind: string; period_seconds: number; brightness: number; color?:number[];width?:number;kelvin?:number;audio_source?:string;layers?:Layer[];tracks?:Track[];loop?:boolean;auto_end?:boolean}};
 type Manual = {instance_id: string; op: "manual_set"; request_id: string; device_id: string; state: {power: true; brightness_pct: number} & ({rgb:number[]}|{kelvin:number})} | {instance_id: string; op: "manual_off"; request_id: string; device_id: string};
 type TimelineControl={op:"timeline_control";instance_id:string;session_id:string;revision:number;action:"pause"|"resume"|"seek";position?:number};
 type MixControl={op:"mix_control";instance_id:string;session_id:string;revision:number;action:"master"|"gain"|"mute"|"solo";value:number|boolean;index?:number};
-type Command = SceneDraftCommand | SceneReviewCommand | {op:"calibration_scene_switch";instance_id:string;session_id:string;revision:number;variant:"A"|"B"} | CalibrationCommand | MixControl | TimelineControl | LibraryCommand | Start | Manual | {op:"recover";instance_id:string;device_id:string;record_id:string;decision:"keep"|"restore"} | {instance_id?: string; op: "stop" | "detach"; session_id: string; revision: number; device_id?: string};
+type Command = SceneDraftCommand | SceneReviewCommand | EffectTemplateCommand | {op:"calibration_scene_switch";instance_id:string;session_id:string;revision:number;variant:"A"|"B"} | CalibrationCommand | MixControl | TimelineControl | LibraryCommand | Start | Manual | {op:"recover";instance_id:string;device_id:string;record_id:string;decision:"keep"|"restore"} | {instance_id?: string; op: "stop" | "detach"; session_id: string; revision: number; device_id?: string};
 function requestId() {return Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");}
 
 const descriptions: Record<string, string> = {rainbow:"Rainbow", scanner:"Knight Rider / Scanner", pulse:"Pulse",audio_spectrum:"Audio spectrum",static:"Static colour",white:"Static white (Kelvin)",layered:"Layered scene",timeline:"Timeline Studio"};
@@ -74,9 +76,11 @@ class LightCadencePanel extends LitElement {
   static properties = {
     hass:{attribute:false}, catalog:{state:true}, snapshot:{state:true}, chosen:{state:true},
     zone:{state:true}, effect:{state:true},effectKelvin:{state:true},layers:{state:true}, tracks:{state:true},timing:{state:true},timelineLoop:{state:true},timelineAutoEnd:{state:true}, audioSource:{state:true}, selectedZone:{state:true},spatialPath:{state:true},floorplanOpen:{state:true},selectedScene:{state:true},sceneName:{state:true}, period:{state:true}, brightness:{state:true},
-    draftSpatialReview:{state:true},savedReview:{state:true},reviewSource:{state:true},reviewElapsed:{state:true},floorSelection:{state:true}, calibrationOpen:{state:true}, calibrationProjection:{state:true}, nativeProjection:{state:true}, busy:{state:true}, status:{state:true}, online:{state:true}, stopPolicy:{state:true},
+    effectTemplateReview:{state:true},draftSpatialReview:{state:true},savedReview:{state:true},reviewSource:{state:true},reviewElapsed:{state:true},floorSelection:{state:true}, calibrationOpen:{state:true}, calibrationProjection:{state:true}, nativeProjection:{state:true}, busy:{state:true}, status:{state:true}, online:{state:true}, stopPolicy:{state:true},
     nativeScenes:{state:true},nativeSelected:{state:true},nativeInspection:{state:true},nativeName:{state:true},manualDevice:{state:true}, manualColor:{state:true}, manualBrightness:{state:true}, manualKelvin:{state:true}, pendingManual:{state:true},
   };
+  declare effectTemplateReview?:EffectTemplateReview;
+  private effectTemplateKey="";
   declare savedReview?:SavedReview;
   declare reviewSource:"native"|"saved"|"draft";
   declare draftSpatialReview?:SceneReview;
@@ -234,6 +238,7 @@ class LightCadencePanel extends LitElement {
     if(manual && !this.catalog?.physical_output_enabled) return;
     const epoch=++this.epoch; this.refreshing=false; this.busy=true; this.status="Applying engine command…";
     if(payload.op==="calibration_project")this.calibrationProjection=undefined;
+    if(payload.op==="effect_template_review"){this.effectTemplateReview=undefined;this.effectTemplateKey="";}
     if(payload.op==="scene_review"){this.savedReview=undefined;this.reviewSource="saved";}
     try {
       const physical=this.catalog?.physical_output_enabled===true;
@@ -244,6 +249,7 @@ class LightCadencePanel extends LitElement {
       this.accept(state);
       if(payload.op==="calibration_project")this.calibrationProjection=state.calibration_projection;
       if(payload.op==="scene_review")this.savedReview=state.saved_scene_review;
+      if(payload.op==="effect_template_review"){this.effectTemplateKey=JSON.stringify(payload);this.effectTemplateReview=state.effect_template_review;}
       if(payload.op==="scene_draft_prepare"||payload.op==="scene_draft_review"||((payload.op==="library_save"||payload.op==="library_delete")&&payload.kind==="scene_drafts"))(this.renderRoot.querySelector("lightcadence-scene-drafts") as LightCadenceSceneDrafts|null)?.confirmed(payload,state);
       if((payload.op==="library_save"||payload.op==="library_delete")&&(payload.kind==="calibrations"||payload.kind==="calibration_drafts")){(this.renderRoot.querySelector("lightcadence-calibration") as (HTMLElement & {confirmed:(command:CalibrationCommand,s:Snapshot)=>void})|null)?.confirmed(payload,state);}
       if((payload.op==="library_save"||payload.op==="library_delete")&&payload.kind==="floorplans"){(this.renderRoot.querySelector("lightcadence-floorplan") as (HTMLElement & {confirmed:()=>void})|null)?.confirmed();}
@@ -260,7 +266,7 @@ class LightCadencePanel extends LitElement {
       if(payload.op==="start") this.pendingStart=undefined;
       if(manual) this.pendingManual=undefined;
       if(payload.op==="start") {this.chosen=[]; this.zone="";}
-      this.status=payload.op==="scene_review"?"Saved scene sample reviewed — no lamp commands":payload.op==="library_save"||payload.op==="library_delete"?"Library updated — no lamp commands sent":payload.op==="recover"?(state.manual_result==="confirmed"?"Recovery resolved after state readback":"Recovery unconfirmed — inspect the lamp before making a new decision"):manual?(state.manual_result==="confirmed"?"Manual state readback confirmed (not optical confirmation)":"Manual outcome unconfirmed — inspect device before another command"):state.physical_output_enabled?"Engine command accepted · not optical confirmation":"Preview command confirmed";
+      this.status=payload.op==="effect_template_review"?"Effect template reviewed — no show started or saved":payload.op==="scene_review"?"Saved scene sample reviewed — no lamp commands":payload.op==="library_save"||payload.op==="library_delete"?"Library updated — no lamp commands sent":payload.op==="recover"?(state.manual_result==="confirmed"?"Recovery resolved after state readback":"Recovery unconfirmed — inspect the lamp before making a new decision"):manual?(state.manual_result==="confirmed"?"Manual state readback confirmed (not optical confirmation)":"Manual outcome unconfirmed — inspect device before another command"):state.physical_output_enabled?"Engine command accepted · not optical confirmation":"Preview command confirmed";
     } catch(error) {
       if(epoch===this.epoch) {
         this.status=explain(error);
@@ -278,10 +284,8 @@ class LightCadencePanel extends LitElement {
     if(this.pendingStart) {void this.send(this.pendingStart); return;}
     if(!this.validWhite())return;
     if(!this.zone.trim() || !this.chosen.length || !Number.isFinite(this.period) || this.period<=0 || !Number.isFinite(this.brightness) || this.brightness<0 || this.brightness>1) return;
-    const payload:Start={op:"start",request_id:requestId(),zone_id:this.zone.trim(),devices:[...this.chosen],
-      effect:{kind:this.effect,period_seconds:this.period,brightness:this.brightness,color:this.effect==="white"?[1,1,1]:[...this.effectColor],width:this.effectWidth,...(this.effect==="white"?{kelvin:this.effectKelvin}:{})}};
-    if(this.effect==="layered") {if(!this.validLayers())return;payload.effect.layers=structuredClone(this.layers);}
-    if(this.effect==="timeline"){if(!this.validTimeline())return;payload.effect.tracks=structuredClone(this.tracks);payload.effect.loop=this.timelineLoop;Object.assign(payload.effect,structuredClone(this.timing));if(!this.timelineLoop&&this.timelineAutoEnd)payload.effect.auto_end=true;}
+    if(this.effect==="layered"&&!this.validLayers()||this.effect==="timeline"&&!this.validTimeline())return;
+    const payload:Start={op:"start",request_id:requestId(),zone_id:this.zone.trim(),devices:[...this.chosen],effect:this.editorEffect()};
     if(this.needsAudio()) {
       if(!this.snapshot?.audio_sources?.some(s=>s.id===this.audioSource)) return;
       payload.effect.audio_source=this.audioSource;
@@ -379,15 +383,43 @@ class LightCadencePanel extends LitElement {
     this.loadZone(z.id);this.selectedScene=s.id;this.sceneName=s.name;this.effect=s.effect.kind;this.layers=structuredClone(s.effect.layers??[]);this.tracks=structuredClone(s.effect.tracks??[]);this.timing={...(s.effect.tempo_map?{tempo_map:structuredClone(s.effect.tempo_map)}:{}),...(s.effect.markers?{markers:structuredClone(s.effect.markers)}:{})};this.timelineLoop=s.effect.loop??true;this.timelineAutoEnd=s.effect.auto_end??false;
     this.effectColor=[...s.effect.color];this.effectKelvin=s.effect.kelvin??3000;this.effectWidth=s.effect.width;this.period=s.effect.period_seconds;this.brightness=s.effect.brightness;this.stopPolicy=s.stop_policy;this.audioSource="";
   }
+  // One template serialization for preview, saving and actual start.
+  private editorEffect():PresetEffect{
+    return {kind:this.effect,period_seconds:this.period,brightness:this.brightness,color:this.effect==="white"?[1,1,1]:[...this.effectColor],width:this.effectWidth,...(this.effect==="white"?{kelvin:this.effectKelvin}:{}),...(this.effect==="layered"?{layers:structuredClone(this.layers)}:this.effect==="timeline"?{tracks:structuredClone(this.tracks),loop:this.timelineLoop,...structuredClone(this.timing),...(!this.timelineLoop&&this.timelineAutoEnd?{auto_end:true}:{})}:{})};
+  }
+  private get matchingZone(){const z=this.snapshot?.library?.zones.find(z=>z.id===this.selectedZone);return !!z&&z.devices.length===this.chosen.length&&z.devices.every((id,i)=>id===this.chosen[i]);}
+  private get effectTemplateRequest():EffectTemplateCommand|undefined{
+    const s=this.snapshot,lib=s?.library;
+    if(!this.online||!s||!lib||lib.fault||!this.chosen.length||!this.chosen.every(id=>this.controlLights.some(l=>l.id===id)))return undefined;
+    return {op:"effect_template_review",instance_id:s.instance_id,revision:lib.revision,devices:[...this.chosen],effect:this.editorEffect()};
+  }
+  private get currentEffectTemplateReview(){
+    const request=this.effectTemplateRequest,r=this.effectTemplateReview;
+    return request&&r&&r.instance_id===request.instance_id&&r.revision===request.revision&&JSON.stringify(request)===this.effectTemplateKey?r:undefined;
+  }
+  private reviewEffectTemplate(){const request=this.effectTemplateRequest;if(request&&!this.busy&&!this.pendingStart&&!this.pendingManual)void this.send(request);}
+  private renderEffectTemplateReview(locked:boolean){
+    const r=this.currentEffectTemplateReview;
+    return html`<section aria-label="Prepared effect validation">
+      <h3>Validate prepared effect</h3><p>Checks the current unsaved effect definition, selected targets and declared compatibility for all authored time spans. No session or library change. Path placement, live audio and unknown physical limits require separate checks.</p>
+      <button ?disabled=${locked||!this.effectTemplateRequest} @click=${()=>this.reviewEffectTemplate()}>Validate whole prepared effect</button>
+      ${r?html`<p role="status">${!r.valid?"Invalid effect: "+r.reason:r.compatibility?.clear===false?"Prepared effect blocked by declared compatibility":r.compatibility?.clear?"Prepared effect clear of declared CT exclusions for all elapsed times":"Prepared effect structurally valid — no native compatibility profile"}.</p>
+      ${r.duration_seconds!=null?html`<p>Complete timeline duration: ${r.duration_seconds.toFixed(3)} s.</p>`:nothing}
+      ${r.audio_selection_required?html`<p>Live audio source must be selected separately.</p>`:nothing}
+      ${r.compatibility?Object.entries(r.compatibility.devices).map(([id,row])=>html`<article><h4>${this.name(id)}</h4><p>${row.reasons.join("; ")||"No declared conflict"}</p>${row.ranges.map(span=>html`<p>${span.native_kelvin} K ${span.start!=null?" · authored span "+span.start+"–"+span.end:""}${span.excluded_pct.length?" · excluded levels "+span.excluded_pct.join(", ")+"%":""}</p>`)}</article>`):nothing}
+      <p>Not hardware qualification or proof of optical behavior.</p>`:this.effectTemplateReview?html`<p>Prepared effect or library changed — validate again.</p>`:nothing}
+    </section>`;
+  }
   private libraryWrite(kind:"zones"|"scenes",remove=false,create=false) {
     const state=this.snapshot, lib=state?.library;
     if(!state||!lib||lib.fault||this.pendingStart||this.pendingManual) return;
     const id=create?null:(kind==="zones"?this.selectedZone:this.selectedScene)||null;
     if(remove&&!id)return;
+    if(kind==="scenes"&&!remove&&!this.matchingZone){this.status="Selected lamps differ from the saved zone — reload or save the intended zone first.";return;}
     if(kind==="scenes"&&!remove&&this.loadedLibraryRevision!==lib.revision){this.status="Library changed — reload the selected zone before saving";return;}
     if(id&&this.loadedLibraryRevision!==lib.revision){this.status="Library changed — reload the selected item before editing";return;}
     const value=remove?null:kind==="zones"?{name:this.zone,devices:[...this.chosen]}:
-      {name:this.sceneName,zone_id:this.selectedZone,effect:{kind:this.effect,period_seconds:this.period,brightness:this.brightness,color:this.effect==="white"?[1,1,1]:[...this.effectColor],width:this.effectWidth,...(this.effect==="white"?{kelvin:this.effectKelvin}:{}),...(this.effect==="layered"?{layers:structuredClone(this.layers)}:this.effect==="timeline"?{tracks:structuredClone(this.tracks),loop:this.timelineLoop,...structuredClone(this.timing),...(!this.timelineLoop&&this.timelineAutoEnd?{auto_end:true}:{})}:{})},stop_policy:this.stopPolicy};
+      {name:this.sceneName,zone_id:this.selectedZone,effect:this.editorEffect(),stop_policy:this.stopPolicy};
     void this.send({op:remove?"library_delete":"library_save",instance_id:state.instance_id,revision:id?this.loadedLibraryRevision:lib.revision,kind,id,value});
   }
   private needsAudio(){return this.effect==="audio_spectrum"||(this.effect==="layered"&&this.layers.some(l=>l.effect.kind==="audio_spectrum"))||(this.effect==="timeline"&&this.tracks.some(t=>t.clips.some(c=>c.layer.effect.kind==="audio_spectrum")));}
@@ -451,7 +483,7 @@ class LightCadencePanel extends LitElement {
     const libraryLocked=formLocked||!this.online||!!this.pendingManual||!!lib?.fault;
     const paths=lib?.spatial_paths?.filter(p=>p.zone_id===this.selectedZone)??[];
     const validZone=!!this.zone.trim()&&this.chosen.length>0;
-    const validScene=this.validWhite()&&this.validTargetMasks(lib?.zones.find(z=>z.id===this.selectedZone)?.devices??[])&&(this.effect!=="timeline"||this.validTimeline())&&(this.effect!=="layered"||this.validLayers())&&!!this.sceneName.trim()&&!!lib?.zones.some(z=>z.id===this.selectedZone)&&Number.isFinite(this.period)&&this.period>0&&Number.isFinite(this.brightness)&&this.brightness>=0&&this.brightness<=1;
+    const validScene=this.matchingZone&&this.validWhite()&&this.validTargetMasks(lib?.zones.find(z=>z.id===this.selectedZone)?.devices??[])&&(this.effect!=="timeline"||this.validTimeline())&&(this.effect!=="layered"||this.validLayers())&&!!this.sceneName.trim()&&!!lib?.zones.some(z=>z.id===this.selectedZone)&&Number.isFinite(this.period)&&this.period>0&&Number.isFinite(this.brightness)&&this.brightness>=0&&this.brightness<=1;
     return html`
       <main>
         <header><div><h1>LightCadence</h1><p>${simulated?"Synthetic local workbench":physical?"Hardware test workspace":"Live preview workspace"}</p></div><span class="badge" data-connected=${this.online?"yes":"no"}>${this.online?"Connected":"Disconnected"}</span></header>
@@ -497,6 +529,7 @@ class LightCadencePanel extends LitElement {
             <h3>Lamps · ${this.chosen.length} selected</h3>
             ${this.relatedLights.size?html`<p>Related light entities are represented with their primary device on the floor, not as separate show targets.</p>`:nothing}
             ${this.controlLights.length?this.controlLights.map(l=>html`<label class="lamp"><input type="checkbox" .checked=${this.chosen.includes(l.id)} ?disabled=${formLocked||blocked.has(l.id)||(locked.has(l.id)&&!this.chosen.includes(l.id))} @change=${(e:Event)=>this.toggle(l.id,(e.target as HTMLInputElement).checked)}><span>${l.name}<small>${l.entity_id} · ${blocked.has(l.id)?"Recovery required":locked.has(l.id)?(physical?"In show":"In preview"):l.available?"Available":"Unavailable in HA"}</small><small>${observationLabel(l)}</small>${l.transport?html`<small>${l.transport.kind==="tuya_v35"?"Tuya LAN 3.5":l.transport.kind==="yeelight_tcp"?"Normal Yeelight TCP":"Chroma V2 UDP"} · ${l.transport.interval_seconds}s cadence${l.transport.white_kelvin!==undefined?` · White only ${l.transport.white_kelvin} K`:""}</small>`:nothing}</span></label>`):html`<p>No registered lights available.</p>`}
+            ${lib?this.renderEffectTemplateReview(libraryLocked):nothing}
             <button class="primary" ?disabled=${!this.online||this.busy||fault||this.chosen.some(id=>blocked.has(id))||(!this.pendingStart&&(!this.zone.trim()||!this.chosen.length||this.chosen.some(id=>locked.has(id))||!(this.period>0)||!this.validWhite()||(this.needsAudio()&&!sources.some(s=>s.id===this.audioSource))||(this.effect==="layered"&&!this.validLayers())||(this.effect==="timeline"&&!this.validTimeline())))} @click=${()=>this.start()}>${this.pendingStart?"Retry same start":simulated?"Start simulated show":physical?"Start hardware test":"Start preview"}</button>
             ${this.pendingStart&&!this.busy?html`<button @click=${()=>{this.pendingStart=undefined;this.status="Start retry cleared; refresh server state before a new start.";void this.refresh(true);this.requestUpdate();}}>Clear retry</button>`:nothing}
           </section>

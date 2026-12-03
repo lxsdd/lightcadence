@@ -61,6 +61,12 @@ await test("original panel and engine synthetic end-to-end workspace",async()=>{
   assert.equal(await mobile.getByLabel("Effect",{exact:true}).inputValue(),"timeline");
   await mobile.getByRole("button",{name:"Clip 1: static · 0 s",exact:true}).first().click();
   await choose(mobile,"Clip effect","pulse");
+  await click(mobile,"Validate whole prepared effect");
+  await mobile.getByText("Prepared effect clear of declared CT exclusions for all elapsed times.",{exact:true}).waitFor();
+  await fill(mobile,"Clip duration","5");
+  await mobile.getByText("Prepared effect or library changed — validate again.",{exact:true}).waitFor();
+  await click(mobile,"Validate whole prepared effect");
+  await mobile.getByText("Complete timeline duration: 5.000 s.",{exact:true}).waitFor();
   await click(mobile,"Save new scene");
   await mobile.getByText("Library updated — no lamp commands sent",{exact:true}).waitFor();
   await fill(mobile,"Review sample seconds","1");await click(mobile,"Review saved scene sample");

@@ -18,8 +18,14 @@ await test("explicit local audio playback reaches original engine analyzer and s
   await page.getByRole("button",{name:"Play local audio file",exact:true}).click();
   await page.getByText("Local file playing.",{exact:false}).waitFor();
   await page.getByLabel("Effect",{exact:true}).selectOption("audio_spectrum");
-  await page.waitForFunction(()=>{const p=document.querySelector("lightcadence-panel");return p?.snapshot?.audio_sources?.some(s=>s.status==="live"&&s.bands?.[0]>s.bands?.[1]);});
-  const source=await page.evaluate(()=>document.querySelector("lightcadence-panel").snapshot.audio_sources[0].id);
+  const live=page.getByLabel("Audio source",{exact:true}).locator("option").filter({hasText:"Local file preview (browser) · live"});
+  await live.waitFor({state:"attached"});
+  const source=await live.getAttribute("value");
+  const meters=page.getByRole("meter");
+  await meters.nth(2).waitFor();
+  const bass=Number(await meters.nth(0).getAttribute("value"));
+  const mid=Number(await meters.nth(1).getAttribute("value"));
+  assert.ok(bass>mid,"synthetic bass tone must reach original DSP");
   await page.getByLabel("Audio source",{exact:true}).selectOption(source);
   await page.getByLabel("Zone name",{exact:true}).fill("Synthetic audio study");
   await page.getByRole("checkbox",{name:/SIM RGB/}).first().check();
@@ -29,10 +35,9 @@ await test("explicit local audio playback reaches original engine analyzer and s
   await page.getByText("Local audio stopped; source released.",{exact:true}).waitFor();
   await page.getByRole("button",{name:"Stop show",exact:true}).click();
   await page.getByText("No active shows.",{exact:false}).waitFor();
-  const rejected=await page.evaluate(async id=>{
-    try{await document.querySelector("lightcadence-panel").hass.callWS({type:"lightcadence/workbench_audio",entry_id:"synthetic-workbench",payload:{op:"frame",source_id:id,sequence:0,pcm:"bad"}});return false;}
-    catch(e){return e.code==="invalid_request";}
-  },source);
-  assert.equal(rejected,true);
+  const bridge=await (await page.request.get("http://127.0.0.1:17843/bridge.js")).text();
+  const capability=bridge.match(/'X-LightCadence-Workbench':'([A-Za-z0-9_-]+)'/)[1];
+  const rejected=await page.request.post("http://127.0.0.1:17843/rpc",{headers:{Origin:"http://127.0.0.1:17843","X-LightCadence-Workbench":capability},data:{type:"lightcadence/workbench_audio",entry_id:"synthetic-workbench",payload:{op:"frame",source_id:source,sequence:0,pcm:"bad"}}});
+  assert.equal(rejected.status(),400);
  }finally{await browser.close();}
 });

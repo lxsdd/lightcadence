@@ -11,8 +11,8 @@ export type DraftValue={name:string;source_schema:string;devices:Device[];scenes
 export type DraftRow=DraftValue&{id:string;revision:number};
 type Light={id:string;entity_id:string;name:string;available:boolean};
 type Library={revision:number;fault:boolean;scene_drafts?:DraftRow[]};
-type ReviewRow={original:Target;goal:Target;device_id:string|null;status:string;reason?:string;ha?:Record<string,unknown>;profile?:{name:string;scope:string;revision:number}|null;comparison_blocked?:string|null};
-export type DraftReview={instance_id:string;revision:number;scene_key:string;name:string;targets:Record<string,ReviewRow>;complete:boolean;hardware_qualified:false};
+type ReviewRow={original:Target;goal:Target;device_id:string|null;status:string;reason?:string;ha?:Record<string,unknown>;profile?:{name:string;scope:string;revision:number}|null;comparison_blocked?:string|null;ab_status?:string;ab_reason?:string};
+export type DraftReview={instance_id:string;revision:number;scene_key:string;name:string;targets:Record<string,ReviewRow>;complete:boolean;comparison_ready?:boolean;hardware_qualified:false};
 type Fence={instance_id:string;revision:number};
 export type SceneDraftCommand=Fence&(
  {op:"scene_draft_prepare";document:Record<string,unknown>;name:string}|
@@ -157,7 +157,7 @@ export class LightCadenceSceneDrafts extends LitElement{
         bindings:Object.fromEntries(this.draft.devices.filter(d=>d.binding!==null).map(d=>[d.binding!.id,d.binding!.entity_id])),
         rows:Object.fromEntries(Object.values(r.targets).filter(x=>x.device_id!==null).map(x=>[x.device_id!,{
           original:x.original??{state:"unchanged"},corrected:x.goal===null?{state:"unchanged"}:x.ha??(x.status==="preview_only"?x.goal:undefined),
-          status:x.status,reason:x.reason,comparisonBlocked:x.comparison_blocked}]))};
+          status:x.status,reason:x.reason,comparisonBlocked:x.ab_reason}]))};
       this.dispatchEvent(new CustomEvent("scene-draft-spatial",{detail:spatial,bubbles:true,composed:true}));
       this.message="Draft reviewed — no lamp or scene changed.";
     }else if(command.op==="library_save"){
@@ -193,7 +193,7 @@ export class LightCadenceSceneDrafts extends LitElement{
           <button ?disabled=${locked||!d.devices.some(x=>this.changed(s,x.key))} @click=${()=>this.restoreScene()}>Restore all original targets in this scene</button>
           <button ?disabled=${this.disabled} @click=${()=>this.load(this.selectedId)}>Discard draft edits / reload</button>
           <button ?disabled=${locked||this.dirty||!this.selectedId} @click=${()=>this.save(true)}>Delete inactive draft</button></div>
-          ${r?html`<p role="status">${r.complete?"Complete native proposal":"Incomplete or nominal-only proposal"} — hardware not qualified. Inspect original and edited targets on the saved floor.</p>`:nothing}
+          ${r?html`<p role="status">${r.complete?"Complete native proposal":"Incomplete or nominal-only proposal"} — hardware not qualified. Inspect original and edited targets on the saved floor.</p><p role="status">${r.comparison_ready?"Both A/B sides compatible with declared native limits — no comparison started.":"Physical A/B not established — inspect per-light reasons. Visual floor comparison remains read-only."}</p>`:nothing}
           <label>Show scene lights<select aria-label="Show scene lights" .value=${this.deviceFilter} @change=${(e:Event)=>this.deviceFilter=(e.target as HTMLSelectElement).value}><option value="all">All lights</option><option value="changed">Changed targets</option><option value="unresolved">Unresolved or stale bindings</option></select></label>
           <p role="status">${this.visibleDevices(d,s).length} of ${d.devices.length} lights shown · ${d.devices.filter(x=>this.changed(s,x.key)).length} edited targets. Review and save always include the full matrix.</p>
           ${this.visibleDevices(d,s).map(device=>{const t=s.targets[device.key],m=mode(t),result=r?.targets[device.key];return html`<article><h3 class="identity">${device.entity_id}</h3>
@@ -206,7 +206,7 @@ export class LightCadenceSceneDrafts extends LitElement{
             ${t?.state==="on"?html`<div class="numbers">${this.field(device.key,t,"brightness","Brightness (1–255)",1,255,1)}${m==="rgb"?["Red","Green","Blue"].map((x,i)=>this.field(device.key,t,"rgb_color",x,0,255,1,i)):m==="hs"?[this.field(device.key,t,"hs_color","Hue",0,360,.1,0),this.field(device.key,t,"hs_color","Saturation",0,100,.1,1)]:this.field(device.key,t,"color_temp_kelvin","Kelvin",1700,6500,1)}</div>`:nothing}
             <button ?disabled=${locked} @click=${()=>this.setTarget(device.key,clone(s.original[device.key]))}>Restore original target</button>
             ${this.physical&&device.binding&&this.enrolled.includes(device.binding.id)?html`<button ?disabled=${locked||!this.bindingValid(device)} @click=${()=>this.dispatchEvent(new CustomEvent("scene-draft-calibration",{detail:{device:device.binding!.id,instance:this.instanceId,revision:this.baseRevision},bubbles:true,composed:true}))}>Prepare lamp for calibration</button>`:nothing}
-            ${result?html`<p>Review: ${result.status}${result.reason?" — "+result.reason:""}${result.profile?" · "+result.profile.name:""}${result.comparison_blocked?" · A/B blocked: "+result.comparison_blocked:""}</p><p>Calibrated/native: ${format(result.ha)}</p>`:nothing}
+            ${result?html`<p>Review: ${result.status}${result.reason?" — "+result.reason:""}${result.profile?" · "+result.profile.name:""}</p><p>A/B: ${result.ab_status??"not assessed"}${result.ab_reason?" — "+result.ab_reason:""}</p><p>Calibrated/native: ${format(result.ha)}</p>`:nothing}
           </article>`;})}`:nothing}
       `:nothing}
     </details>`;

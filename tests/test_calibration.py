@@ -714,11 +714,42 @@ class PhysicalSceneDraftReviewTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(review["targets"]["one"]["status"],"projected")
             self.assertEqual(review["targets"]["two"]["status"],"unresolved")
             self.assertEqual(review["targets"]["three"]["status"],"unchanged")
-            self.assertFalse(review["complete"])
+            self.assertFalse(review["complete"] or review["comparison_ready"])
+            self.assertEqual([review["targets"][k]["ab_status"] for k in targets],["ready","unresolved","unchanged"])
             self.assertEqual(review["targets"]["one"]["ha"]["rgb_color"],[0,255,0])
             self.assertEqual(runtime.manager.snapshots(),())
             self.assertEqual(runtime.library.data["scene_drafts"],[])
             value["scenes"][0]["targets"]["two"]=None
             review=(await runtime.command(body))["scene_draft_review"]
             self.assertTrue(review["complete"])
+            self.assertFalse(review["comparison_ready"])
+            self.assertIn("unchanged",review["targets"]["two"]["ab_reason"])
+            value["scenes"][0]["original"]["two"]=None
+            review=(await runtime.command(body))["scene_draft_review"]
+            self.assertTrue(review["comparison_ready"])
+            # Original raw Kelvin cannot be replayed as a native Chroma target,
+            # although the edited RGB proposal itself remains valid.
+            value["scenes"][0]["original"]["one"]={"state":"on","color_mode":"color_temp","color_temp_kelvin":3000,"brightness":128}
+            review=(await runtime.command(body))["scene_draft_review"]
+            self.assertTrue(review["complete"])
+            self.assertFalse(review["comparison_ready"])
+            self.assertTrue(review["targets"]["one"]["ab_reason"].startswith("A:"))
+            # OFF is distinct from unchanged and needs the real power-only path.
+            value["scenes"][0]["original"]["one"]={"state":"off"}
+            review=(await runtime.command(body))["scene_draft_review"]
+            self.assertFalse(review["comparison_ready"])
+            self.assertIn("power-only",review["targets"]["one"]["ab_reason"])
+            value["scenes"][0]["original"]["one"]={"state":"on","color_mode":"hs","hs_color":[120,100],"brightness":128}
+            value["scenes"][0]["targets"]["one"]={"state":"on","color_mode":"color_temp","color_temp_kelvin":3000,"brightness":128}
+            review=(await runtime.command(body))["scene_draft_review"]
+            self.assertFalse(review["complete"] or review["comparison_ready"])
+            self.assertTrue(review["targets"]["one"]["ab_reason"].startswith("B:"))
+            # The edited nominal Kelvin can be projected through a recorded RGB
+            # anchor; do not require the RGB-only lamp to accept raw Kelvin B.
+            correction={**VALUE,"white_points":[{"goal":3000,"command":[255,160,50]}]}
+            await runtime.command(dict(op="library_save",kind="calibrations",id=None,revision=0,value=correction))
+            review=(await runtime.command({**body,"revision":1}))["scene_draft_review"]
+            self.assertTrue(review["complete"] and review["comparison_ready"])
+            self.assertEqual(runtime.manager.snapshots(),())
+            self.assertEqual(runtime.library.data["scene_drafts"],[])
         finally: await runtime.close()

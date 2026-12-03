@@ -328,3 +328,19 @@ equivalence, qualify SVG browser import, derive geometry scale, import hardware
 calibration/safety ranges or establish device acceptance. Those remain explicit
 separate evidence checks. Raw household files must stay private and outside
 public GitHub and CI.
+
+## Private draft A/B compatibility review
+
+The existing read-only scene draft operation separately checks original A
+(raw, not corrected twice) and edited B (common calibration and native
+projection). `comparison_ready` requires at least one pair with both explicit
+sides, and every non-unchanged pair to resolve to a primary enrolled identity
+and pass the existing native comparison validator. Unchanged on just one side
+cannot be replaced with OFF or an invented state. OFF requires the existing
+power-only path. An edited Kelvin goal can use recorded RGB white anchors on
+an RGB-only device; A still requires a supported raw original target. The
+ordinary native proposal completeness is independent of A/B compatibility.
+Per-light reasons are visible in the matrix and existing floor review. Preview
+mode is nominal-only; the check never reads devices, starts a comparison,
+acquires leases, modifies a scene or certifies optical safety. A physical draft
+A/B start path is deliberately not introduced by this change.

@@ -950,7 +950,7 @@ try {
         if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["entry"],physical_output_enabled:false,lights};
         const p=msg.payload;if(p){window.draftCalls.push(structuredClone(p));
           if(p.op==="scene_draft_prepare")return {...structuredClone(state),prepared_scene_draft:structuredClone(value)};
-          if(p.op==="scene_draft_review")return {...structuredClone(state),scene_draft_review:{instance_id:"draft",revision:p.revision,scene_key:p.scene_key,name:"Scene",complete:false,hardware_qualified:false,targets:{one:{original:goal,goal:p.value.scenes[0].targets.one,device_id:"a",status:"preview_only"},two:{original:null,goal:null,device_id:null,status:"unchanged"}}}};
+          if(p.op==="scene_draft_review")return {...structuredClone(state),scene_draft_review:{instance_id:"draft",revision:p.revision,scene_key:p.scene_key,name:"Scene",complete:false,comparison_ready:false,hardware_qualified:false,targets:{one:{original:goal,goal:p.value.scenes[0].targets.one,device_id:"a",status:"preview_only",ab_status:"nominal_only",ab_reason:"No native transport projection"},two:{original:null,goal:null,device_id:null,status:"unchanged",ab_status:"unchanged"}}}};
           if(p.op==="library_save"){state.library.revision++;state.library.scene_drafts=[{...structuredClone(p.value),id:"saved-draft",revision:1}];}
         }
         return structuredClone(state);
@@ -983,6 +983,8 @@ try {
     assert.equal(await page.evaluate(()=>window.draftCalls.length),1);
     await page.getByRole("button",{name:"Review edited scene targets",exact:true}).click();
     await page.getByText("Draft reviewed — no lamp or scene changed.",{exact:true}).waitFor();
+    await page.getByText("Physical A/B not established — inspect per-light reasons. Visual floor comparison remains read-only.",{exact:true}).waitFor();
+    await page.getByText("A/B: nominal_only — No native transport projection",{exact:true}).waitFor();
     await page.getByLabel("one Brightness (1–255)",{exact:true}).fill("141");
     assert.equal(await page.getByText("Incomplete or nominal-only proposal",{exact:false}).count(),0);
     assert.equal(await redo.isDisabled(),true);

@@ -178,6 +178,7 @@ class SceneDraftLibraryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status,200)
                 result=(await response.json())["scene_draft_review"]
             self.assertEqual([r["status"] for r in result["targets"].values()],["unchanged","unresolved","preview_only"])
-            self.assertFalse(result["complete"])
+            self.assertEqual([r["ab_status"] for r in result["targets"].values()],["unchanged","unresolved","nominal_only"])
+            self.assertFalse(result["complete"] or result["comparison_ready"])
             self.assertEqual(runtime.manager.snapshots(),())
             self.assertEqual(runtime.library.data["scene_drafts"],[])

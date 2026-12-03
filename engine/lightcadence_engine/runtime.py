@@ -285,6 +285,40 @@ class PreviewRuntime:
             result["timeline"] = timeline
         return result
 
+    def draft_comparison_status(self, row, physical):
+        """Check the exact A (uncorrected original) / B (corrected edited goal) pair.
+
+        This is a read-only compatibility check, not session admission or optical
+        confirmation. Missing targets are not an implicit OFF or captured state.
+        """
+        original, goal, device = row["original"], row["goal"], row["device_id"]
+        if original is None and goal is None:
+            return {"ab_status":"unchanged"}
+        if original is None or goal is None:
+            return {"ab_status":"blocked","ab_reason":"A/B requires explicit targets on both sides; unchanged is not OFF"}
+        if device is None:
+            return {"ab_status":"unresolved","ab_reason":"Explicit registry binding required"}
+        if not physical:
+            return {"ab_status":"nominal_only","ab_reason":"No native transport projection"}
+        if device not in self.device_bindings:
+            return {"ab_status":"not_enrolled","ab_reason":"No enrolled transport or safety profile"}
+        if row["status"] not in ("projected","off_preserved"):
+            return {"ab_status":"blocked","ab_reason":"B: "+row.get("reason","Native goal projection unavailable")}
+        def target(value):
+            raw=raw_state(value)
+            return PowerOffTarget() if raw=={"state":"off"} else scene_raw_target(raw)
+        try:
+            self.validate_scene_comparison({device:target(original)})
+        except ValueError as exc:
+            return {"ab_status":"blocked","ab_reason":"A: "+str(exc)}
+        try:
+            edited=target(goal)
+            corrected=edited if isinstance(edited,PowerOffTarget) else self.calibrate(device,edited)
+            self.validate_scene_comparison({device:corrected})
+        except ValueError as exc:
+            return {"ab_status":"blocked","ab_reason":"B: "+str(exc)}
+        return {"ab_status":"ready"}
+
     def scene_draft_operation(self, body):
         """Shared inactive prepare and review, including unsaved edits."""
         op=body["op"]
@@ -330,10 +364,14 @@ class PreviewRuntime:
             for row in rows.values():
                 if "status" not in row:
                     row.update(projections[row["device_id"]])
+        for row in rows.values():
+            row.update(self.draft_comparison_status(row,physical))
+        comparison_ready=(physical and any(row["ab_status"]=="ready" for row in rows.values())
+                          and all(row["ab_status"] in ("unchanged","ready") for row in rows.values()))
         return {**self.state(),"scene_draft_review":{"instance_id":self.instance_id,"revision":body["revision"],
                 "scene_key":scene["key"],"name":scene["name"],"targets":rows,
                 "complete":physical and all(row["status"] in ("unchanged","off_preserved","projected") for row in rows.values()),
-                "hardware_qualified":False}}
+                "comparison_ready":comparison_ready,"hardware_qualified":False}}
 
     def command(self, body):
         if isinstance(body, dict) and body.get("op") in ("scene_draft_prepare","scene_draft_review"):

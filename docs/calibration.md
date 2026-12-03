@@ -205,3 +205,22 @@ retains unresolved recovery on failure; unchanged originals need no write.
 The original ON-only operation remains available. Full comparison requires an
 explicit supported OFF target and all scene rows supported. No black-frame
 substitution, hidden-color write during OFF, or hardware claim.
+
+
+## Integrated floor and scene review workspace
+
+The existing floor editor can display original and calibrated native HA scene
+projection rows on saved floor geometry, using the same revision, instance and
+scene fingerprint fence as the native review. RGB swatches show target hue,
+not physical brightness; Kelvin and OFF are explicit text, and blocked or
+unplaced rows remain visible. Missing placements never invent coordinates.
+Draft geometry, changed saved floor revision, engine restart or stale library
+revision hides the projection. No new geometry store, color math or device I/O.
+A selected saved primary lamp can stage its ID in the existing calibration
+assistant, with a second explicit editor action; no automatic replacement of
+unsaved anchors, no reference inference, no command. Existing comparison leases
+and native capability checks remain authoritative. Zone membership and active
+profile name are shown for the selected lamp. Unsupported transports (including
+unenrolled BLE/relay targets) do not gain any new control path. Known CT safety
+exclusions and all native comparison restrictions remain in the engine; no
+assumed flicker thresholds or household identifiers are supplied.

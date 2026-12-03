@@ -1,5 +1,10 @@
 import {LitElement,html,svg,css,nothing} from "lit";
 import {importFloor,inspectSvg} from "./floor-import";
+import type {Coverage} from "./calibration";
+export type SceneReviewRow={original:Record<string,unknown>;corrected?:Record<string,unknown>;status:string;reason?:string;comparisonBlocked?:string|null;offSupported?:boolean};
+export type SceneReview={name:string;revision:number;instance:string;rows:Record<string,SceneReviewRow>;complete:boolean};
+function targetLabel(t?:Record<string,unknown>){if(!t)return "Blocked / unavailable";if(t.state==="off")return "OFF";const brightness=typeof t.brightness==="number"?` · ${Math.round(t.brightness/255*100)}%`:"";if(typeof t.color_temp_kelvin==="number")return `${t.color_temp_kelvin} K${brightness}`;if(Array.isArray(t.rgb_color))return `RGB ${t.rgb_color.join(", ")}${brightness}`;return "Unsupported target";}
+function targetSwatch(t?:Record<string,unknown>){if(t?.state==="off")return "var(--disabled-text-color,#777)";const c=t?.rgb_color;return t?.state==="on"&&Array.isArray(c)&&c.length===3&&c.every(v=>Number.isInteger(v)&&v>=0&&v<=255)?"rgb("+c.join(",")+")":"var(--secondary-text-color,#aaa)";}
 export type Point=[number,number];
 export type Feature={id:string;kind:string;name:string;points:Point[];device_id:string|null;zone_id:string|null;related_device_ids?:string[]};
 type SourceScale={view_box:number[];meters_per_unit:number;measured:false};
@@ -18,12 +23,17 @@ const clone=<T,>(v:T):T=>structuredClone(v);
 const kinds:Record<string,string>={room:"Room outline",zone:"Functional zone",furniture:"Furniture",wall:"Wall",opening:"Opening",lamp:"Point lamp",strip:"Light strip path",effect_path:"Effect path"};
 
 class FloorplanEditor extends LitElement {
-  static properties={library:{attribute:false},lights:{attribute:false},disabled:{type:Boolean},targetColors:{attribute:false},instanceId:{attribute:false},
+  static properties={library:{attribute:false},lights:{attribute:false},disabled:{type:Boolean},targetColors:{attribute:false},instanceId:{attribute:false},coverage:{attribute:false},sceneReview:{attribute:false},reviewMode:{state:true},calibrationDisabled:{type:Boolean},
     draft:{state:true},selected:{state:true},planId:{state:true},kind:{state:true},featureName:{state:true},device:{state:true},zone:{state:true},points:{state:true},snap:{state:true},message:{state:true},dirty:{state:true},zoom:{state:true},viewX:{state:true},viewY:{state:true},panMode:{state:true},showGrid:{state:true},importOpen:{state:true},importSvg:{state:true},importJson:{state:true},importMapping:{state:true},importScale:{state:true},importName:{state:true},importReport:{state:true},actualMode:{state:true},selectMode:{state:true},selectionDisabled:{type:Boolean}};
   declare library?:Library;
   declare lights:Light[];
   declare disabled:boolean;
   declare targetColors:Record<string,string>;
+  declare coverage?:Coverage;
+  declare sceneReview?:SceneReview;
+  declare reviewMode:""|"A"|"B";
+  declare calibrationDisabled:boolean;
+  private planRevision=-1;
   declare instanceId:string;
   declare draft:Draft;
   declare planId:string;
@@ -51,7 +61,7 @@ class FloorplanEditor extends LitElement {
   private redoStack:Draft[]=[];
   private drag?:{id:string;index:number;pointer:number;before:Draft};
   constructor(){
-    super();this.lights=[];this.disabled=false;this.targetColors={};this.instanceId="";
+    super();this.lights=[];this.disabled=false;this.targetColors={};this.instanceId="";this.reviewMode="";this.calibrationDisabled=true;
     this.draft=blank();this.planId="";this.selected="";this.kind="room";this.featureName="";this.device="";this.zone="";this.points=[];this.snap=.1;this.message="";this.dirty=false;this.zoom=1;this.viewX=0;this.viewY=0;this.panMode=false;this.showGrid=true;
     this.importOpen=false;this.importSvg="";this.importJson="";this.importMapping="[]";this.importScale=NaN;this.importName="";this.importReport="";this.actualMode=false;this.selectMode=false;this.selectionDisabled=false;
   }
@@ -60,7 +70,7 @@ class FloorplanEditor extends LitElement {
     if(id&&!p)return;
     if(this.dirty||this.points.length){this.message="Discard draft first before loading another floor.";return;}
     this.draft=p?clone({name:p.name,width:p.width,height:p.height,features:p.features,...(p.source_scale?{source_scale:p.source_scale}:{})}):blank();
-    this.planId=id;this.baseRevision=this.library?.revision??-1;this.baseInstance=this.instanceId;this.selected="";this.points=[];this.undoStack=[];this.redoStack=[];this.dirty=false;this.message="";this.fit();this.panMode=false;
+    this.planId=id;this.planRevision=p?.revision??-1;this.baseRevision=this.library?.revision??-1;this.baseInstance=this.instanceId;this.selected="";this.points=[];this.undoStack=[];this.redoStack=[];this.dirty=false;this.message="";this.fit();this.panMode=false;
   }
   private change(next:Draft){
     if(this.disabled)return;
@@ -126,6 +136,13 @@ class FloorplanEditor extends LitElement {
     if(ids.length&&ids.every(id=>this.lights.some(l=>l.id===id)))this.dispatchEvent(new CustomEvent("floorplan-selection",{detail:{devices:ids,zone_id:f.zone_id,name:f.name},bubbles:true,composed:true}));
     else this.message="No complete registered primary-light selection for this geometry.";
   }
+  private get savedGeometry(){return !this.dirty&&!this.points.length&&!!this.planId&&this.baseInstance===this.instanceId&&this.library?.floorplans?.some(p=>p.id===this.planId&&p.revision===this.planRevision)===true;}
+  private get currentCoverage(){return this.coverage&&this.coverage.revision===this.library?.revision&&!this.coverage.fault&&!this.library?.fault?this.coverage:undefined;}
+  private get currentReview(){const r=this.sceneReview;return this.savedGeometry&&r&&r.instance===this.instanceId&&r.revision===this.library?.revision&&!this.library?.fault?r:undefined;}
+  private canCalibrate(f:Feature){const id=f.device_id;const c=id?this.currentCoverage?.devices[id]:undefined;return this.savedGeometry&&!this.calibrationDisabled&&!!id&&!!c&&!c.related&&this.lights.some(l=>l.id===id&&l.available===true);}
+  private requestCalibration(f:Feature){if(!this.canCalibrate(f))return;this.dispatchEvent(new CustomEvent("floorplan-calibration",{detail:{device:f.device_id,instance:this.instanceId,revision:this.library!.revision},bubbles:true,composed:true}));}
+  private displayColor(id:string){if(this.reviewMode){const row=this.currentReview?.rows[id];return targetSwatch(this.reviewMode==="A"?row?.original:row?.corrected);}return this.actualMode?this.actualColor(id):this.targetColors[id]??"var(--primary-color,#448bd0)";}
+  private renderReview(){const r=this.currentReview;if(!this.reviewMode)return nothing;if(!r)return html`<p role="status">Scene review unavailable — use current saved geometry and refresh the scene projection.</p>`;const placed=new Set(this.draft.features.map(f=>f.device_id));return html`<p role="status">${r.name} · ${this.reviewMode==="A"?"Original":"Calibrated"} saved targets · ${r.complete?"complete proposal":"incomplete proposal"}. RGB swatches show target colour, not brightness or measured output. Kelvin, OFF and blocked targets are labelled numerically/textually.</p>${this.draft.features.filter(f=>f.device_id).map(f=>{const row=r.rows[f.device_id!];return html`<p>${f.name}: ${row?targetLabel(this.reviewMode==="A"?row.original:row.corrected):"Not in scene"}${row?.reason?" · "+row.reason:""}${row?.comparisonBlocked?" · A/B blocked: "+row.comparisonBlocked:""}</p>`;})}${Object.keys(r.rows).filter(id=>!placed.has(id)).map(id=>html`<p>${this.lights.find(l=>l.id===id)?.name??id}: scene target not placed on this floor</p>`)}`;}
   private actualColor(id:string){
     const l=this.lights.find(l=>l.id===id),o=l?.observation;
     if(!l?.available||o?.power!==true)return "var(--disabled-text-color,#777)";
@@ -255,7 +272,8 @@ class FloorplanEditor extends LitElement {
         <button @click=${()=>this.fit()}>Fit floor</button>
         <button aria-pressed=${String(this.panMode)} @click=${()=>{if(!this.drag&&!this.panDrag){this.panMode=!this.panMode;this.selectMode=false;}}}>Pan mode</button>
         <button aria-pressed=${String(this.showGrid)} @click=${()=>this.showGrid=!this.showGrid}>Grid</button>
-        <button aria-pressed=${String(this.actualMode)} @click=${()=>this.actualMode=!this.actualMode}>HA cached states</button>
+        <button aria-pressed=${String(this.actualMode&&!this.reviewMode)} @click=${()=>{this.reviewMode="";this.actualMode=!this.actualMode;}}>HA cached states</button>
+        <button aria-pressed=${String(this.reviewMode==="A")} ?disabled=${!this.currentReview} @click=${()=>{this.reviewMode=this.reviewMode==="A"?"":"A";this.actualMode=false;}}>Original scene targets</button><button aria-pressed=${String(this.reviewMode==="B")} ?disabled=${!this.currentReview} @click=${()=>{this.reviewMode=this.reviewMode==="B"?"":"B";this.actualMode=false;}}>Calibrated scene targets</button>
         <button aria-pressed=${String(this.selectMode)} @click=${()=>{if(!this.drag&&!this.panDrag){this.selectMode=!this.selectMode;this.panMode=false;}}}>Select on floor</button>
         ${([[ -1,0,"Pan left"],[1,0,"Pan right"],[0,-1,"Pan up"],[0,1,"Pan down"]] as const).map(([x,y,label])=>html`<button aria-label=${label} ?disabled=${this.zoom<=1} @click=${()=>this.nudge(x,y)}>${label}</button>`)}
       </div>
@@ -266,16 +284,17 @@ class FloorplanEditor extends LitElement {
         ${this.showGrid?svg`<rect width=${w} height=${h} fill=${"url(#"+gridId+")"} pointer-events="none"/>`:nothing}
         ${visible.map(g=>svg`<g class=${"geometry "+g.kind} pointer-events=${this.selectMode&&(g.device_id||g.zone_id||g.kind==="room")?"visiblePainted":"none"} role=${this.selectMode&&(g.device_id||g.zone_id||g.kind==="room")?"button":"presentation"} tabindex=${this.selectMode&&(g.device_id||g.zone_id||g.kind==="room")?"0":"-1"} aria-label=${"Select "+g.name} @pointerdown=${(e:PointerEvent)=>{if(this.selectMode&&e.button===0)e.stopPropagation();}} @click=${()=>{if(this.selectMode){this.selected=g.id;this.selectGeometry(g);}}} @keydown=${(e:KeyboardEvent)=>{if(this.selectMode&&(e.key==="Enter"||e.key===" ")){e.preventDefault();this.selected=g.id;this.selectGeometry(g);}}}>
           ${this.selectMode&&g.kind==="lamp"?svg`<circle cx=${g.points[0][0]} cy=${g.points[0][1]} r=${radius*4} fill="transparent"/>`:nothing}
-          ${g.kind==="lamp"?svg`<circle cx=${g.points[0][0]} cy=${g.points[0][1]} r=${radius*2} fill=${this.actualMode?this.actualColor(g.device_id??""):this.targetColors[g.device_id??""]??"var(--primary-color,#448bd0)"}/>`:polygon(g.kind)?svg`<polygon points=${pts(g.points)} vector-effect="non-scaling-stroke"/>`:svg`<polyline points=${pts(g.points)} vector-effect="non-scaling-stroke" style=${g.kind==="strip"?"stroke:"+(this.actualMode?this.actualColor(g.device_id??""):this.targetColors[g.device_id??""]??"var(--primary-color,#448bd0)"):""}/>`}
+          ${g.kind==="lamp"?svg`<circle cx=${g.points[0][0]} cy=${g.points[0][1]} r=${radius*2} fill=${this.displayColor(g.device_id??"")}/>`:polygon(g.kind)?svg`<polygon points=${pts(g.points)} vector-effect="non-scaling-stroke"/>`:svg`<polyline points=${pts(g.points)} vector-effect="non-scaling-stroke" style=${g.kind==="strip"?"stroke:"+this.displayColor(g.device_id??""):""}/>`}
           ${g.points.length?svg`<text x=${g.points[0][0]} y=${g.points[0][1]+radius*3} font-size=${radius*2.5}>${g.name}</text>`:nothing}</g>`)}
         ${this.points.length?svg`<polyline class="draft-line" points=${pts(this.points)} vector-effect="non-scaling-stroke"/>`:nothing}
         ${this.points.map(p=>svg`<circle cx=${p[0]} cy=${p[1]} r=${radius} fill="var(--primary-color,#448bd0)" pointer-events="none"/>`)}
         ${!this.selectMode?f?.points.map((p,i)=>svg`<circle class="vertex" cx=${p[0]} cy=${p[1]} r=${radius*2} @pointerdown=${(e:PointerEvent)=>this.dragStart(e,f.id,i)}/>`):nothing}
       </svg>`:html`<p role="alert">Enter positive floor dimensions.</p>`}
+      ${this.renderReview()}
       ${this.actualMode?html`<p>HA cache, not optical feedback. Kelvin is shown numerically; RGB and HS swatches represent cached colour, not measured light. Related entities share one placement.</p>
         ${this.draft.features.filter(g=>g.device_id).map(g=>html`<p>${g.name}: ${this.actualLabel(g.device_id!)}${g.related_device_ids?.map(id=>html`<span> · Related ${this.lights.find(l=>l.id===id)?.name??id}: ${this.actualLabel(id)}</span>`)}</p>`)}`:nothing}
       <label>Selected geometry <select aria-label="Selected geometry" .value=${this.selected} @change=${(e:Event)=>this.selected=(e.target as HTMLSelectElement).value}><option value="">Select shape</option>${this.draft.features.map(g=>html`<option value=${g.id}>${g.name}</option>`)}</select></label>
-      ${f?html`<button ?disabled=${this.selectionDisabled} @click=${()=>this.selectGeometry(f)}>Select geometry lights</button><label>Selected geometry name <input aria-label="Selected geometry name" .value=${f.name} ?disabled=${this.disabled} @change=${(e:Event)=>{const name=(e.target as HTMLInputElement).value.trim();if(name)this.change({...this.draft,features:this.draft.features.map(g=>g.id===f.id?{...g,name}:g)});}}></label><div class="vertices">${f.points.map((p,i)=>html`<div class="pair">${p.map((n,a)=>html`<label>Vertex ${i+1} ${a?"Y":"X"}<input aria-label=${"Vertex "+(i+1)+(a?" Y":" X")} type="number" step=".1" .value=${String(n)} ?disabled=${this.disabled} @change=${(e:Event)=>this.vertex(f.id,i,a,(e.target as HTMLInputElement).valueAsNumber)}></label>`)}${f.kind!=="lamp"?html`<div class="buttons"><button aria-label=${"Insert vertex after "+(i+1)} ?disabled=${this.disabled||(!polygon(f.kind)&&i===f.points.length-1)} @click=${()=>this.editVertex(f.id,i,true)}>Insert midpoint</button><button aria-label=${"Remove vertex "+(i+1)} ?disabled=${this.disabled||f.points.length<=(polygon(f.kind)?3:2)} @click=${()=>this.editVertex(f.id,i,false)}>Remove vertex</button></div>`:nothing}</div>`)}</div><button ?disabled=${this.disabled} @click=${()=>{this.change({...this.draft,features:this.draft.features.filter(g=>g.id!==f.id)});this.selected="";}}>Delete geometry</button>`:nothing}
+      ${f?html`<button ?disabled=${this.selectionDisabled} @click=${()=>this.selectGeometry(f)}>Select geometry lights</button>${f.device_id?html`<p>${this.currentCoverage?.devices[f.device_id]?.profile?.name??"No current calibration profile"}${this.currentCoverage?.devices[f.device_id]?.related?" · Related entity — not independently controllable":""}</p><p>Zones: ${this.library?.zones.filter(z=>z.devices.includes(f.device_id!)).map(z=>z.name).join(", ")||"None"}</p><button ?disabled=${!this.canCalibrate(f)} @click=${()=>this.requestCalibration(f)}>Prepare selected lamp for calibration</button>`:nothing}<label>Selected geometry name <input aria-label="Selected geometry name" .value=${f.name} ?disabled=${this.disabled} @change=${(e:Event)=>{const name=(e.target as HTMLInputElement).value.trim();if(name)this.change({...this.draft,features:this.draft.features.map(g=>g.id===f.id?{...g,name}:g)});}}></label><div class="vertices">${f.points.map((p,i)=>html`<div class="pair">${p.map((n,a)=>html`<label>Vertex ${i+1} ${a?"Y":"X"}<input aria-label=${"Vertex "+(i+1)+(a?" Y":" X")} type="number" step=".1" .value=${String(n)} ?disabled=${this.disabled} @change=${(e:Event)=>this.vertex(f.id,i,a,(e.target as HTMLInputElement).valueAsNumber)}></label>`)}${f.kind!=="lamp"?html`<div class="buttons"><button aria-label=${"Insert vertex after "+(i+1)} ?disabled=${this.disabled||(!polygon(f.kind)&&i===f.points.length-1)} @click=${()=>this.editVertex(f.id,i,true)}>Insert midpoint</button><button aria-label=${"Remove vertex "+(i+1)} ?disabled=${this.disabled||f.points.length<=(polygon(f.kind)?3:2)} @click=${()=>this.editVertex(f.id,i,false)}>Remove vertex</button></div>`:nothing}</div>`)}</div><button ?disabled=${this.disabled} @click=${()=>{this.change({...this.draft,features:this.draft.features.filter(g=>g.id!==f.id)});this.selected="";}}>Delete geometry</button>`:nothing}
       <div class="buttons"><button ?disabled=${this.disabled||!this.undoStack.length} @click=${()=>this.history(false)}>Undo</button><button ?disabled=${this.disabled||!this.redoStack.length} @click=${()=>this.history(true)}>Redo</button><button ?disabled=${this.disabled||!this.dirty} @click=${()=>this.save()}>Save floor</button><button ?disabled=${this.disabled||!this.planId||this.dirty} @click=${()=>this.save(true)}>Delete floor</button></div>
       <p role="status">${this.message|| (this.dirty?"Unsaved geometry":"No unsaved geometry")}</p>`;
   }

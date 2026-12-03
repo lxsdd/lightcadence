@@ -552,7 +552,8 @@ try {
     await page.evaluate(async()=>{
       await customElements.whenDefined("lightcadence-panel");
       const el=document.querySelector("lightcadence-panel");window.sceneReviewCalls=[];
-      const state={schema_version:1,instance_id:"review",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a","b"],sessions:[],targets:{},library:{revision:0,zones:[],scenes:[],persistent:true,fault:false}};
+      const state={schema_version:1,instance_id:"review",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a","b"],sessions:[],targets:{},library:{revision:0,zones:[{id:"zone",name:"Living",revision:1,devices:["a","b"]}],scenes:[],calibrations:[],floorplans:[{id:"floor",name:"Synthetic floor",revision:1,width:10,height:8,features:[{id:"lamp-a",kind:"lamp",name:"Placed A",points:[[2,2]],device_id:"a",zone_id:null}]}],persistent:true,fault:false},calibration_bindings:{a:{model:"synthetic",firmware:"1",transport:"chroma_v2"},b:{model:"synthetic",firmware:"1",transport:"chroma_v2"}},calibration_coverage:{revision:0,fault:false,devices:{a:{profile:null,related:false,rgb_capable:true,native_white:false,rgb_anchors:0,brightness_anchors:0,white_goals_kelvin:[],missing_rgb_goals:[],missing_brightness_pct:[],model_exclusions:0,device_exclusions:0,compatible_drafts:0,incompatible_drafts:0}},unmatched_profiles:[],missing_device_drafts:0}};
+      window.sceneReviewState=state;
       window.sceneReviewComplete=false;window.sceneReviewBaseline=false;
       el.hass={callWS:async msg=>{
         if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["entry"],physical_output_enabled:true,lights:["a","b"].map(id=>({id,name:"Lamp "+id,entity_id:"light."+id,available:true,area_id:null}))};
@@ -579,6 +580,21 @@ try {
     const proposal=JSON.parse(await page.getByLabel("Calibrated HA scene targets",{exact:true}).inputValue());
     assert.deepEqual(proposal["light.b"],{state:"off"});
     assert.deepEqual(proposal["light.a"].rgb_color,[255,120,60]);
+    await page.getByRole("button",{name:"Open floorplan editor",exact:true}).click();
+    await page.getByLabel("Saved floor",{exact:true}).selectOption("floor");
+    await page.getByRole("button",{name:"Original scene targets",exact:true}).click();
+    await page.getByText("Placed A: RGB 255, 100, 60 · 50%",{exact:false}).waitFor();
+    await page.getByRole("button",{name:"Calibrated scene targets",exact:true}).click();
+    await page.getByText("Placed A: RGB 255, 120, 60 · 47%",{exact:false}).waitFor();
+    await page.getByText("Lamp b: scene target not placed on this floor",{exact:true}).waitFor();
+    await page.getByLabel("Selected geometry",{exact:true}).selectOption("lamp-a");
+    await page.getByRole("button",{name:"Prepare selected lamp for calibration",exact:true}).click();
+    await page.getByRole("button",{name:"Use selected floor lamp",exact:true}).click();
+    assert.equal(await page.getByLabel("Calibration lamp",{exact:true}).inputValue(),"a");
+    await page.getByLabel("Floor name",{exact:true}).fill("Unsaved floor");
+    assert.equal(await page.getByRole("button",{name:"Prepare selected lamp for calibration",exact:true}).isDisabled(),true);
+    await page.getByText("Scene review unavailable — use current saved geometry and refresh the scene projection.",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Discard draft / reload",exact:true}).click();
     assert.deepEqual(await page.evaluate(()=>window.sceneReviewCalls.map(m=>[m.type,m.fingerprint,m.revision])),[["lightcadence/ha_scene_project","fingerprint",0],["lightcadence/ha_scene_project","fingerprint",0]]);
     assert.equal(await page.getByRole("button",{name:"Start A/B comparison — ON targets only",exact:true}).isDisabled(),true);
     assert.equal(await page.getByRole("button",{name:"Start A/B comparison — including OFF targets",exact:true}).isDisabled(),true);

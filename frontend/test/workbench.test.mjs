@@ -64,6 +64,7 @@ await test("original panel and engine synthetic end-to-end workspace",async()=>{
   await click(mobile,"Validate whole prepared effect");
   await mobile.getByText("Prepared effect clear of declared CT exclusions for all elapsed times.",{exact:true}).waitFor();
   await fill(mobile,"Clip duration","5");
+  await mobile.getByLabel("Clip duration",{exact:true}).press("Tab");
   await mobile.getByText("Prepared effect or library changed — validate again.",{exact:true}).waitFor();
   await click(mobile,"Validate whole prepared effect");
   await mobile.getByText("Complete timeline duration: 5.000 s.",{exact:true}).waitFor();

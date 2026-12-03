@@ -186,3 +186,16 @@ Timeline edit history covers tracks, clips, timing, loop and end action, with
 history. Explicit save is still the persistent checkpoint. Duplicate clip
 copies the current clip immediately after its original; validation remains
 necessary for overlaps or target compatibility.
+
+### Local file audio preview
+
+The standalone workbench offers explicit browser-local file selection and
+playback. The browser decodes at 48 kHz, mixes channels to mono PCM16 and
+forwards only the newest 2048-sample frame while one request is outstanding.
+The existing AudioHub and original renderer handle the signal. No recording,
+mic permission, real HA connection, or audio service is introduced. There is
+one workbench-owned file source; stop/close releases it, and an explicitly
+requested release handles an orphaned browser. The file selection is bounded
+at 64 MiB for this browser-decoding path. This is not a streaming media library,
+WASAPI capture, Android capture, or verified playback-clock synchronization.
+The synthetic CI tone is generated in memory and never published as an artifact.

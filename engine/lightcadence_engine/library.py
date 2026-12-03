@@ -15,6 +15,7 @@ from .effects import decode_effect, encode_preset
 from .sessions import StaleRevision, StopPolicy
 from .spatial import geometry, spatial_paths, related_lights
 from .calibration import Correction, compile_profiles, PROFILE_FIELDS, OPTIONAL_PROFILE_FIELDS, DRAFT_FIELDS, decode_draft
+from .scene_drafts import DRAFT_FIELDS as SCENE_DRAFT_FIELDS, decode_scene_draft, source_identity
 
 
 def exact(obj, keys):
@@ -46,7 +47,7 @@ class ProjectLibrary:
         self.directory = Path(directory) if directory is not None else None
         self.lock = None
         self.fault = False
-        self.data = {"schema_version": 1, "revision": 0, "zones": [], "scenes": [], "floorplans": [], "calibrations": [], "calibration_drafts": []}
+        self.data = {"schema_version": 1, "revision": 0, "zones": [], "scenes": [], "floorplans": [], "calibrations": [], "calibration_drafts": [], "scene_drafts": []}
         if self.directory is not None:
             try:
                 self.lock = os.open(self.directory / "library.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
@@ -63,7 +64,7 @@ class ProjectLibrary:
         if path.is_symlink() or (path.exists() and not path.is_file()):
             raise ValueError("invalid library path")
         if not path.exists():
-            return {"schema_version": 1, "revision": 0, "zones": [], "scenes": [], "floorplans": [], "calibrations": [], "calibration_drafts": []}
+            return {"schema_version": 1, "revision": 0, "zones": [], "scenes": [], "floorplans": [], "calibrations": [], "calibration_drafts": [], "scene_drafts": []}
         doc = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_pairs)
         # The original additive migrations are in memory only.
         if isinstance(doc, dict) and set(doc) == {"schema_version", "revision", "zones", "scenes"}:
@@ -72,23 +73,25 @@ class ProjectLibrary:
             doc["calibrations"] = []
         if isinstance(doc, dict) and set(doc) == {"schema_version", "revision", "zones", "scenes", "floorplans", "calibrations"}:
             doc["calibration_drafts"] = []
+        if isinstance(doc,dict) and set(doc)=={"schema_version","revision","zones","scenes","floorplans","calibrations","calibration_drafts"}:
+            doc["scene_drafts"]=[]
         cls.validate(doc)
         return doc
 
     @staticmethod
     def validate(doc):
-        exact(doc, ("schema_version", "revision", "zones", "scenes", "floorplans", "calibrations", "calibration_drafts"))
+        exact(doc, ("schema_version", "revision", "zones", "scenes", "floorplans", "calibrations", "calibration_drafts", "scene_drafts"))
         if type(doc["schema_version"]) is not int or doc["schema_version"] != 1 or type(doc["revision"]) is not int or doc["revision"] < 0:
             raise ValueError("invalid library version")
         ids = set()
         zones = set()
         zone_members = {}
-        for kind in ("zones", "scenes", "floorplans", "calibrations", "calibration_drafts"):
+        for kind in ("zones", "scenes", "floorplans", "calibrations", "calibration_drafts", "scene_drafts"):
             if not isinstance(doc[kind], list):
                 raise ValueError("invalid library collection")
             for obj in doc[kind]:
                 keys = ("schema_version", "id", "revision", "updated_at", "name")
-                exact(obj, keys + (("devices",) if kind == "zones" else ("zone_id", "effect", "stop_policy") + (("ha_source",) if isinstance(obj, dict) and "ha_source" in obj else ()) if kind == "scenes" else PROFILE_FIELDS[1:] + tuple(k for k in OPTIONAL_PROFILE_FIELDS if isinstance(obj, dict) and k in obj) if kind == "calibrations" else DRAFT_FIELDS[1:] if kind == "calibration_drafts" else ("width", "height", "features") + (("source_scale",) if isinstance(obj, dict) and "source_scale" in obj else ())))
+                exact(obj, keys + (("devices",) if kind == "zones" else ("zone_id", "effect", "stop_policy") + (("ha_source",) if isinstance(obj, dict) and "ha_source" in obj else ()) if kind == "scenes" else PROFILE_FIELDS[1:] + tuple(k for k in OPTIONAL_PROFILE_FIELDS if isinstance(obj, dict) and k in obj) if kind == "calibrations" else DRAFT_FIELDS[1:] if kind == "calibration_drafts" else SCENE_DRAFT_FIELDS[1:] if kind == "scene_drafts" else ("width", "height", "features") + (("source_scale",) if isinstance(obj, dict) and "source_scale" in obj else ())))
                 if (type(obj["schema_version"]) is not int or obj["schema_version"] != 1 or
                         type(obj["revision"]) is not int or obj["revision"] < 1 or
                         not isinstance(obj["id"], str) or str(UUID(obj["id"])) != obj["id"] or obj["id"] in ids):
@@ -115,6 +118,8 @@ class ProjectLibrary:
                     geometry(obj, zones)
                 elif kind == "calibration_drafts":
                     decode_draft({k:obj[k] for k in DRAFT_FIELDS})
+                elif kind == "scene_drafts":
+                    decode_scene_draft({k:obj[k] for k in SCENE_DRAFT_FIELDS})
         drafts = doc["calibration_drafts"]
         if len(drafts) > 64 or len({(d["reference"],d["device"]) for d in drafts}) != len(drafts):
             raise ValueError("one draft per ordered lamp pair; maximum 64 drafts")
@@ -137,7 +142,7 @@ class ProjectLibrary:
         if type(body["revision"]) is not int or body["revision"] != self.data["revision"]:
             raise StaleRevision("refresh library")
         kind = body["kind"]
-        if kind not in ("zones", "scenes", "floorplans", "calibrations", "calibration_drafts"):
+        if kind not in ("zones", "scenes", "floorplans", "calibrations", "calibration_drafts", "scene_drafts"):
             raise ValueError("unknown library collection")
         doc = deepcopy(self.data)
         rows = doc[kind]
@@ -163,6 +168,11 @@ class ProjectLibrary:
                 item = deepcopy(value)
                 if old is not None and (old["reference"],old["device"]) != (item["reference"],item["device"]):
                     raise ValueError("draft lamp pair is immutable")
+            elif kind == "scene_drafts":
+                decode_scene_draft(value)
+                item=deepcopy(value)
+                if old is not None and source_identity(old)!=source_identity(item):
+                    raise ValueError("original scene evidence is immutable")
             elif kind == "calibrations":
                 Correction.decode(value)
                 item = deepcopy(value)

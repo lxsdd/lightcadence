@@ -12,6 +12,7 @@ from .enrollment import PhysicalSessions
 from .audio import AudioHub
 from .library import ProjectLibrary
 from .scene_launch import SceneLaunches
+from .scene_drafts import decode_scene_draft, prepare_scene_draft, raw_state
 
 
 def fields(value, required, optional=()):
@@ -161,6 +162,9 @@ class PreviewRuntime:
                 if (any(s.phase is not Phase.STOPPED for s in self.manager.snapshots())
                         or getattr(physical, "_reserved", set()) or getattr(journal, "records", {})):
                     raise ValueError("stop shows and resolve recovery before editing related light placements")
+        if body.get("kind") == "scene_drafts" and body.get("op") == "library_save":
+            draft=decode_scene_draft(body.get("value"))
+            self.validate_primary_devices([row["binding"]["id"] for row in draft["devices"] if row["binding"] is not None])
         if body.get("kind") == "calibration_drafts":
             fields(body, ("op", "revision", "kind", "id", "value"))
             if not hasattr(self, "physical"):
@@ -281,7 +285,59 @@ class PreviewRuntime:
             result["timeline"] = timeline
         return result
 
+    def scene_draft_operation(self, body):
+        """Shared inactive prepare and review, including unsaved edits."""
+        op=body["op"]
+        fields(body,("op","revision","document","name") if op=="scene_draft_prepare" else
+               ("op","revision","value","scene_key"))
+        from .sessions import StaleRevision
+        if type(body["revision"]) is not int or body["revision"]!=self.library.data["revision"]:
+            raise StaleRevision("refresh scene draft library")
+        if self.library.fault:
+            raise OSError("library unavailable")
+        if op=="scene_draft_prepare":
+            return {**self.state(),"prepared_scene_draft":prepare_scene_draft(body["document"],body["name"])}
+        draft=decode_scene_draft(body["value"])
+        self.validate_primary_devices([r["binding"]["id"] for r in draft["devices"] if r["binding"] is not None])
+        scene=next((x for x in draft["scenes"] if x["key"]==body["scene_key"]),None)
+        if scene is None:
+            raise ValueError("unknown draft scene")
+        physical=hasattr(self,"physical")
+        rows={}
+        parsed={}
+        for device in draft["devices"]:
+            key=device["key"]
+            goal=scene["targets"][key]
+            binding=device["binding"]
+            row={"original":scene["original"][key],"goal":goal,"device_id":binding["id"] if binding else None}
+            rows[key]=row
+            raw=raw_state(goal)
+            if raw is None:
+                row["status"]="unchanged"
+            elif binding is None:
+                row.update(status="unresolved",reason="Explicit registry binding required")
+            elif physical and binding["id"] not in self.device_bindings:
+                row.update(status="not_enrolled",reason="No enrolled transport or safety profile")
+            else:
+                nominal=None if raw=={"state":"off"} else scene_raw_target(raw)
+                row["nominal"]=None if nominal is None else asdict(nominal)
+                if physical:
+                    parsed[binding["id"]]=nominal
+                else:
+                    row.update(status="preview_only",reason="No native transport projection")
+        if physical:
+            projections=self.project_scene_rows(parsed)
+            for row in rows.values():
+                if "status" not in row:
+                    row.update(projections[row["device_id"]])
+        return {**self.state(),"scene_draft_review":{"instance_id":self.instance_id,"revision":body["revision"],
+                "scene_key":scene["key"],"name":scene["name"],"targets":rows,
+                "complete":physical and all(row["status"] in ("unchanged","off_preserved","projected") for row in rows.values()),
+                "hardware_qualified":False}}
+
     def command(self, body):
+        if isinstance(body, dict) and body.get("op") in ("scene_draft_prepare","scene_draft_review"):
+            return self.scene_draft_operation(body)
         if isinstance(body, dict) and body.get("op") == "scene_start":
             replay, launch = self.scene_launches.prepare(body, self.library)
             if replay is None:
@@ -494,6 +550,30 @@ class PhysicalRuntime(PreviewRuntime):
 
         return {"nominal":asdict(nominal),"corrected":asdict(target),"native":command,"ha":attrs}
 
+    def project_scene_rows(self, parsed):
+        """Single native scene projection for live inspection and inactive drafts."""
+        rows = {}
+        for d, nominal in parsed.items():
+            if nominal is None:
+                rows[d] = {"status":"off_preserved","ha":{"state":"off"},"profile":None,
+                           "off_comparison_supported":callable(getattr(self.physical._adapters[d].state_port,"power_off",None))}
+                continue
+            try:
+                row = self.project_target(d, nominal)
+            except ValueError as exc:
+                rows[d] = {"status":"blocked","reason":str(exc),"profile":self.projection_profile(d)}
+            else:
+                try:
+                    self.validate_scene_comparison({d:nominal})
+                    self.validate_scene_comparison({d:self.calibrate(d,nominal)})
+                except ValueError as exc:
+                    comparison_reason = str(exc)
+                else:
+                    comparison_reason = None
+                rows[d] = {**row,"status":"projected","profile":self.projection_profile(d),
+                           "comparison_blocked":comparison_reason}
+        return rows
+
     def effect_compatibility(self, effect, devices):
         """Whole-domain conservative proof against declared native CT exclusions.
 
@@ -675,6 +755,8 @@ class PhysicalRuntime(PreviewRuntime):
     async def command(self, body):
         if self._closing:
             raise ValueError("runtime closing")
+        if isinstance(body,dict) and body.get("op") in ("scene_draft_prepare","scene_draft_review"):
+            return self.scene_draft_operation(body)
         if isinstance(body, dict) and body.get("op") == "calibration_project":
             fields(body, ("op", "revision", "devices", "targets"))
             if type(body["revision"]) is not int or body["revision"] != self.library.data["revision"]:
@@ -709,26 +791,7 @@ class PhysicalRuntime(PreviewRuntime):
                     parsed[d] = None
                 else:
                     parsed[d] = scene_raw_target(value)
-            rows = {}
-            for d, nominal in parsed.items():
-                if nominal is None:
-                    rows[d] = {"status":"off_preserved","ha":{"state":"off"},"profile":None,
-                               "off_comparison_supported":callable(getattr(self.physical._adapters[d].state_port,"power_off",None))}
-                    continue
-                try:
-                    row = self.project_target(d, nominal)
-                except ValueError as exc:
-                    rows[d] = {"status":"blocked","reason":str(exc),"profile":self.projection_profile(d)}
-                else:
-                    try:
-                        self.validate_scene_comparison({d:nominal})
-                        self.validate_scene_comparison({d:self.calibrate(d,nominal)})
-                    except ValueError as exc:
-                        comparison_reason = str(exc)
-                    else:
-                        comparison_reason = None
-                    rows[d] = {**row,"status":"projected","profile":self.projection_profile(d),
-                               "comparison_blocked":comparison_reason}
+            rows = self.project_scene_rows(parsed)
             return {**self.state(),"scene_projection":{"instance_id":self.instance_id,
                 "revision":body["revision"],"targets":rows,
                 "complete":all(row["status"] != "blocked" for row in rows.values())}}

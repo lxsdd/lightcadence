@@ -692,3 +692,33 @@ class ExplicitHsSceneTests(unittest.IsolatedAsyncioTestCase):
             await runtime.command(dict(op="stop",session_id=session["id"],revision=session["revision"]))
             self.assertEqual(authority.states["a"],ORIGINAL)
         finally: await runtime.close()
+
+
+class PhysicalSceneDraftReviewTests(unittest.IsolatedAsyncioTestCase):
+    async def test_mapped_and_unmapped_rows_use_original_native_projection(self):
+        class NoIO(Authority):
+            async def read(self,p): raise AssertionError("draft review must not read hardware")
+            async def write(self,p,s): raise AssertionError("draft review must not write hardware")
+        from copy import deepcopy
+        p=ChromaProfile("a","a","synthetic","test","127.0.0.1",0,10001)
+        runtime=PhysicalRuntime([p],NoIO(),enabled=True,transport_factory=lambda p,c:Adapter(p))
+        try:
+            targets={"one":{"state":"on","color_mode":"hs","hs_color":[120,100],"brightness":128},
+                     "two":{"state":"off"},"three":None}
+            value={"name":"Draft","source_schema":"lightcadence-handoff.v1",
+                   "devices":[{"key":k,"entity_id":"light."+k,"related_entity_ids":[],"source_registry_id":None,
+                               "binding":{"id":"a","entity_id":"light.one"} if k=="one" else None} for k in targets],
+                   "scenes":[{"key":"s","name":"Scene","original":deepcopy(targets),"targets":targets}]}
+            body=dict(op="scene_draft_review",revision=0,value=value,scene_key="s")
+            review=(await runtime.command(body))["scene_draft_review"]
+            self.assertEqual(review["targets"]["one"]["status"],"projected")
+            self.assertEqual(review["targets"]["two"]["status"],"unresolved")
+            self.assertEqual(review["targets"]["three"]["status"],"unchanged")
+            self.assertFalse(review["complete"])
+            self.assertEqual(review["targets"]["one"]["ha"]["rgb_color"],[0,255,0])
+            self.assertEqual(runtime.manager.snapshots(),())
+            self.assertEqual(runtime.library.data["scene_drafts"],[])
+            value["scenes"][0]["targets"]["two"]=None
+            review=(await runtime.command(body))["scene_draft_review"]
+            self.assertTrue(review["complete"])
+        finally: await runtime.close()

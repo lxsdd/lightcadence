@@ -123,6 +123,19 @@ def validate_preview_selection(hass, payload):
     Registry selection is not physical access authorization. Output is preview
     only; no HA service calls, registry mutations, or device network I/O.
     """
+    if payload.get("op")=="scene_draft_review" or (payload.get("op")=="library_save" and payload.get("kind")=="scene_drafts"):
+        value=payload.get("value")
+        rows=value.get("devices") if isinstance(value,dict) else None
+        if not isinstance(rows,list) or not all(isinstance(row,dict) and "binding" in row for row in rows):
+            raise ValueError("invalid draft identities")
+        current={row["id"]:row["entity_id"] for row in light_catalog(hass)}
+        bindings=[row["binding"] for row in rows if row["binding"] is not None]
+        if not all(isinstance(b,dict) and set(b)=={"id","entity_id"} and isinstance(b["id"],str)
+                   and isinstance(b["entity_id"],str) and current.get(b["id"])==b["entity_id"] for b in bindings):
+            raise ValueError("draft registry identity changed")
+        if len({b["id"] for b in bindings})!=len(bindings):
+            raise ValueError("duplicate draft binding")
+        return
     if payload.get("op") == "library_save" and payload.get("kind") == "zones":
         value = payload.get("value")
         devices = value.get("devices") if isinstance(value, dict) else None

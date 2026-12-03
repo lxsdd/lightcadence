@@ -281,3 +281,21 @@ are rejected; no color-mode guess. The A/B baseline is the normalized color
 intent, not an exact native-HS protocol replay. Legacy RGB-only scene copying
 is unchanged; HS/CT/OFF require the more expressive scene review path. No new
 transport capability or physical acceptance is implied.
+
+
+## Inactive scene matrices from a private handoff
+
+The owner-local library includes a separate inactive `scene_drafts` collection
+with an additive migration. It is not a launchable scene, effect or profile.
+The review-only handoff adapter cross-checks every explicit matrix cell against
+its original native scene, requires unique source identities, rejects missing
+cells and unaccounted scene entities, and initializes all registry bindings to
+null. It keeps original and editable target columns separate, preserving absent
+(null), explicit OFF, RGB, HS and native CT. Original source identities and
+cells cannot be rewritten during draft edits. Explicit registry bindings are
+checked against the current HA catalog and primary-device rules; unknown or
+unenrolled devices cannot gain physical output. Review uses the existing scene
+projection and safety guard, or nominal preview if no physical engine exists.
+No device commands, scene writes, activation or inferred geometry, profiles or
+hardware measurements. Source evidence outside the scene matrix remains in the
+original private handoff, not in public source or CI.

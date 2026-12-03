@@ -76,3 +76,76 @@ class LibraryTests(unittest.IsolatedAsyncioTestCase):
             async with client.post(url, headers=headers, json=body) as res:
                 self.assertEqual(res.status, 409)
             self.assertEqual(runtime.manager.snapshots(), ())
+
+
+class SceneDraftLibraryTests(unittest.IsolatedAsyncioTestCase):
+    def source(self,n=3,m=2):
+        devices=[{"local_key":f"d{i}","primary_entity_id":f"light.synthetic_{i}",
+                  "related_entity_ids":[],"ha_registry_id":None} for i in range(n)]
+        modes=[None,{"state":"off"},{"state":"on","color_mode":"hs","hs_color":[120,50],"brightness":100},
+               {"state":"on","color_mode":"color_temp","color_temp_kelvin":3200,"brightness":128},
+               {"state":"on","color_mode":"rgb","rgb_color":[200,100,10],"brightness":250}]
+        scenes=[{"id":f"s{j}","name":f"Scene {j}","entities":{
+                 d["primary_entity_id"]:modes[(i+j)%len(modes)] for i,d in enumerate(devices) if modes[(i+j)%len(modes)] is not None}}
+                 for j in range(m)]
+        matrix=[{"local_key":d["local_key"],"primary_entity_id":d["primary_entity_id"],
+                 "null_means":"not a scene participant","targets":{s["id"]:s["entities"].get(d["primary_entity_id"]) for s in scenes}}
+                 for d in devices]
+        return dict(schema="lightcadence-handoff.v1",status="LOCAL_PRIVATE_REVIEW_ONLY_NOT_LIBRARY_IMPORT",
+                    devices=devices,native_scenes=scenes,scene_matrix=matrix)
+
+    def test_scaled_matrix_roundtrip_and_negative_original_evidence(self):
+        from copy import deepcopy
+        from engine.lightcadence_engine.scene_drafts import prepare_scene_draft
+        source=self.source(29,24)
+        draft=prepare_scene_draft(source,"Synthetic matrix")
+        self.assertEqual(sum(len(s["targets"]) for s in draft["scenes"]),29*24)
+        self.assertTrue(all(d["binding"] is None for d in draft["devices"]))
+        for change in ("missing","changed","unknown","duplicate"):
+            bad=deepcopy(source)
+            if change=="missing": del bad["scene_matrix"][0]["targets"]["s0"]
+            elif change=="changed": bad["scene_matrix"][0]["targets"]["s0"]={"state":"off"}
+            elif change=="unknown": bad["native_scenes"][0]["entities"]["light.unknown"]={"state":"off"}
+            else: bad["scene_matrix"].append(bad["scene_matrix"][0])
+            with self.assertRaises(ValueError): prepare_scene_draft(bad,"bad")
+        with tempfile.TemporaryDirectory() as directory:
+            store=ProjectLibrary(directory)
+            store.command(cmd(0,"scene_drafts",draft))
+            row=store.snapshot()["scene_drafts"][0]
+            key=row["id"]
+            edit=deepcopy(draft)
+            edit["scenes"][0]["targets"]["d0"]={"state":"off"}
+            store.command(cmd(1,"scene_drafts",edit,key))
+            original=store.snapshot()["scene_drafts"][0]["scenes"][0]["original"]["d0"]
+            self.assertIsNone(original)
+            bad=deepcopy(edit);bad["scenes"][0]["original"]["d0"]={"state":"off"}
+            with self.assertRaisesRegex(ValueError,"immutable"): store.command(cmd(2,"scene_drafts",bad,key))
+            with self.assertRaises(StaleRevision): store.command(cmd(1,"scene_drafts",edit,key))
+            expected=store.snapshot();store.close()
+            store=ProjectLibrary(directory)
+            self.assertEqual(store.snapshot(),expected)
+            self.assertEqual(store.snapshot()["scenes"],[])
+            store.close()
+
+    async def test_preview_http_prepare_and_review_is_inactive(self):
+        runtime=PreviewRuntime()
+        source=self.source()
+        headers={"Authorization":"Bearer "+"x"*40}
+        async with TestServer(create_app("x"*40,runtime)) as server,ClientSession() as client:
+            url=server.make_url("/v1/preview")
+            body=dict(op="scene_draft_prepare",instance_id=runtime.instance_id,revision=0,document=source,name="Draft")
+            async with client.post(url,headers=headers,json={**body,"instance_id":"old"}) as response:
+                self.assertEqual(response.status,409)
+            async with client.post(url,headers=headers,json=body) as response:
+                self.assertEqual(response.status,200)
+                draft=(await response.json())["prepared_scene_draft"]
+            self.assertEqual(runtime.library.data["revision"],0)
+            draft["devices"][2]["binding"]={"id":"stable","entity_id":"light.synthetic_2"}
+            review=dict(op="scene_draft_review",instance_id=runtime.instance_id,revision=0,value=draft,scene_key="s0")
+            async with client.post(url,headers=headers,json=review) as response:
+                self.assertEqual(response.status,200)
+                result=(await response.json())["scene_draft_review"]
+            self.assertEqual([r["status"] for r in result["targets"].values()],["unchanged","unresolved","preview_only"])
+            self.assertFalse(result["complete"])
+            self.assertEqual(runtime.manager.snapshots(),())
+            self.assertEqual(runtime.library.data["scene_drafts"],[])

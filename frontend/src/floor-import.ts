@@ -73,7 +73,7 @@ function uniqueJson(raw:string){
       let i=token.index!+v.length;while(/\s/.test(raw[i]??""))i++;
       if(raw[i]!==":")continue;
       const keys=stack.at(-1),key=JSON.parse(v);
-      if(!keys||keys.has(key))fail("Duplicate JSON object key");
+      if(!keys||keys.has(key))throw new Error("Duplicate JSON object key");
       keys.add(key);
     }
   }
@@ -109,7 +109,7 @@ export function importFloor(svgText:string,jsonText:string,mappingText:string,sc
     if(!Array.isArray(aliases))fail("Invalid related light identities");
     const explicitAliases=Object.hasOwn(row,"related_registry_ids"),stableAliases=row.related_registry_ids;
     if(explicitAliases&&(!Array.isArray(stableAliases)||stableAliases.length!==aliases.length))fail("Related registry identity list mismatch");
-    const related=aliases.map((entity,i)=>identity(entity,explicitAliases?stableAliases[i]:undefined,explicitAliases)),zone=label(row.zone);
+    const related=aliases.map((entity:unknown,i:number)=>identity(entity,explicitAliases?stableAliases[i]:undefined,explicitAliases)),zone=label(row.zone);
     if([...groups.keys()].some(n=>n!==zone&&n.toLowerCase()===zone.toLowerCase()))fail("Ambiguous imported zone name: "+zone);
     if(row.kind!==undefined&&!["lamp","strip"].includes(row.kind)||row.kind!=="strip"&&row.points!==undefined)fail("Explicit strip geometry required for a line");
     add(row.kind==="strip"?"strip":"lamp",label(row.name),row.kind==="strip"?row.points:[[row.x,row.y]],id,null,related);

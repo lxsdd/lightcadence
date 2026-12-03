@@ -159,6 +159,38 @@ class SceneDraftLibraryTests(unittest.IsolatedAsyncioTestCase):
             with ZipFile(path,"a") as archive: archive.writestr("../unsafe","synthetic")
             with self.assertRaises(ValueError): load_source(path,"review/source.json")
 
+
+    def test_exact_original_action_aliases_and_fail_closed(self):
+        from copy import deepcopy
+        from engine.lightcadence_engine.handoff_review import original_coverage
+        def actions(*values):
+            return [{"original_device_name":d,"original_action":a} for d,a in values]
+        def compared(name,*values):
+            return [{"original":name,"device":d,"action":a} for d,a in values]
+        originals=[{"name":"Capture A","actions":actions(("one","on"),("two","off"),("one","on"))},
+                   {"name":"Capture B","actions":actions(("one","off"),("two","on"),("one","off"))}]
+        rows=compared("Alias B",("two","on"),("one","off"),("one","off"))+compared(
+            "Alias A",("one","on"),("one","on"),("two","off"))
+        self.assertEqual(original_coverage(originals,rows),(6,"exact_action_multiset",2))
+        same=deepcopy(rows)
+        for row in same:
+            row["original"]=row["original"].replace("Alias","Capture")
+        self.assertEqual(original_coverage(originals,same),(6,"exact_action_multiset",0))
+        for change in ("changed","duplicate","missing","partial","contradiction","ambiguous"):
+            bad=deepcopy(rows);expected=deepcopy(originals)
+            if change=="changed": bad[0]["action"]="unknown"
+            elif change=="duplicate": bad[0]=deepcopy(bad[1])
+            elif change=="missing": bad.pop()
+            elif change=="partial": del bad[0]["action"]
+            elif change=="contradiction": bad[0]["original"]="Capture A"
+            else:
+                expected[1]["actions"]=deepcopy(expected[0]["actions"])
+                bad=compared("Alias B",("one","on"),("two","off"),("one","on"))+bad[3:]
+            with self.subTest(change=change),self.assertRaises(ValueError):
+                original_coverage(expected,bad)
+        with self.assertRaises(ValueError):
+            original_coverage([{"name":"Capture","actions":[{}]}],[{"original":"Alias"}])
+
     async def test_preview_http_prepare_and_review_is_inactive(self):
         runtime=PreviewRuntime()
         source=self.source()

@@ -601,7 +601,8 @@ async def main():
                         registry.async_update_entity(renamed.entity_id, disabled_by=None)
                         alias = registry.async_get_or_create("light", "demo", "synthetic-related",
                                                             suggested_object_id="synthetic_related")
-                        grouped = {**floor, "revision": 3, "value": {"name":"Grouped floor", "width":10,"height":8,
+                        # This is a new manually drawn floor, not the earlier imported draft.
+                        grouped = {**{k:v for k,v in floor.items() if k!="identity_review"}, "revision": 3, "value": {"name":"Grouped floor", "width":10,"height":8,
                             "features":[{**feature("primary","lamp",[[1,1]],a.id),"related_device_ids":[alias.id]}]}}
                         rejected = await command(ws, 3, "lightcadence/preview", entry_id=entry_id,
                             payload={**grouped,"value":{**grouped["value"],"features":[

@@ -1,12 +1,13 @@
 """One render loop and explicit, mutually exclusive preview/physical runtimes."""
 import asyncio
 from dataclasses import asdict
+from math import isfinite
 from time import monotonic
 from uuid import uuid4
 
 from .effects import LightTarget, KelvinTarget, PowerOffTarget, linear_channel, decode_effect, Effect, EffectKind
 from .calibration import compile_profiles, raw_targets, selector, supports_native_white, validate_raw, Correction, native_ct_command, decode_draft
-from .sessions import DeviceState, Phase, SessionManager, StopPolicy
+from .sessions import DeviceState, Phase, SessionManager, StopPolicy, ordered_positions
 from .enrollment import PhysicalSessions
 from .audio import AudioHub
 from .library import ProjectLibrary
@@ -489,6 +490,40 @@ class PhysicalRuntime(PreviewRuntime):
 
         return {"nominal":asdict(nominal),"corrected":asdict(target),"native":command,"ha":attrs}
 
+    def review_saved_scene(self, body):
+        """Read-only exact saved scene sample. Never creates a session or calls an adapter."""
+        fields(body,("op","scene_id","library_revision","devices","elapsed"),("audio_source","floorplan_id","path_id"))
+        elapsed=body["elapsed"]
+        if type(elapsed) not in (int,float) or not isfinite(elapsed) or elapsed<0:
+            raise ValueError("finite nonnegative sample time required")
+        zone, devices, effect, _policy, positions, origin = self.scene_launches.resolve(body,self.library)
+        self.validate_primary_devices(devices)
+        self.validate_audio(effect)
+        coords=positions if positions is not None else ordered_positions(devices)
+        rows={}
+        for d in devices:
+            nominal=effect.render(elapsed,coords[d],None,d)
+            row={"nominal":asdict(nominal),"position":coords[d],"profile":None,"transport":None,
+                 "owner":self.manager.owner(d),"recovery_required":bool(self.physical.journal and d in self.physical.journal.recovery)}
+            if d not in self.device_bindings:
+                rows[d]={**row,"status":"blocked","reason":"Device not enrolled"}
+                continue
+            row.update(profile=self.projection_profile(d),transport=self.device_transports[d])
+            try:
+                self.validate_white_goals(effect,[d])
+                corrected=self.calibrate(d,nominal,allow_dim=True)
+                row["corrected"]=asdict(corrected)
+                if not self.output_allowed(d,corrected):
+                    raise ValueError("Sample target in excluded native CT range")
+            except ValueError as exc:
+                row.update(status="blocked",reason=str(exc))
+            else:
+                row.update(status="sample_not_excluded")
+            rows[d]=row
+        return {**self.state(),"saved_scene_review":{"instance_id":self.instance_id,**origin,
+            "elapsed":elapsed,"audio_fallback":effect.audio_source is not None,
+            "sample_clear":all(row["status"]=="sample_not_excluded" for row in rows.values()),"targets":rows}}
+
     def validate_scene_comparison(self, targets):
         from .chroma import scene_parameters
         from .tuya_lan import project_state
@@ -627,6 +662,8 @@ class PhysicalRuntime(PreviewRuntime):
             return {**self.state(),"scene_projection":{"instance_id":self.instance_id,
                 "revision":body["revision"],"targets":rows,
                 "complete":all(row["status"] != "blocked" for row in rows.values())}}
+        if isinstance(body, dict) and body.get("op") == "scene_review":
+            return self.review_saved_scene(body)
         if isinstance(body, dict) and body.get("op") == "calibration_scene_start":
             fields(body, ("op","revision","request_id","devices","targets"))
             from .sessions import StaleRevision

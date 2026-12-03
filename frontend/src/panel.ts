@@ -24,18 +24,21 @@ type Zone={id:string;name:string;revision:number;devices:string[]};
 type NativeScene={id:string;entity_id:string;name:string;native:boolean};
 type SceneProjectionRow={status:"projected"|"off_preserved"|"blocked";ha?:Record<string,unknown>;reason?:string;comparison_blocked?:string|null;off_comparison_supported?:boolean;profile?:{id:string;revision:number;name:string;scope:string}|null};
 type SceneProjection={instance_id:string;revision:number;fingerprint:string;complete:boolean;targets:Record<string,SceneProjectionRow>;problems:{entity_id:string;reason:string}[]};
+type SavedReviewRow={nominal:RGB;corrected?:RGB;position:number;status:string;reason?:string;profile?:{name:string;scope:string;revision:number}|null;transport?:{kind:string;interval_seconds:number}|null;owner:string|null;recovery_required:boolean};
+type SavedReview={instance_id:string;library_revision:number;scene_id:string;scene_revision:number;scene_name:string;floorplan_id:string|null;path_id:string|null;elapsed:number;audio_fallback:boolean;sample_clear:boolean;targets:Record<string,SavedReviewRow>};
+type SceneReviewCommand={op:"scene_review";instance_id:string;library_revision:number;scene_id:string;devices:string[];elapsed:number;floorplan_id?:string;path_id?:string;audio_source?:string};
 type NativeInspection={projection_targets?:{device_id:string;entity_id:string;original:Record<string,unknown>;raw:Record<string,unknown>}[];projection_problems?:{entity_id:string;reason:string}[];scene_id:string;entity_id:string;name:string;fingerprint:string;importable:boolean;targets:{device_id:string;entity_id:string;rgb:number[];brightness:number}[];problems:{entity_id:string;reason:string}[]};
 type Scene={ha_source?:{registry_id:string;fingerprint:string};id:string;name:string;revision:number;zone_id:string;effect:PresetEffect;stop_policy:StopPolicy};
 type Library={calibrations?:CalibrationRow[];calibration_drafts?:CalibrationDraft[];floorplans?:Plan[];spatial_paths?:SpatialPath[];revision:number;zones:Zone[];scenes:Scene[];persistent:boolean;fault:boolean};
 type LibraryCommand={op:"library_save"|"library_delete";instance_id:string;revision:number;kind:"zones"|"scenes"|"floorplans";id:string|null;value:Record<string,unknown>|null};
 type TransportMetrics={submitted:number;deduplicated:number;safety_blocked:number;errors:number;prepare_errors:number;stop_unconfirmed:number;cleanup_errors:number;queued:number;discarded:number;in_flight:number;sample_count:number;sample_capacity:number;latency_p50_ms:number|null;latency_p95_ms:number|null;latency_p99_ms:number|null;queue_age_p95_ms:number|null;jitter_p95_ms:number|null};
-type Snapshot = {calibration_coverage?:Coverage;transport_metrics?:Record<string,TransportMetrics>;transport_status?:Record<string,{session_id:string;generation:number;outcome:string;sequence?:number|null}>;calibration_projection?:Projection;calibration_bindings?:Record<string,{model:string;firmware:string;transport:string}>;library?:Library;audio_sources?:AudioSource[];recovery_required?:Recovery[]; recovery_journal_fault?:boolean; schema_version: 1; instance_id: string; output_mode: "preview" | "physical_candidate"; physical_output_enabled: boolean; hardware_qualified?: boolean; enrolled_devices?: string[]; manual_result?: "confirmed" | "unconfirmed"; sessions: Session[]; targets: Record<string, {target: RGB}>};
+type Snapshot = {saved_scene_review?:SavedReview;calibration_coverage?:Coverage;transport_metrics?:Record<string,TransportMetrics>;transport_status?:Record<string,{session_id:string;generation:number;outcome:string;sequence?:number|null}>;calibration_projection?:Projection;calibration_bindings?:Record<string,{model:string;firmware:string;transport:string}>;library?:Library;audio_sources?:AudioSource[];recovery_required?:Recovery[]; recovery_journal_fault?:boolean; schema_version: 1; instance_id: string; output_mode: "preview" | "physical_candidate"; physical_output_enabled: boolean; hardware_qualified?: boolean; enrolled_devices?: string[]; manual_result?: "confirmed" | "unconfirmed"; sessions: Session[]; targets: Record<string, {target: RGB}>};
 type StopPolicy = "restore" | "hold" | "off";
 type Start = {stop_policy?: StopPolicy; instance_id?: string; op: "start"; request_id: string; zone_id: string; devices: string[]; positions?:Record<string,number>; effect: Timing & {kind: string; period_seconds: number; brightness: number; color?:number[];width?:number;kelvin?:number;audio_source?:string;layers?:Layer[];tracks?:Track[];loop?:boolean;auto_end?:boolean}};
 type Manual = {instance_id: string; op: "manual_set"; request_id: string; device_id: string; state: {power: true; brightness_pct: number} & ({rgb:number[]}|{kelvin:number})} | {instance_id: string; op: "manual_off"; request_id: string; device_id: string};
 type TimelineControl={op:"timeline_control";instance_id:string;session_id:string;revision:number;action:"pause"|"resume"|"seek";position?:number};
 type MixControl={op:"mix_control";instance_id:string;session_id:string;revision:number;action:"master"|"gain"|"mute"|"solo";value:number|boolean;index?:number};
-type Command = {op:"calibration_scene_switch";instance_id:string;session_id:string;revision:number;variant:"A"|"B"} | CalibrationCommand | MixControl | TimelineControl | LibraryCommand | Start | Manual | {op:"recover";instance_id:string;device_id:string;record_id:string;decision:"keep"|"restore"} | {instance_id?: string; op: "stop" | "detach"; session_id: string; revision: number; device_id?: string};
+type Command = SceneReviewCommand | {op:"calibration_scene_switch";instance_id:string;session_id:string;revision:number;variant:"A"|"B"} | CalibrationCommand | MixControl | TimelineControl | LibraryCommand | Start | Manual | {op:"recover";instance_id:string;device_id:string;record_id:string;decision:"keep"|"restore"} | {instance_id?: string; op: "stop" | "detach"; session_id: string; revision: number; device_id?: string};
 function requestId() {return Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");}
 
 const descriptions: Record<string, string> = {rainbow:"Rainbow", scanner:"Knight Rider / Scanner", pulse:"Pulse",audio_spectrum:"Audio spectrum",static:"Static colour",white:"Static white (Kelvin)",layered:"Layered scene",timeline:"Timeline Studio"};
@@ -66,9 +69,12 @@ class LightCadencePanel extends LitElement {
   static properties = {
     hass:{attribute:false}, catalog:{state:true}, snapshot:{state:true}, chosen:{state:true},
     zone:{state:true}, effect:{state:true},effectKelvin:{state:true},layers:{state:true}, tracks:{state:true},timing:{state:true},timelineLoop:{state:true},timelineAutoEnd:{state:true}, audioSource:{state:true}, selectedZone:{state:true},spatialPath:{state:true},floorplanOpen:{state:true},selectedScene:{state:true},sceneName:{state:true}, period:{state:true}, brightness:{state:true},
-    floorSelection:{state:true}, calibrationOpen:{state:true}, calibrationProjection:{state:true}, nativeProjection:{state:true}, busy:{state:true}, status:{state:true}, online:{state:true}, stopPolicy:{state:true},
+    savedReview:{state:true},reviewSource:{state:true},reviewElapsed:{state:true},floorSelection:{state:true}, calibrationOpen:{state:true}, calibrationProjection:{state:true}, nativeProjection:{state:true}, busy:{state:true}, status:{state:true}, online:{state:true}, stopPolicy:{state:true},
     nativeScenes:{state:true},nativeSelected:{state:true},nativeInspection:{state:true},nativeName:{state:true},manualDevice:{state:true}, manualColor:{state:true}, manualBrightness:{state:true}, manualKelvin:{state:true}, pendingManual:{state:true},
   };
+  declare savedReview?:SavedReview;
+  declare reviewSource:"native"|"saved";
+  declare reviewElapsed:number;
   declare floorSelection?:{device:string;instance:string;revision:number};
   declare calibrationOpen:boolean;
   declare calibrationProjection?:Projection;
@@ -118,7 +124,9 @@ class LightCadencePanel extends LitElement {
   private lastCatalogRefresh=0;
   private get relatedLights(){return new Set((this.snapshot?.library?.floorplans??[]).flatMap(p=>p.features.flatMap(f=>f.related_device_ids??[])));}
   private get controlLights(){const related=this.relatedLights;return (this.catalog?.lights??[]).filter(l=>!related.has(l.id));}
-  private get spatialReview():SceneReview|undefined{const item=this.nativeInspection,p=this.nativeProjection,s=this.snapshot,f=this.nativeFence;if(!this.online||!item||!p||!s?.library||s.library.fault||!f||p.fingerprint!==item.fingerprint||p.instance_id!==s.instance_id||p.revision!==s.library.revision||f.instance!==s.instance_id||f.revision!==s.library.revision)return undefined;return {name:item.name,revision:p.revision,instance:p.instance_id,complete:p.complete,rows:Object.fromEntries((item.projection_targets??[]).map(t=>{const r=p.targets[t.device_id];return [t.device_id,{original:t.original,corrected:r?.ha,status:r?.status??"blocked",reason:r?.reason,comparisonBlocked:r?.comparison_blocked,offSupported:r?.off_comparison_supported}];}))};}
+  private get currentSavedReview(){const r=this.savedReview,s=this.snapshot;if(!this.online||!r||!s?.library||s.library.fault||r.instance_id!==s.instance_id||r.library_revision!==s.library.revision||r.scene_id!==this.selectedScene||r.elapsed!==this.reviewElapsed||(r.path_id?(r.floorplan_id+"/"+r.path_id):"")!==this.spatialPath)return undefined;return r;}
+  private sampleAttributes(t?:RGB):Record<string,unknown>|undefined{if(!t)return undefined;if(t.brightness===0||Math.max(t.red,t.green,t.blue)===0)return {state:"dark"};return {state:"on",brightness:Math.round(t.brightness*255),...(t.kelvin!==undefined?{color_temp_kelvin:t.kelvin}:{rgb_color:[t.red,t.green,t.blue].map(v=>Math.round(255*(v<=.0031308?12.92*v:1.055*v**(1/2.4)-.055)))})};}
+  private get spatialReview():SceneReview|undefined{if(this.reviewSource==="saved"){const r=this.currentSavedReview;if(!r)return undefined;return {name:r.scene_name+" · "+r.elapsed+" s",revision:r.library_revision,instance:r.instance_id,complete:r.sample_clear,sample:true,rows:Object.fromEntries(Object.entries(r.targets).map(([id,row])=>[id,{original:this.sampleAttributes(row.nominal)!,corrected:row.status==="blocked"?undefined:this.sampleAttributes(row.corrected),status:row.status,reason:row.reason}]))};}const item=this.nativeInspection,p=this.nativeProjection,s=this.snapshot,f=this.nativeFence;if(!this.online||!item||!p||!s?.library||s.library.fault||!f||p.fingerprint!==item.fingerprint||p.instance_id!==s.instance_id||p.revision!==s.library.revision||f.instance!==s.instance_id||f.revision!==s.library.revision)return undefined;return {name:item.name,revision:p.revision,instance:p.instance_id,complete:p.complete,rows:Object.fromEntries((item.projection_targets??[]).map(t=>{const r=p.targets[t.device_id];return [t.device_id,{original:t.original,corrected:r?.ha,status:r?.status??"blocked",reason:r?.reason,comparisonBlocked:r?.comparison_blocked,offSupported:r?.off_comparison_supported}];}))};}
   private stageFloorCalibration(e:CustomEvent<{device:string;instance:string;revision:number}>){const v=e.detail,s=this.snapshot;if(!this.online||this.busy||this.pendingStart||this.pendingManual||!s?.physical_output_enabled||s.library?.fault||v.instance!==s.instance_id||v.revision!==s.library?.revision||!s.calibration_bindings?.[v.device]||!this.controlLights.some(l=>l.id===v.device&&l.available))return;this.floorSelection={...v};this.calibrationOpen=true;}
   private selectFloor(e:CustomEvent<{devices:string[];zone_id:string|null;name:string}>){
     if(this.busy||!this.online||this.pendingStart||this.pendingManual)return;
@@ -129,7 +137,7 @@ class LightCadencePanel extends LitElement {
     this.selectedZone=zone?.id??"";this.loadedLibraryRevision=this.snapshot?.library?.revision??-1;
   }
   constructor() {
-    super(); this.calibrationOpen=false; this.nativeScenes=[];this.nativeSelected="";this.nativeName="";this.chosen=[]; this.zone=""; this.effect="rainbow"; this.effectKelvin=3000; this.layers=[];this.tracks=[];this.timing={};this.timelineLoop=true;this.timelineAutoEnd=false; this.audioSource=""; this.selectedZone="";this.spatialPath="";this.floorplanOpen=false;this.selectedScene="";this.sceneName=""; this.period=4;
+    super(); this.reviewSource="native";this.reviewElapsed=0;this.calibrationOpen=false; this.nativeScenes=[];this.nativeSelected="";this.nativeName="";this.chosen=[]; this.zone=""; this.effect="rainbow"; this.effectKelvin=3000; this.layers=[];this.tracks=[];this.timing={};this.timelineLoop=true;this.timelineAutoEnd=false; this.audioSource=""; this.selectedZone="";this.spatialPath="";this.floorplanOpen=false;this.selectedScene="";this.sceneName=""; this.period=4;
     this.brightness=1; this.stopPolicy="restore"; this.manualDevice=""; this.manualColor="#ffffff"; this.manualBrightness=50; this.manualKelvin=4000; this.busy=false; this.status="Connecting to local engine…"; this.online=false;
   }
   connectedCallback() {
@@ -205,6 +213,7 @@ class LightCadencePanel extends LitElement {
     if(manual && !this.catalog?.physical_output_enabled) return;
     const epoch=++this.epoch; this.refreshing=false; this.busy=true; this.status="Applying engine command…";
     if(payload.op==="calibration_project")this.calibrationProjection=undefined;
+    if(payload.op==="scene_review"){this.savedReview=undefined;this.reviewSource="saved";}
     try {
       const physical=this.catalog?.physical_output_enabled===true;
       const command=physical?{...payload,instance_id:payload.instance_id??this.snapshot?.instance_id}:payload;
@@ -212,13 +221,14 @@ class LightCadencePanel extends LitElement {
       if(epoch!==this.epoch) return;
       this.accept(state);
       if(payload.op==="calibration_project")this.calibrationProjection=state.calibration_projection;
+      if(payload.op==="scene_review")this.savedReview=state.saved_scene_review;
       if((payload.op==="library_save"||payload.op==="library_delete")&&(payload.kind==="calibrations"||payload.kind==="calibration_drafts")){(this.renderRoot.querySelector("lightcadence-calibration") as (HTMLElement & {confirmed:(command:CalibrationCommand,s:Snapshot)=>void})|null)?.confirmed(payload,state);}
       if((payload.op==="library_save"||payload.op==="library_delete")&&payload.kind==="floorplans"){(this.renderRoot.querySelector("lightcadence-floorplan") as (HTMLElement & {confirmed:()=>void})|null)?.confirmed();}
       if(payload.op==="library_save"||payload.op==="library_delete"){this.spatialPath="";this.selectedZone="";this.selectedScene="";this.loadedLibraryRevision=-1;}
       if(payload.op==="start") this.pendingStart=undefined;
       if(manual) this.pendingManual=undefined;
       if(payload.op==="start") {this.chosen=[]; this.zone="";}
-      this.status=payload.op==="library_save"||payload.op==="library_delete"?"Library updated — no lamp commands sent":payload.op==="recover"?(state.manual_result==="confirmed"?"Recovery resolved after state readback":"Recovery unconfirmed — inspect the lamp before making a new decision"):manual?(state.manual_result==="confirmed"?"Manual state readback confirmed (not optical confirmation)":"Manual outcome unconfirmed — inspect device before another command"):state.physical_output_enabled?"Engine command accepted · not optical confirmation":"Preview command confirmed";
+      this.status=payload.op==="scene_review"?"Saved scene sample reviewed — no lamp commands":payload.op==="library_save"||payload.op==="library_delete"?"Library updated — no lamp commands sent":payload.op==="recover"?(state.manual_result==="confirmed"?"Recovery resolved after state readback":"Recovery unconfirmed — inspect the lamp before making a new decision"):manual?(state.manual_result==="confirmed"?"Manual state readback confirmed (not optical confirmation)":"Manual outcome unconfirmed — inspect device before another command"):state.physical_output_enabled?"Engine command accepted · not optical confirmation":"Preview command confirmed";
     } catch(error) {
       if(epoch===this.epoch) {
         this.status=explain(error);
@@ -284,7 +294,7 @@ class LightCadencePanel extends LitElement {
       }else if(action==="project"&&inspection&&fence){
         const projected=await this.hass.callWS<SceneProjection>({type:"lightcadence/ha_scene_project",entry_id:this.entry,scene_id:inspection.scene_id,fingerprint:inspection.fingerprint,instance_id:fence.instance,revision:fence.revision});
         if(epoch!==this.epoch)return;
-        this.nativeProjection=projected;
+        this.nativeProjection=projected;this.reviewSource="native";
         this.status="Calibrated target proposal — no scene or lamp changed";
       }else if(inspection&&fence){
         // No retry after uncertain result. Reinspect and review the library.
@@ -324,6 +334,12 @@ class LightCadencePanel extends LitElement {
     if(!z.devices.every(d=>this.controlLights.some(l=>l.id===d))) {this.status="Zone contains missing or related registry devices";return;}
     this.loadedLibraryRevision=this.snapshot?.library?.revision??-1;this.spatialPath="";this.selectedZone=z.id;this.zone=z.name;this.chosen=[...z.devices];this.selectedScene="";
   }
+  private reviewSavedScene(){const s=this.snapshot,lib=s?.library,scene=lib?.scenes.find(x=>x.id===this.selectedScene),zone=lib?.zones.find(z=>z.id===scene?.zone_id);if(!s?.physical_output_enabled||!lib||lib.fault||!scene||!zone||this.loadedLibraryRevision!==lib.revision||!Number.isFinite(this.reviewElapsed)||this.reviewElapsed<0||this.pendingStart||this.pendingManual)return;
+    const audio=scene.effect.kind==="audio_spectrum"||scene.effect.layers?.some(l=>l.effect.kind==="audio_spectrum")||scene.effect.tracks?.some(t=>t.clips.some(c=>c.layer.effect.kind==="audio_spectrum"));
+    if(audio&&!this.audioSource)return;
+    const path=this.spatialPath?lib.spatial_paths?.find(p=>p.floorplan_id+"/"+p.path_id===this.spatialPath&&p.zone_id===zone.id&&p.positions):undefined;if(this.spatialPath&&!path)return;
+    void this.send({op:"scene_review",instance_id:s.instance_id,library_revision:lib.revision,scene_id:scene.id,devices:[...zone.devices],elapsed:this.reviewElapsed,...(audio?{audio_source:this.audioSource}:{}),...(path?{floorplan_id:path.floorplan_id,path_id:path.path_id}:{})});}
+  private renderSavedReview(locked:boolean){const r=this.currentSavedReview;return html`<p>Inspect a saved scene at one explicit time, using its saved zone and selected path. Uses saved definition, not unsaved editor changes. Audio uses the renderer fallback, not live audio. Not an admission, transport or whole-timeline safety proof.</p><label>Review sample (seconds)<input aria-label="Review sample seconds" type="number" min="0" step=".1" .value=${String(this.reviewElapsed)} @input=${(e:Event)=>this.reviewElapsed=(e.target as HTMLInputElement).valueAsNumber}></label><button ?disabled=${locked||this.loadedLibraryRevision!==this.snapshot?.library?.revision||!Number.isFinite(this.reviewElapsed)||this.reviewElapsed<0} @click=${()=>this.reviewSavedScene()}>Review saved scene sample</button>${r?html`<p role="status">${r.scene_name} · ${r.elapsed} s · ${r.sample_clear?"Sample not excluded":"Blocked sample"}${r.audio_fallback?" · Audio fallback":""}. ${r.path_id?"Saved spatial path":"Ordered lamps"}. Current-owner and recovery indicators are advisory at review time.</p>${Object.entries(r.targets).map(([id,row])=>html`<article><h4>${this.name(id)}</h4><p>Position ${Math.round(row.position*100)}% · ${row.transport?.kind??"Not enrolled"} · ${row.profile?.name??"No active correction profile"}</p><p>Original ${JSON.stringify(this.sampleAttributes(row.nominal))} · Corrected ${JSON.stringify(this.sampleAttributes(row.corrected)??null)}</p><p>${row.reason??"Sample not excluded"}${row.owner?" · Leased at review":""}${row.recovery_required?" · Recovery required":""}</p></article>`)}<p>Open the saved floor and choose Original/Calibrated scene targets to compare the sample spatially.</p>`:nothing}`;}
   private loadScene(id:string) {
     const s=this.snapshot?.library?.scenes.find(x=>x.id===id);
     const z=this.snapshot?.library?.zones.find(x=>x.id===s?.zone_id);
@@ -464,6 +480,7 @@ class LightCadencePanel extends LitElement {
             <button ?disabled=${libraryLocked||!this.selectedScene} @click=${()=>this.libraryWrite("scenes",true)}>Delete scene</button>
             ${lib.scenes.find(s=>s.id===this.selectedScene)?.ha_source?html`<p>Imported from a native HA scene — independent copy, not synchronized.</p>`:nothing}
             ${this.renderNativeImport(libraryLocked)}
+            ${physical&&this.selectedScene?this.renderSavedReview(libraryLocked):nothing}
             ${this.selectedScene?html`<p>HA automation scene UUID: <code style="overflow-wrap:anywhere">${this.selectedScene}</code></p><p>Use LightCadence start_scene and stop_scene actions for saved-scene automation. Panel quick starts use the current editor settings.</p>`:nothing}
           </section>`:nothing}
           <section aria-labelledby="running"><h2 id="running">${physical?"Running shows":"Running previews"} · ${active.length}</h2>

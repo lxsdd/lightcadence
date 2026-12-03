@@ -224,3 +224,21 @@ profile name are shown for the selected lamp. Unsupported transports (including
 unenrolled BLE/relay targets) do not gain any new control path. Known CT safety
 exclusions and all native comparison restrictions remain in the engine; no
 assumed flicker thresholds or household identifiers are supplied.
+
+
+## Saved LightCadence scene sample review
+
+The existing saved-scene resolver is shared by admission and a read-only
+physical-candidate scene_review operation. It checks revision, exact zone and
+optional path membership, uses the original ordered/path coordinates and
+original Effect.render at an explicit nonnegative elapsed time, then the same
+runtime calibration and native CT guard. All declared white goals receive the
+existing capability check. Reports distinguish missing enrollment, blocked
+samples, active profile, cadence/transport and advisory current lease/recovery
+status. No request ledger, session, journal, hardware read or write is created.
+Audio uses the original fallback bands, not captured audio. The result is a
+point-in-time sample, not proof of admission, transport, optical output or safety
+throughout a timeline. Dark render targets do not mean power OFF. The panel
+can display the sample on the same saved floor; changes of scene, time, path,
+instance or library revision invalidate it. Native HA proposals and saved
+LightCadence scene samples remain distinct, with no automatic reapplication.

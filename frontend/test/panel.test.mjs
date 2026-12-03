@@ -554,6 +554,8 @@ try {
       const el=document.querySelector("lightcadence-panel");window.sceneReviewCalls=[];
       const state={schema_version:1,instance_id:"review",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a","b"],sessions:[],targets:{},library:{revision:0,zones:[{id:"zone",name:"Living",revision:1,devices:["a","b"]}],scenes:[],calibrations:[],floorplans:[{id:"floor",name:"Synthetic floor",revision:1,width:10,height:8,features:[{id:"lamp-a",kind:"lamp",name:"Placed A",points:[[2,2]],device_id:"a",zone_id:null}]}],persistent:true,fault:false},calibration_bindings:{a:{model:"synthetic",firmware:"1",transport:"chroma_v2"},b:{model:"synthetic",firmware:"1",transport:"chroma_v2"}},calibration_coverage:{revision:0,fault:false,devices:{a:{profile:null,related:false,rgb_capable:true,native_white:false,rgb_anchors:0,brightness_anchors:0,white_goals_kelvin:[],missing_rgb_goals:[],missing_brightness_pct:[],model_exclusions:0,device_exclusions:0,compatible_drafts:0,incompatible_drafts:0}},unmatched_profiles:[],missing_device_drafts:0}};
       window.sceneReviewState=state;
+      state.library.scenes=[{id:"saved",name:"Saved static",revision:1,zone_id:"zone",stop_policy:"restore",effect:{kind:"static",period_seconds:4,brightness:.5,color:[1,0,0],width:.25}}];
+      if(!state.library.spatial_paths)state.library.spatial_paths=[];
       window.sceneReviewComplete=false;window.sceneReviewBaseline=false;
       el.hass={callWS:async msg=>{
         if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["entry"],physical_output_enabled:true,lights:["a","b"].map(id=>({id,name:"Lamp "+id,entity_id:"light."+id,available:true,area_id:null}))};
@@ -561,6 +563,7 @@ try {
         if(msg.type==="lightcadence/ha_scene_inspect")return {scene_id:"scene",entity_id:"scene.mixed",name:"Mixed",fingerprint:"fingerprint",importable:false,targets:[],problems:[],projection_targets:[{device_id:"a",entity_id:"light.a",original:{state:"on",rgb_color:[255,100,60],brightness:128},raw:{rgb:[255,100,60],brightness:128/255}},{device_id:"b",entity_id:"light.b",original:{state:"off"},raw:{state:"off"}}],projection_problems:[]};
         if(msg.type==="lightcadence/ha_scene_project"){window.sceneReviewCalls.push(structuredClone(msg));const complete=window.sceneReviewComplete;return {instance_id:"review",revision:0,fingerprint:"fingerprint",complete,problems:[],targets:{a:complete?{status:"projected",ha:{state:"on",rgb_color:[255,120,60],brightness:120},profile:{id:"p",revision:2,name:"Warm",scope:"device"},comparison_blocked:window.sceneReviewBaseline?null:"Raw target unavailable"}:{status:"blocked",reason:"Record RGB white anchors"},b:{status:"off_preserved",ha:{state:"off"},off_comparison_supported:true}}};}
         if(msg.type==="lightcadence/ha_scene_compare"){window.sceneReviewCalls.push(structuredClone(msg));state.sessions=[{id:"scene-ab",zone_id:"Scene A/B comparison (on targets only)",phase:"running",revision:1,generation:1,devices:msg.on_only?["a"]:["a","b"],effect:{kind:"static"},comparison:{reference:null,variant:"A",targets:{a:{red:1,green:.1,blue:.1,brightness:.5},...(msg.on_only?{}:{b:{red:0,green:0,blue:0,brightness:0,power_off:true}})}}}];}
+        if(msg.payload?.op==="scene_review"){window.sceneReviewCalls.push(structuredClone(msg));const p=msg.payload;return {...structuredClone(state),saved_scene_review:{instance_id:"review",library_revision:0,scene_id:"saved",scene_revision:1,scene_name:"Saved static",floorplan_id:null,path_id:null,elapsed:p.elapsed,audio_fallback:false,sample_clear:true,targets:{a:{nominal:{red:1,green:0,blue:0,brightness:.5},corrected:{red:0,green:1,blue:0,brightness:.4},position:0,status:"sample_not_excluded",owner:null,recovery_required:false}}}};}
         if(msg.payload?.op==="calibration_scene_switch"){window.sceneReviewCalls.push(structuredClone(msg));state.sessions[0].comparison.variant=msg.payload.variant;state.sessions[0].revision++;state.sessions[0].generation++;}
         if(msg.payload?.op==="stop"){window.sceneReviewCalls.push(structuredClone(msg));state.sessions=[];}
         return structuredClone(state);
@@ -621,6 +624,13 @@ try {
     assert.equal(await page.evaluate(()=>window.sceneReviewCalls.at(-1).on_only),false);
     await page.getByRole("button",{name:"Stop show",exact:true}).click();
     await page.getByText("No active shows.",{exact:false}).waitFor();
+    await page.getByLabel("Saved scene",{exact:true}).selectOption("saved");
+    await page.getByLabel("Review sample seconds",{exact:true}).fill("1");
+    await page.getByRole("button",{name:"Review saved scene sample",exact:true}).click();
+    await page.getByText("Saved static · 1 s · Sample not excluded",{exact:false}).waitFor();
+    assert.equal(await page.evaluate(()=>window.sceneReviewCalls.at(-1).payload.op),"scene_review");
+    await page.getByLabel("Review sample seconds",{exact:true}).fill("2");
+    assert.equal(await page.getByText("Saved static · 1 s · Sample not excluded",{exact:false}).count(),0);
     await page.close();
   });
 

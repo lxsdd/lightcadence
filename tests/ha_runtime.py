@@ -208,6 +208,17 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
                                     "effect": {"kind": "static", "period_seconds": 4, "brightness": .5,
                                                "color": [1,0,0], "width": .25}, "stop_policy": "restore"}})
             saved_id = zone.snapshot()["scenes"][0]["id"]
+            review_body={"op":"scene_review","instance_id":runtime.instance_id,"library_revision":2,"scene_id":saved_id,"devices":[a.id],"elapsed":0.}
+            before_review=len(authority.writes)
+            async with await auth(session,admin) as review_ws:
+                reviewed=await command(review_ws,1,"lightcadence/physical",entry_id=entry_id,payload=review_body)
+                assert reviewed["success"] and reviewed["result"]["saved_scene_review"]["sample_clear"],reviewed
+                stale=await command(review_ws,2,"lightcadence/physical",entry_id=entry_id,payload={**review_body,"library_revision":1})
+                assert not stale["success"] and stale["error"]["code"]=="stale_revision",stale
+            async with await auth(session,ordinary) as review_ws:
+                denied=await command(review_ws,1,"lightcadence/physical",entry_id=entry_id,payload=review_body)
+                assert not denied["success"] and denied["error"]["code"]=="unauthorized",denied
+            assert len(authority.writes)==before_review and runtime.manager.owner(a.id) is None
             # No switch entity exists until the administrator explicitly selects a scene.
             assert not [e for e in er.async_entries_for_config_entry(registry, entry_id) if e.domain == "switch"]
             options = await hass.config_entries.options.async_init(entry_id)

@@ -542,3 +542,50 @@ class ExplicitOffComparisonTests(unittest.IsolatedAsyncioTestCase):
             await runtime.command(dict(op="stop",session_id=first["id"],revision=second["revision"]))
             self.assertEqual(authority.states["b"],ORIGINAL)
         finally: await runtime.close()
+
+
+class SavedSceneReviewTests(unittest.IsolatedAsyncioTestCase):
+    async def test_saved_path_sample_reuses_renderer_no_admission_and_stale_fence(self):
+        class NoIO(Authority):
+            async def read(self,p): raise AssertionError("review must not read hardware")
+            async def write(self,p,s): raise AssertionError("review must not write hardware")
+        profiles=[ChromaProfile(d,d,"synthetic","test","127.0.0.1",0,port)
+                  for d,port in (("a",10001),("b",10002))]
+        runtime=PhysicalRuntime(profiles,NoIO(),enabled=True,transport_factory=lambda p,c:Adapter(p))
+        try:
+            def save(kind,value):
+                runtime.library.command(dict(op="library_save",kind=kind,id=None,
+                    revision=runtime.library.data["revision"],value=value))
+                return runtime.library.snapshot()[kind][-1]
+            zone=save("zones",{"name":"zone","devices":["a","b"]})
+            scene=save("scenes",{"name":"sample","zone_id":zone["id"],"stop_policy":"restore",
+                     "effect":{"kind":"scanner","period_seconds":4,"color":[1,0,0],"brightness":.5,"width":.25}})
+            def feature(id,kind,points,device=None,zone_id=None):
+                return dict(id=id,kind=kind,name=id,points=points,device_id=device,zone_id=zone_id)
+            floor=save("floorplans",{"name":"floor","width":10,"height":5,"features":[
+                feature("a","lamp",[[0,0]],"a"),feature("b","lamp",[[1,0]],"b"),
+                feature("path","effect_path",[[0,0],[10,0]],zone_id=zone["id"])]})
+            await runtime.command(dict(op="library_save",kind="calibrations",id=None,revision=3,value=VALUE))
+            body=dict(op="scene_review",scene_id=scene["id"],library_revision=4,devices=["a","b"],
+                      floorplan_id=floor["id"],path_id="path",elapsed=0.)
+            report=(await runtime.command(body))["saved_scene_review"]
+            self.assertEqual(report["targets"]["b"]["position"],.1)
+            nominal=decode_effect(scene["effect"]).render(0.,.1,None,"b")
+            from dataclasses import asdict
+            self.assertEqual(report["targets"]["b"]["nominal"],asdict(nominal))
+            self.assertEqual(report["targets"]["b"]["corrected"],asdict(runtime.calibrate("b",nominal,allow_dim=True)))
+            self.assertEqual(report["targets"]["b"]["profile"]["scope"],"model")
+            self.assertTrue(report["sample_clear"])
+            self.assertEqual(runtime.manager.snapshots(),())
+            self.assertEqual(runtime.scene_launches.requests,{})
+            with self.assertRaises(StaleRevision): await runtime.command({**body,"library_revision":3})
+            with self.assertRaises(StaleRevision): await runtime.command({**body,"devices":["b","a"]})
+            with self.assertRaises(ValueError): await runtime.command({**body,"path_id":"missing"})
+            with self.assertRaises(ValueError): await runtime.command({**body,"elapsed":float("nan")})
+            white=save("scenes",{"name":"unresolved","zone_id":zone["id"],"stop_policy":"restore",
+                     "effect":{"kind":"white","period_seconds":4,"color":[1,1,1],"brightness":.5,"width":.25,"kelvin":3000}})
+            blocked=(await runtime.command({**body,"scene_id":white["id"],"library_revision":5}))["saved_scene_review"]
+            self.assertFalse(blocked["sample_clear"])
+            self.assertEqual(blocked["targets"]["a"]["status"],"blocked")
+            self.assertEqual(runtime.manager.snapshots(),())
+        finally: await runtime.close()

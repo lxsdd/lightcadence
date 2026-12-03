@@ -16,6 +16,10 @@ from typing import Callable, Mapping
 from .effects import Effect, EffectKind, LightTarget
 
 
+def ordered_positions(devices):
+    return {d:i/max(1,len(devices)-1) for i,d in enumerate(devices)}
+
+
 class SessionError(ValueError):
     pass
 
@@ -191,8 +195,7 @@ class SessionManager:
                 raise SessionError("invalid original device state")
         effect.validate_targets(originals)
         if positions is None:
-            coordinates = {d: i / max(1, len(originals) - 1)
-                           for i, d in enumerate(originals)}
+            coordinates = ordered_positions(originals)
         else:
             coordinates = dict(positions)
             if coordinates.keys() != originals.keys():

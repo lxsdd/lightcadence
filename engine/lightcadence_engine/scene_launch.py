@@ -25,6 +25,10 @@ class SceneLaunches:
             if previous[0] != body or previous[1] is None:
                 raise ValueError("saved-scene request conflicts or outcome pending")
             return previous[1], None
+        return None, (str(uuid4()), *self.resolve(body,library))
+
+    def resolve(self, body, library):
+        """Read-only resolution shared by saved-scene admission and review."""
         if library.fault:
             raise OSError("library unavailable")
         if type(body["library_revision"]) is not int or body["library_revision"] != library.data["revision"]:
@@ -61,7 +65,7 @@ class SceneLaunches:
         origin = {"scene_id": scene["id"], "scene_revision": scene["revision"], "scene_name": scene["name"],
                   "zone_revision": zone["revision"], "library_revision": snapshot["revision"],
                   "floorplan_id": body.get("floorplan_id"), "path_id": body.get("path_id")}
-        return None, (str(uuid4()), zone["id"], zone["devices"], effect, StopPolicy(scene["stop_policy"]), positions, origin)
+        return zone["id"], zone["devices"], effect, StopPolicy(scene["stop_policy"]), positions, origin
 
     def begin(self, body):
         self.requests[body["request_id"]] = (deepcopy(body), None)

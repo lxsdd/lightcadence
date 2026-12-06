@@ -1,6 +1,7 @@
 services:
   lightcadence:
-    build: .
+    build:
+      context: "${LIGHTCADENCE_BUILD_PATH:-.}"
     network_mode: host
     user: "10001:10001"
     read_only: true
@@ -10,4 +11,9 @@ services:
       LIGHTCADENCE_TOKEN_FILE: /run/secrets/engine_token
       LIGHTCADENCE_PORT: "17842"
     volumes:
-      - "${LIGHTCADENCE_TOKEN_PATH:?Set a local read-only token file path}:/run/secrets/engine_token:ro"
+      - type: bind
+        source: "${LIGHTCADENCE_TOKEN_PATH:?Set a local read-only token file path}"
+        target: /run/secrets/engine_token
+        read_only: true
+        bind:
+          create_host_path: false

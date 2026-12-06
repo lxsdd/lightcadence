@@ -70,6 +70,19 @@ jobs:
           cmp custom_components/lightcadence/frontend/panel.js "$stage/custom_components/lightcadence/frontend/panel.js"
           cmp compose.hardware-test.yaml "$stage/compose.hardware-test.yaml"
           LIGHTCADENCE_TOKEN_PATH="$RUNNER_TEMP/synthetic-token" LIGHTCADENCE_DEVICE_PATH="$RUNNER_TEMP/synthetic-devices" LIGHTCADENCE_JOURNAL_PATH="$RUNNER_TEMP/synthetic-journal" LIGHTCADENCE_LIBRARY_PATH="$RUNNER_TEMP/synthetic-library" docker compose -f "$stage/compose.yaml" -f "$stage/compose.hardware-test.yaml" -f "$stage/compose.library.yaml" config --quiet
+      - name: Native NAS archive build without host Git or Node in builder
+        run: |
+          sha="$(git rev-parse HEAD)"
+          tree="$(git rev-parse HEAD^{tree})"
+          archive="$RUNNER_TEMP/lightcadence-native.tar.gz"
+          git archive --format=tar.gz --prefix="lightcadence-$sha/" "$sha" > "$archive"
+          # Runner home is protected; /tmp is not a trusted staging parent.
+          stage="$HOME/lightcadence-native-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          python3 deployment/prepare_preview.py prepare-archive --sha "$sha" --tree "$tree" --archive "$archive" --destination "$stage" --hardware-candidate
+          python3 deployment/prepare_preview.py verify "$stage"
+          cmp custom_components/lightcadence/frontend/panel.js "$stage/custom_components/lightcadence/frontend/panel.js"
+          LIGHTCADENCE_BUILD_PATH="$stage" LIGHTCADENCE_TOKEN_PATH="$RUNNER_TEMP/synthetic-token" LIGHTCADENCE_LIBRARY_PATH="$RUNNER_TEMP/synthetic-library" docker compose -f "$stage/compose.yaml" -f "$stage/compose.library.yaml" config --quiet
+          docker build -t lightcadence-native-ci "$stage"
       - name: Build local engine container (no publish)
         run: docker build -t lightcadence-ci "$RUNNER_TEMP/lightcadence-preview"
       - name: Compile original engine and HA integration

@@ -210,3 +210,33 @@ preview and hardware deployment. The owner-local ZIP is read only, outside
 source and build contexts. The check-config path validates without creating
 markers or locks. The HA client and panel must support this explicit mode before
 installation; do not select physical candidate to connect to a simulation.
+
+## Native NAS preparation without host Git or Node
+
+The common preparation command now supports an independently verified Git
+tree and a bounded HTTPS source archive from the fixed repository (or an
+explicit local tar.gz for CI). It reconstructs Git blob/tree identities,
+rejects path conflicts and nonregular entries, and never extracts unverified
+archive paths. The original frontend build uses a digest-pinned Node image
+in a disposable nonroot container with no Docker socket or HA mounts.
+The same sealing and offline activation implementation is used; no second
+installation mechanism. The original input bytes and executable modes are
+checked after frontend compilation. Only the verified runtime trees and
+generated panel/lock enter the sealed payload; the source and build scratch
+directory is removed. No engine service, HA restart or hardware is started.
+
+Use a protected local parent and an absent destination. Record exact trusted
+commit and tree independently before invocation:
+```sh
+python3 deployment/prepare_preview.py prepare-archive --sha FULL_COMMIT_SHA --tree FULL_TREE_SHA --destination /absolute/protected-parent/new-build --hardware-candidate
+```
+The hardware overlay is included but not selected or activated. First use the
+normal preview Compose and library overlay in the **same permanent OMV Compose
+project** with a matching HA preview entry. LIGHTCADENCE_BUILD_PATH can point
+to the absolute sealed bundle from the OMV project directory. Keep the port
+loopback-only and use the HA administrator login, not a separate web server.
+All host binds now disable automatic missing-path creation. Journal and
+library have separate nonnested container mountpoints (the host journal path
+and file format are unchanged). Provision owner-local paths and credentials
+only with concrete installation permission. The native simulation engine
+is retained for regression/development, not a required user-facing mode.

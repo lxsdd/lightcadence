@@ -199,3 +199,14 @@ requested release handles an orphaned browser. The file selection is bounded
 at 64 MiB for this browser-decoding path. This is not a streaming media library,
 WASAPI capture, Android capture, or verified playback-clock synchronization.
 The synthetic CI tone is generated in memory and never published as an artifact.
+
+### Native simulation engine (first source slice)
+
+The original simulation authority and reference loader are shared with the engine.
+The authenticated engine exposes only /v1/simulation for commands and reports
+output_mode=simulation, simulation_only=true, physical_output_enabled=false.
+Its dedicated library is bound to the reference digest and refused by normal
+preview and hardware deployment. The owner-local ZIP is read only, outside
+source and build contexts. The check-config path validates without creating
+markers or locks. The HA client and panel must support this explicit mode before
+installation; do not select physical candidate to connect to a simulation.

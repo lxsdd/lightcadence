@@ -1,7 +1,7 @@
 name: Engine CI
 on:
   push:
-    branches: [main, 'work/**']
+    branches: [main, 'work/**', 'chat/**']
     paths:
       - 'frontend/**'
       - 'engine/**'

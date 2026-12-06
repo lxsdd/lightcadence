@@ -13,6 +13,7 @@ from .runtime import PhysicalRuntime, PreviewRuntime, fields
 from .audio import FRAME_BYTES, FRAME_SAMPLES, SAMPLE_RATE
 from .deployment import configured_runtime, check_local_configuration, readable_file
 from .sessions import Conflict, StaleRevision
+from .simulation import SimulationRuntime
 
 RUNTIME = web.AppKey("runtime", PreviewRuntime)
 
@@ -31,7 +32,9 @@ def create_app(token, runtime=None):
     runtime = runtime if runtime is not None else PreviewRuntime()
     if not isinstance(runtime, PreviewRuntime):
         raise ValueError("invalid runtime")
-    physical = isinstance(runtime, PhysicalRuntime)
+    simulated = isinstance(runtime, SimulationRuntime)
+    physical = isinstance(runtime, PhysicalRuntime) and not simulated
+    candidate = physical or simulated
     expected = ("Bearer " + token).encode("ascii")
 
     @web.middleware
@@ -69,18 +72,18 @@ def create_app(token, runtime=None):
             return error("invalid_content_type", 415)
         try:
             payload = await request.json()
-            if physical or (isinstance(payload, dict) and payload.get("op") in ("library_save", "library_delete", "library_import", "timeline_control", "mix_control", "scene_start", "scene_draft_prepare", "scene_draft_review", "effect_template_review")):
+            if candidate or (isinstance(payload, dict) and payload.get("op") in ("library_save", "library_delete", "library_import", "timeline_control", "mix_control", "scene_start", "scene_draft_prepare", "scene_draft_review", "effect_template_review")):
                 if not isinstance(payload, dict) or payload.get("instance_id") != runtime.instance_id:
                     return error("stale_instance", 409)
                 payload = {k: v for k, v in payload.items() if k != "instance_id"}
-            result = await runtime.command(payload) if physical else runtime.command(payload)
+            result = await runtime.command(payload) if candidate else runtime.command(payload)
         except Conflict as exc:
             return error("device_conflict", 409, owners=exc.owners)
         except StaleRevision:
             return error("stale_revision", 409)
         except OSError:
             return error("transport_unavailable", 503)
-        except (ValueError, TypeError, OverflowError):
+        except (ValueError, TypeError, OverflowError, KeyError, AttributeError):
             return error("invalid_request", 400)
         return web.json_response(result)
 
@@ -126,7 +129,7 @@ def create_app(token, runtime=None):
     app.router.add_get("/v1/state", state)
     # Separate route is registered only by explicit physical composition.
     # No mode switch at runtime.
-    app.router.add_post("/v1/physical" if physical else "/v1/preview", command)
+    app.router.add_post("/v1/simulation" if simulated else "/v1/physical" if physical else "/v1/preview", command)
     return app
 
 

@@ -74,3 +74,14 @@ class SourceArchiveTests(unittest.TestCase):
                 p.prepare_archive(self.commit,"0"*40,self.root/"new",archive=archive)
             build.assert_not_called()
         self.assertFalse((self.root/"new").exists())
+
+    def test_generated_file_ancestor_symlink_and_limit(self):
+        actual=self.root/"actual"
+        actual.mkdir()
+        (actual/"panel.js").write_bytes(b"bundle")
+        self.assertEqual(s.read_regular(actual,"panel.js",6),("100644",b"bundle"))
+        with self.assertRaises(ValueError): s.read_regular(actual,"panel.js",5)
+        (actual/"link").symlink_to(actual/"panel.js")
+        (actual/"alias").symlink_to(actual,target_is_directory=True)
+        for path in ("link","alias/panel.js"):
+            with self.assertRaises(OSError): s.read_regular(actual,path,6)

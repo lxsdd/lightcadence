@@ -150,7 +150,7 @@ def publish_bundle(source, work, destination, sha, node, npm, *, hardware_candid
         shutil.copytree(source / folder, stage / folder)
     for filename in ROOT_FILES + ((HARDWARE_OVERLAY,) if hardware_candidate else ()):
         shutil.copyfile(source / filename, stage / filename)
-    shutil.copyfile(frontend / "package-lock.json", stage / "frontend-lock.json")
+    shutil.copyfile(source / "frontend/package-lock.json", stage / "frontend-lock.json")
     doc = seal(stage, sha, node, npm, hardware_candidate=hardware_candidate)
     # Exclusive reservation; never overwrite an earlier local build.
     destination.mkdir()
@@ -159,7 +159,7 @@ def publish_bundle(source, work, destination, sha, node, npm, *, hardware_candid
     except BaseException:
         destination.rmdir()
         raise
-return doc
+    return doc
 
 
 NODE_IMAGE = "node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb"
@@ -223,21 +223,21 @@ def prepare_archive(sha, tree, destination, *, archive=None, hardware_candidate=
         source=work/"source"
         source_archive.materialize(source,files)
         node,npm=docker_frontend(source)
-        # Compare actual input bytes and executable modes, not only file count.
-        for name,(mode,content) in files.items():
-            p=source/name
-            if (not p.is_file() or p.is_symlink() or p.read_bytes()!=content
-                    or ("100755" if p.stat().st_mode&0o111 else "100644")!=mode):
+        # Reconstruct the sealed runtime from original bytes. Only the two
+        # explicitly generated files cross the writable builder boundary.
+        for name,expected in files.items():
+            if source_archive.read_regular(source,name,source_archive.TAR_LIMIT)!=expected:
                 raise ValueError("original source changed during frontend build")
-        # No additions from the build are accepted in the runtime trees except
-        # the generated panel. Dependency files stay in the discarded frontend.
-        runtime_paths={p.relative_to(source).as_posix() for folder in ("engine",str(INTEGRATION))
-                       for p in (source/folder).rglob("*") if p.is_file() or p.is_symlink()}
-        allowed={n for n in files if n.startswith(("engine/",str(INTEGRATION)+"/"))}
-        allowed.add(str(INTEGRATION/"frontend/panel.js"))
-        if runtime_paths!=allowed or any((source/n).is_symlink() for n in runtime_paths):
-            raise ValueError("unexpected generated runtime files")
-        return publish_bundle(source,work,destination,sha,node,npm,hardware_candidate=hardware_candidate)
+        generated={}
+        for name in (str(INTEGRATION/"frontend/panel.js"),"frontend/package-lock.json"):
+            mode,data=source_archive.read_regular(source,name,4*2**20)
+            if not data or mode!="100644":
+                raise ValueError("invalid frontend output")
+            generated[name]=(mode,data)
+        clean=work/"verified-output"
+        source_archive.materialize(clean,{**files,**generated})
+        return publish_bundle(clean,work,destination,sha,node,npm,hardware_candidate=hardware_candidate)
+
 
 
 

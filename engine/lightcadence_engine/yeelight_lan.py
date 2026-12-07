@@ -299,10 +299,18 @@ class YeelightLanStatePort:
         loop = asyncio.get_running_loop()
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.setblocking(False)
-            sock.connect((b.profile.host, b.discovery_port))
-            await loop.sock_sendall(sock, _SEARCH)
-            raw = await loop.sock_recv(sock, 65536)
-        _capabilities(raw, b)
+            # Devices may send discovery replies from a different UDP port.
+            # Keep the request directed and filter by the configured source IP
+            # before applying the existing full identity/capability fence.
+            deadline = loop.time() + self._timeout
+            await loop.sock_sendto(sock, _SEARCH, (b.profile.host, b.discovery_port))
+            while loop.time() < deadline:
+                raw, peer = await loop.sock_recvfrom(sock, 8193)
+                if peer[0] != b.profile.host:
+                    continue
+                _capabilities(raw, b)
+                return
+            raise TimeoutError("directed discovery deadline expired")
 
     @asynccontextmanager
     async def _transaction(self, profile, commands):

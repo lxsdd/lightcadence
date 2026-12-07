@@ -25,13 +25,20 @@ class Discovery(asyncio.DatagramProtocol):
                    "support: get_prop set_scene set_power set_ct_abx"]
         if f.duplicate:
             headers.append("ID: 0xdead")
-        self.transport.sendto(("\r\n".join(headers) + "\r\n\r\n").encode(), addr)
+        reply = ("\r\n".join(headers) + "\r\n\r\n").encode()
+        if f.foreign_reply:
+            f.foreign.sendto(reply, addr)
+        if not f.foreign_only:
+            (f.alternate if f.alternate_reply else self.transport).sendto(reply, addr)
 
 
 class LanTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.lan_id = "0x1234"
         self.duplicate = False
+        self.alternate_reply = False
+        self.foreign_reply = False
+        self.foreign_only = False
         self.probes = []
         self.commands = []
         self.properties = ["on", "60", "16711680", "1", "0", "0"]
@@ -45,6 +52,10 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
         loop = asyncio.get_running_loop()
         self.discovery, _ = await loop.create_datagram_endpoint(
             lambda: Discovery(self), local_addr=("127.0.0.1", 0))
+        self.alternate, _ = await loop.create_datagram_endpoint(
+            asyncio.DatagramProtocol, local_addr=("127.0.0.1", 0))
+        self.foreign, _ = await loop.create_datagram_endpoint(
+            asyncio.DatagramProtocol, local_addr=("127.0.0.2", 0))
         self.chroma, _ = await loop.create_datagram_endpoint(
             lambda: ChromaPeer(self), local_addr=("127.0.0.1", 0))
         self.chroma_messages = []
@@ -57,6 +68,8 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         self.discovery.close()
+        self.alternate.close()
+        self.foreign.close()
         self.chroma.close()
         self.tcp.close()
         await self.tcp.wait_closed()
@@ -402,6 +415,34 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.connections, 2)
         self.assertEqual(len(self.probes), 2)
         self.assertTrue(self.probes[0].startswith(b"M-SEARCH * HTTP/1.1"))
+
+    async def test_directed_reply_from_distinct_port_with_foreign_packet(self):
+        self.alternate_reply = True
+        self.foreign_reply = True
+        self.assertNotEqual(self.alternate.get_extra_info("sockname")[1],
+                            self.binding.discovery_port)
+        original = await self.port.read(self.profile)
+        self.assertEqual(original.state, _decode("on", 60, 0xff0000))
+        self.assertEqual(self.connections, 1)
+        self.assertEqual(len(self.probes), 1)
+        self.assertEqual([m for m, _ in self.commands], ["get_prop"])
+
+    async def test_foreign_only_reply_never_opens_tcp_or_sends_write(self):
+        self.foreign_reply = self.foreign_only = True
+        with self.assertRaises(LanStateError):
+            await self.port.write(self.profile, _decode("on", 80, 255))
+        self.assertEqual(self.connections, 0)
+        self.assertEqual(self.commands, [])
+        self.assertEqual(len(self.probes), 1)
+        self.assertEqual(self.port.budget_snapshot(self.profile)["reserved"], 0)
+
+    async def test_alternate_port_wrong_identity_still_fails_closed(self):
+        self.alternate_reply = True
+        self.lan_id = "0x9999"
+        with self.assertRaises(LanStateError):
+            await self.port.read(self.profile)
+        self.assertEqual(self.connections, 0)
+        self.assertEqual(self.commands, [])
 
     async def test_wrong_identity_or_duplicate_header_never_opens_tcp(self):
         self.lan_id = "0x9999"

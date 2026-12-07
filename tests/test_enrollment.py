@@ -258,6 +258,76 @@ class EnrollmentTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.runtime._adapters["lamp"].transport.close)
         return journal
 
+    async def test_maintenance_reservation_durable_exclusion(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.state.maintenance_did_matches=lambda p,did:True
+            other=replace(self.p,device_id="other",ha_registry_id="other-ha",port=12345)
+            keys={"lamp":"binding","other":"other-binding"}
+            journal=RecoveryJournal(directory,keys)
+            self.runtime=PhysicalSessions([self.p,other],self.state,enabled=True,journal=journal)
+            async with self.runtime.manual_handover("lamp"):
+                with self.assertRaises(Conflict):
+                    self.runtime.reserve_maintenance("lamp")
+            record=self.runtime.reserve_maintenance("lamp")
+            with self.assertRaises(Conflict):
+                self.runtime.reserve_maintenance("other")
+            with self.assertRaises(Conflict):
+                await self.runtime.start("new","zone",["lamp","other"],EFFECT)
+            with self.assertRaises(Conflict):
+                await self.runtime.manual_off("lamp")
+            self.assertEqual(self.state.reads,[])
+            self.assertEqual(self.state.writes,[])
+            self.assertEqual(await self.runtime.manual_off("other"),"confirmed")
+            disk=Path(directory)/"recovery-v1.json"
+            self.assertEqual(json.loads(disk.read_text())["schema_version"],2)
+            with self.assertRaises(ValueError):
+                RecoveryJournal.read_records(disk)
+            await self.runtime.close()
+            journal=RecoveryJournal(directory,keys)
+            self.runtime=PhysicalSessions([self.p,other],self.state,enabled=True,journal=journal)
+            self.assertEqual(journal.maintenance_snapshot(),[{"device_id":"lamp","record_id":record,
+                "phase":"reserved_no_dispatch","binding_matches":True}])
+            with self.assertRaises(Conflict):
+                await self.runtime.manual_off("lamp")
+            for rid,ack in (("stale",True),(record,False),(record,1)):
+                with self.assertRaises(ValueError):
+                    self.runtime.cancel_unused_maintenance("lamp",rid,ack)
+            self.runtime.cancel_unused_maintenance("lamp",record,True)
+            self.assertEqual(json.loads(disk.read_text())["schema_version"],1)
+            self.assertEqual(journal.maintenance_snapshot(),[])
+            with self.assertRaises(ValueError):
+                self.runtime.cancel_unused_maintenance("lamp",record,True)
+            self.assertEqual(await self.runtime.manual_off("lamp"),"confirmed")
+            await self.runtime.close()
+
+    async def test_maintenance_rebinding_and_disk_fault_fail_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.state.maintenance_did_matches=lambda p,did:True
+            journal=self.durable(directory)
+            record=self.runtime.reserve_maintenance("lamp")
+            await self.runtime.close()
+            journal=self.durable(directory,"different-binding")
+            self.assertFalse(journal.maintenance_snapshot()[0]["binding_matches"])
+            with self.assertRaises(Conflict):
+                await self.runtime.manual_off("lamp")
+            with self.assertRaises(ValueError):
+                self.runtime.cancel_unused_maintenance("lamp",record,True)
+            self.assertEqual(self.state.reads,[])
+            self.assertEqual(self.state.writes,[])
+            await self.runtime.close()
+            journal=self.durable(directory)
+            with patch("os.replace",side_effect=OSError("disk fault")):
+                with self.assertRaises(OSError):
+                    self.runtime.cancel_unused_maintenance("lamp",record,True)
+            self.assertTrue(journal.fault)
+            with self.assertRaises(OSError):
+                await self.runtime.manual_off("lamp")
+            await self.runtime.close()
+            journal=self.durable(directory)
+            self.assertEqual(journal.maintenance_snapshot()[0]["record_id"],record)
+            self.runtime.cancel_unused_maintenance("lamp",record,True)
+            await self.runtime.close()
+
     async def test_journal_before_udp_restart_and_explicit_recovery(self):
         with tempfile.TemporaryDirectory() as directory:
             journal = self.durable(directory)

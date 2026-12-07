@@ -188,7 +188,10 @@ def check_local_configuration(env):
     journal = check_directory(journal_dir, "recovery.lock")
     if library is not None and os.path.samefile(journal, library):
         raise ValueError("journal and library must be separate directories")
-    records = RecoveryJournal.read_records(journal / "recovery-v1.json")
+    records, maintenance = RecoveryJournal.read_document(journal / "recovery-v1.json")
+    if maintenance:
+        result.update(maintenance_reservations=len(maintenance),
+                      unmatched_maintenance_reservations=sum(keys.get(device)!=row["binding"] for device,row in maintenance.items()))
     result.update(devices=len(keys), native_kelvin_devices=sum(
         b.profile.transport == "yeelight_tcp" and b.profile.ct_min_kelvin is not None for b in bindings),
         recovery_records=len(records), unmatched_recovery_records=sum(

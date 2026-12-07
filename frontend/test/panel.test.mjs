@@ -104,6 +104,34 @@ try {
     assert.equal(await page.getByText("reported maintenance due · provider reported",{exact:true}).count(),0);
     await page.close();
   });
+  await test("local maintenance hold panel requires explicit unused cancellation",async()=>{
+    const page=await browser.newPage({viewport:{width:390,height:844}});
+    await page.goto(origin);
+    await page.evaluate(async()=>{
+      await customElements.whenDefined("lightcadence-panel");
+      const el=document.querySelector("lightcadence-panel");
+      window.holdCalls=[];
+      const s={schema_version:1,instance_id:"hold-engine",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a"],sessions:[],targets:{},maintenance_supported_devices:["a"],maintenance_holds:[]};
+      el.hass={callWS:async msg=>{
+        if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["entry"],physical_output_enabled:true,lights:[{id:"a",name:"Lamp A",entity_id:"light.a",available:true,area_id:null}]};
+        if(msg.payload){window.holdCalls.push(structuredClone(msg.payload));if(msg.payload.op==="maintenance_hold")s.maintenance_holds=[{device_id:"a",record_id:"hold-id",phase:"reserved_no_dispatch",binding_matches:true}];if(msg.payload.op==="maintenance_cancel_unused")s.maintenance_holds=[];}
+        return structuredClone(s);
+      }};
+    });
+    await page.getByText("Local maintenance reservation · 0 active",{exact:true}).click();
+    await page.getByRole("button",{name:"Reserve Lamp A for maintenance (no restart)"}).click();
+    await page.getByText("Local maintenance reserved — no restart sent",{exact:true}).waitFor();
+    assert.equal(await page.getByRole("checkbox").first().isDisabled(),true);
+    await page.getByRole("button",{name:"Cancel unused reservation",exact:true}).click();
+    assert.equal(await page.evaluate(()=>window.holdCalls.length),1);
+    await page.getByRole("button",{name:"Keep reservation",exact:true}).click();
+    await page.getByRole("button",{name:"Cancel unused reservation",exact:true}).click();
+    await page.getByRole("button",{name:"Confirm unused reservation cancellation",exact:true}).click();
+    await page.getByText("Unused reservation cancelled — not a reboot verification",{exact:true}).waitFor();
+    assert.deepEqual(await page.evaluate(()=>window.holdCalls),[{op:"maintenance_hold",instance_id:"hold-engine",device_id:"a"},{op:"maintenance_cancel_unused",instance_id:"hold-engine",device_id:"a",record_id:"hold-id",no_restart_attempted:true}]);
+    assert.equal(await page.getByRole("checkbox").first().isDisabled(),false);
+    await page.close();
+  });
   await test("physical candidate uses separate command with current instance",async()=>{
     const page=await browser.newPage({viewport:{width:390,height:844}});
     await page.goto(origin);

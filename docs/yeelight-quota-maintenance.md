@@ -69,3 +69,33 @@ or parallel miIO driver. The existing external provider and real HA/Loft hardwar
 remain unqualified. An enforceable common maintenance lease (including the
 external guard and native HA writers) and owner-approved controlled restart
 trial remain prerequisites to preventive automatic restart.
+
+## Durable local maintenance exclusion (reservation only)
+
+The existing RecoveryJournal owns one maintenance reservation at a time.
+The native admin physical commands maintenance_hold (device_id) and
+maintenance_cancel_unused (device_id, record_id, no_restart_attempted=true)
+are instance-fenced. No automatic reservation or restart is scheduled. Hold
+admission requires an enrolled Yeelight state port with durable journal,
+no active or pending local show/manual/recovery operation and no unresolved
+recovery. Acquisition does not detach a running show. The existing physical
+admission checks block new show/calibration/manual/recovery access to the
+reserved device before network I/O. Unrelated devices remain usable after
+acquisition. Changed or removed binding blocks new admissions globally
+until the original binding is reconciled. The same lock, atomic replace and
+fsync protect both state recovery and maintenance. An active hold uses schema
+v2 in the existing journal file so old readers fail closed; an explicitly
+cancelled unused hold returns to v1. Read-only preflight reports reservation
+counts without changing the journal. No timeout or engine restart clears it.
+
+Cancellation requires the exact record and explicit assertion that no
+restart/external maintenance was attempted. It is not proof of device state
+or successful reboot. Do not use this as authorization to run an external
+reboot. No dispatch route exists. Future dispatch must durably transition away
+from reserved_no_dispatch before any possible external I/O; this cancellation
+cannot clear such a phase. Native HA light services, external Guard restart
+buttons, and OEM apps do not yet honor this exclusion. The reviewed Guard also
+treats missing life as zero in its restart check; never accept that as verified
+recovery. A cooperating exclusive external writer, fresh identity-bound uptime,
+confirmed power/colour and budgeted LAN readback remain necessary before
+automatic preventive maintenance.

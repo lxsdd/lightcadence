@@ -617,7 +617,10 @@ class PhysicalRuntime(PreviewRuntime):
                       })
         journal = self.physical.journal
         result.update(recovery_required=journal.snapshot() if journal is not None else [],
-                      recovery_journal_fault=journal.fault if journal is not None else False)
+                      recovery_journal_fault=journal.fault if journal is not None else False,
+                      maintenance_holds=journal.maintenance_snapshot() if journal is not None else [],
+                      maintenance_supported_devices=[d for d in self.enrolled_devices
+                                                     if self.physical.maintenance_supported(d)])
         return result
 
     def project_target(self, d, nominal):
@@ -895,6 +898,8 @@ class PhysicalRuntime(PreviewRuntime):
                 blockers.append("local_show_or_operation_active")
             if journal is None or journal.fault or d in journal.recovery:
                 blockers.append("recovery_unresolved_or_journal_unavailable")
+            if journal is not None:
+                blockers.extend(journal.maintenance_conflicts((d,)).values())
             row.update(native_quota_rejections=budget["native_quota_rejections"],
                        native_quota_hold_seconds=budget["admission_hold_seconds"],
                        quota_history_scope="engine_process_only",
@@ -911,6 +916,14 @@ class PhysicalRuntime(PreviewRuntime):
             raise ValueError("runtime closing")
         if isinstance(body, dict) and body.get("op") == "quota_maintenance_review":
             return self.review_quota_maintenance(body)
+        if isinstance(body,dict) and body.get("op")=="maintenance_hold":
+            fields(body,("op","device_id"))
+            self.physical.reserve_maintenance(body["device_id"])
+            return self.state()
+        if isinstance(body,dict) and body.get("op")=="maintenance_cancel_unused":
+            fields(body,("op","device_id","record_id","no_restart_attempted"))
+            self.physical.cancel_unused_maintenance(body["device_id"],body["record_id"],body["no_restart_attempted"])
+            return self.state()
         if isinstance(body,dict) and body.get("op")=="effect_template_review":
             return self.review_effect_template(body)
         if isinstance(body,dict) and body.get("op") in ("scene_draft_prepare","scene_draft_create","scene_draft_review"):

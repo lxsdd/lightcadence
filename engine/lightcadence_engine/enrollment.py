@@ -209,9 +209,37 @@ class PhysicalSessions:
     def _check_recovery(self, devices):
         if self.journal is not None:
             self.journal.require_healthy()
+            maintenance = self.journal.maintenance_conflicts(devices)
+            if maintenance:
+                raise Conflict(maintenance)
             blocked = set(devices) & self.journal.recovery
             if blocked:
                 raise Conflict({d: "recovery_required" for d in blocked})
+
+    def maintenance_supported(self, device):
+        adapter = self._adapters.get(device)
+        return (self.journal is not None and adapter is not None
+                and adapter.profile.transport in ("yeelight_tcp","chroma_v2")
+                and callable(getattr(adapter.state_port,"maintenance_did_matches",None)))
+
+    def reserve_maintenance(self, device):
+        """One durable local reservation, no await, device I/O or reboot right."""
+        if not isinstance(device,str) or not self.maintenance_supported(device):
+            raise SessionError("maintenance requires an enrolled Yeelight and durable journal")
+        self.journal.require_healthy()
+        if self.journal.maintenance:
+            raise Conflict({device:"maintenance_already_reserved"})
+        if self._reserved or any(self.manager.owner(d) is not None for d in self._adapters):
+            raise Conflict({device:"local_show_or_operation_active"})
+        if self.journal.records:
+            raise Conflict({device:"recovery_required"})
+        return self.journal.reserve_maintenance(device)
+
+    def cancel_unused_maintenance(self, device, record_id, no_restart_attempted):
+        if (not isinstance(device,str) or not isinstance(record_id,str)
+                or not self.maintenance_supported(device)):
+            raise SessionError("invalid maintenance cancellation")
+        self.journal.cancel_unused_maintenance(device,record_id,no_restart_attempted)
 
     async def start(self, request_id, zone_id, devices, effect, policy=StopPolicy.RESTORE,
                     positions=None, *, comparison=None, reference=None, comparison_alt=None, timeline_start=None):
@@ -377,6 +405,10 @@ class PhysicalSessions:
             raise SessionError("invalid recovery request")
         if device in self._reserved or self.manager.owner(device) is not None:
             raise Conflict({device: "operation_pending"})
+        self.journal.require_healthy()
+        maintenance = self.journal.maintenance_conflicts((device,))
+        if maintenance:
+            raise Conflict(maintenance)
         self._reserved.add(device)
         try:
             original = self.journal.prepare_recovery(device, record_id)

@@ -4,7 +4,7 @@ import hashlib
 import json
 from dataclasses import asdict
 from math import isfinite, ceil, floor
-from time import monotonic
+from time import monotonic, time
 from uuid import uuid4
 
 from .effects import LightTarget, KelvinTarget, PowerOffTarget, linear_channel, decode_effect, Effect, EffectKind
@@ -65,8 +65,9 @@ def parse_manual_state(body):
 class PreviewRuntime:
     """Authoritative session state and last rendered targets, independent of clients."""
 
-    def __init__(self, clock=monotonic):
+    def __init__(self, clock=monotonic, *, wall_clock=time):
         self.clock = clock
+        self.wall_clock = wall_clock
         self.instance_id = str(uuid4())
         self.manager = SessionManager(clock)
         self.library = ProjectLibrary()
@@ -439,10 +440,14 @@ class PreviewRuntime:
                 request, zone, devices, effect, _policy, positions, origin = launch
                 self.validate_primary_devices(devices)
                 self.validate_audio(effect)
-                self.scene_launches.begin(body)
+                timing, timed = self.scene_launches.prepare_timing(body, self.library, effect, self.clock, self.wall_clock)
+                self.scene_launches.begin(body, self.library, timed)
                 session = self.manager.start(request, zone,
                     {d: DeviceState(False, LightTarget(0, 0, 0, 0)) for d in devices},
-                    effect, StopPolicy.HOLD, positions)
+                    effect, StopPolicy.HOLD, positions, timeline_start=timing)
+                if timed is not None:
+                    origin["timing"] = {k:v for k,v in timed.items() if k != "receipt_key"}
+                    origin["timing"]["admission_delay_seconds"] = session.started_at - timing.anchor
                 self.scene_launches.finish(body, session, origin)
             self.tick()
             return self.state()
@@ -521,10 +526,11 @@ class PhysicalRuntime(PreviewRuntime):
     """
 
     def __init__(self, profiles, state_port, *, enabled=False, clock=monotonic, journal=None,
-                 transport_factory=None):
+                 transport_factory=None, wall_clock=time):
         if enabled is not True:
             raise ValueError("physical candidate requires explicit opt-in")
         self.clock = clock
+        self.wall_clock = wall_clock
         self.instance_id = str(uuid4())
         profiles = tuple(profiles)
         self.physical = PhysicalSessions(profiles, state_port, enabled=True, clock=clock, journal=journal,
@@ -976,8 +982,12 @@ class PhysicalRuntime(PreviewRuntime):
                 request, zone, devices, effect, policy, positions, origin = launch
                 self.validate_primary_devices(devices)
                 self.validate_audio(effect)
-                self.scene_launches.begin(body)
-                session = await self.physical.start(request, zone, devices, effect, policy, positions)
+                timing, timed = self.scene_launches.prepare_timing(body, self.library, effect, self.clock, self.wall_clock)
+                self.scene_launches.begin(body, self.library, timed)
+                session = await self.physical.start(request, zone, devices, effect, policy, positions, timeline_start=timing)
+                if timed is not None:
+                    origin["timing"] = {k:v for k,v in timed.items() if k != "receipt_key"}
+                    origin["timing"]["admission_delay_seconds"] = session.started_at - timing.anchor
                 self.scene_launches.finish(body, session, origin)
             self.tick()
             return self.state()

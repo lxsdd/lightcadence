@@ -15,7 +15,7 @@ from typing import Protocol
 from .chroma import ChromaV2Adapter
 from .effects import Effect, LightTarget, PowerOffTarget
 from .output import DeviceOutput, OutputCoordinator
-from .sessions import Conflict, DeviceState, SessionError, SessionManager, StopPolicy
+from .sessions import Conflict, DeviceState, SessionError, SessionManager, StopPolicy, TimelineStart
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,7 +214,7 @@ class PhysicalSessions:
                 raise Conflict({d: "recovery_required" for d in blocked})
 
     async def start(self, request_id, zone_id, devices, effect, policy=StopPolicy.RESTORE,
-                    positions=None, *, comparison=None, reference=None, comparison_alt=None):
+                    positions=None, *, comparison=None, reference=None, comparison_alt=None, timeline_start=None):
         if any(not isinstance(v, str) or not v.strip() for v in (request_id, zone_id)):
             raise SessionError("stable request and zone identity required")
         selected = tuple(devices)
@@ -238,7 +238,9 @@ class PhysicalSessions:
         if off != {d for d,t in (comparison_alt or {}).items() if isinstance(t,PowerOffTarget)} or any(
                 not callable(getattr(self._adapters[d].state_port,"power_off",None)) for d in off):
             raise SessionError("explicit power-only path required for both variants")
-        fingerprint = (zone_id, selected, effect, policy,
+        if timeline_start is not None and (not isinstance(timeline_start, TimelineStart) or comparison is not None):
+            raise SessionError("invalid timed launch")
+        fingerprint = (zone_id, selected, effect, policy, timeline_start,
                        None if coordinates is None else tuple(sorted(coordinates.items())), None if comparison is None else tuple(sorted(comparison.items())), reference,
                        None if comparison_alt is None else tuple(sorted(comparison_alt.items())))
         previous = self._requests.get(request_id)
@@ -253,6 +255,8 @@ class PhysicalSessions:
         if conflicts:
             raise Conflict(conflicts)
         self._check_recovery(selected)
+        if timeline_start is not None:
+            timeline_start.validate(effect, self.output.clock())
         if comparison is None and effect.white_goals(selected):
             if self.white_preflight is None:
                 raise SessionError("explicit white goals require capability and calibration preflight")
@@ -282,7 +286,7 @@ class PhysicalSessions:
             for d in off:
                 self._adapters[d].prepare_off(originals[d])
             await self._settle([self._adapters[d].transport.acquire() for d in selected if d not in off])
-            session = self.manager.start(request_id, zone_id, originals, effect, policy, coordinates, comparison=comparison, reference=reference, comparison_alt=comparison_alt)
+            session = self.manager.start(request_id, zone_id, originals, effect, policy, coordinates, comparison=comparison, reference=reference, comparison_alt=comparison_alt, timeline_start=timeline_start)
             self._requests[request_id] = (fingerprint, session.id)
             return session
         except BaseException:

@@ -24,6 +24,22 @@ class SessionError(ValueError):
     pass
 
 
+@dataclass(frozen=True, slots=True)
+class TimelineStart:
+    """One explicit server-monotonic anchor, never a second renderer."""
+    anchor: float
+    latest_start_seconds: float
+
+    def validate(self, effect, now):
+        if (effect.kind is not EffectKind.TIMELINE or effect.loop or not effect.auto_end
+                or any(type(v) not in (int, float) or not isfinite(v)
+                       for v in (self.anchor, self.latest_start_seconds, now))
+                or not 0 <= self.latest_start_seconds < effect.duration
+                or not 0 <= now - self.anchor <= self.latest_start_seconds
+                or now - self.anchor >= effect.duration):
+            raise SessionError("timed launch outside explicit one-shot admission window")
+
+
 class Conflict(SessionError):
     def __init__(self, owners: Mapping[str, str]):
         self.owners = dict(owners)
@@ -122,6 +138,7 @@ class _Session:
     timeline_anchor: float | None = None
     timeline_offset: float = 0.
     timeline_paused: bool = False
+    clock_locked: bool = False
     frozen_audio: tuple[float, float, float] | None = None
     master_gain: float = 1.
     gains: list[float] = field(default_factory=list)
@@ -181,7 +198,8 @@ class SessionManager:
 
     def start(self, request_id: str, zone_id: str, devices: Mapping[str, DeviceState],
               effect: Effect, stop_policy: StopPolicy = StopPolicy.RESTORE,
-              positions: Mapping[str, float] | None = None, *, comparison=None, reference=None, comparison_alt=None) -> SessionSnapshot:
+              positions: Mapping[str, float] | None = None, *, comparison=None, reference=None, comparison_alt=None,
+              timeline_start: TimelineStart | None = None) -> SessionSnapshot:
         self._identity(request_id)
         self._identity(zone_id)
         if not isinstance(effect, Effect) or not isinstance(stop_policy, StopPolicy):
@@ -207,7 +225,9 @@ class SessionManager:
             raise SessionError("invalid scene comparison variants")
         if comparison is not None and (set(comparison) != set(originals) or (comparison_alt is None and (reference not in originals or len(originals) < 2)) or stop_policy is not StopPolicy.RESTORE or not all(isinstance(v, LightTarget) for v in comparison.values())):
             raise SessionError("invalid calibration comparison")
-        fingerprint = (zone_id, tuple(originals.items()), effect, stop_policy,
+        if timeline_start is not None and (not isinstance(timeline_start, TimelineStart) or comparison is not None):
+            raise SessionError("invalid timed launch")
+        fingerprint = (zone_id, tuple(originals.items()), effect, stop_policy, timeline_start,
                        tuple(sorted(coordinates.items())), None if comparison is None else tuple(sorted(comparison.items())), reference,
                        None if comparison_alt is None else tuple(sorted(comparison_alt.items())))
         previous = self._requests.get(request_id)
@@ -221,8 +241,13 @@ class SessionManager:
         now = self._clock()
         if not isfinite(now):
             raise SessionError("invalid engine clock")
+        if timeline_start is not None:
+            timeline_start.validate(effect, now)
         session = _Session(str(uuid4()), zone_id, effect, coordinates, originals,
                            stop_policy, now)
+        if timeline_start is not None:
+            session.timeline_anchor = timeline_start.anchor
+            session.clock_locked = True
         session.comparison = None if comparison is None else dict(comparison)
         session.reference = reference
         if comparison_alt is not None:
@@ -274,6 +299,8 @@ class SessionManager:
         result = {"duration": duration, "playhead": playhead,
                   "ended": not session.effect.loop and elapsed >= duration, "loop": session.effect.loop,
                   "paused": session.timeline_paused}
+        if session.clock_locked:
+            result["clock_locked"] = True
         if session.effect.tempo_map is not None:
             result.update(beat=session.effect.authored_time(playhead),
                           duration_beats=session.effect.authored_duration)
@@ -292,6 +319,8 @@ class SessionManager:
         session = self._revision(session_id, revision)
         if session.phase is not Phase.RUNNING or session.effect.kind is not EffectKind.TIMELINE:
             raise SessionError("timeline session not controllable")
+        if session.clock_locked:
+            raise SessionError("absolute-time timeline cannot pause or seek; stop remains available")
         now = self._clock()
         if (not isfinite(now) or now < session.started_at
                 or (session.last_target_time is not None and now < session.last_target_time)):

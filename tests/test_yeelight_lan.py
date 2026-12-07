@@ -339,6 +339,41 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
         finally:
             adapter.close()
 
+    async def test_quota_maintenance_review_is_bound_read_only_and_lease_aware(self):
+        from dataclasses import replace
+        p = replace(self.profile, model="color4", firmware="2.1.7_0039")
+        runtime = compose_lan_candidate([replace(self.binding, profile=p)], enabled=True, timeout=.5)
+        now = 2_000_000_000
+        runtime.wall_clock = lambda: now
+        sample = {"ha_registry_id":p.ha_registry_id, "model":p.model,
+                  "firmware":p.firmware, "uptime_seconds":45*86400, "observed_at":now}
+        async def review(samples):
+            result = await runtime.command({"op":"quota_maintenance_review", "samples":samples})
+            self.assertFalse(result["quota_maintenance_review"]["automatic_restart_enabled"])
+            return result["quota_maintenance_review"]["devices"]["test"]
+        try:
+            self.assertEqual((await review({}))["uptime_status"], "unknown")
+            row = await review({"test":sample})
+            self.assertEqual(row["uptime_status"], "reported_maintenance_due")
+            self.assertFalse(row["device_verified"])
+            self.assertFalse(row["reboot_authorized"])
+            self.assertFalse(row["firmware_lockup_confirmed"])
+            runtime.physical._reserved.add("test")
+            row = await review({"test":sample})
+            self.assertIn("local_show_or_operation_active", row["maintenance_blockers"])
+            runtime.physical._reserved.clear()
+            row = await review({"test":{**sample,"observed_at":now-901}})
+            self.assertEqual(row["uptime_status"], "stale")
+            for bad in ({"foreign":sample}, {"test":{**sample,"model":"other"}},
+                        {"test":{**sample,"uptime_seconds":True}},
+                        {"test":{**sample,"observed_at":now+1}}):
+                with self.assertRaises(ValueError):
+                    await review(bad)
+            self.assertEqual((self.commands,self.probes,self.chroma_messages,self.connections), ([],[],[],0))
+            self.assertEqual(runtime.manager.snapshots(), ())
+        finally:
+            await runtime.close()
+
     async def test_native_quota_blocks_new_admission_but_preserves_restore_path(self):
         binding = self.tcp_binding()
         now = [0.]

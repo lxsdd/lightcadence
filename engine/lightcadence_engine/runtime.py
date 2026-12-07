@@ -853,9 +853,50 @@ class PhysicalRuntime(PreviewRuntime):
                             "scope":"device" if "device_id" in key else "model"}
         return None
 
+    def review_quota_maintenance(self, body):
+        """No device I/O; no new lease, recovery action or persisted evidence."""
+        from .quota_maintenance import review_uptime
+        fields(body, ("op", "samples"))
+        samples = body["samples"]
+        if not isinstance(samples, dict):
+            raise ValueError("maintenance samples must be keyed by enrolled device")
+        ports = {d:a for d,a in self.physical._adapters.items()
+                 if a.profile.transport in ("yeelight_tcp", "chroma_v2")
+                 and callable(getattr(a.state_port, "budget_snapshot", None))}
+        if not set(samples) <= ports.keys():
+            raise ValueError("sample for non-Yeelight or unenrolled device")
+        now = self.wall_clock()
+        if type(now) not in (int, float) or not isfinite(now) or now < 0:
+            raise ValueError("invalid local observation clock")
+        # A local pending start/manual/recovery operation is also a busy state.
+        busy = bool(self.physical._reserved or
+                    any(self.manager.owner(d) is not None for d in self.enrolled_devices))
+        journal = self.physical.journal
+        rows = {}
+        for d, adapter in ports.items():
+            row = review_uptime(adapter.profile, samples.get(d), now)
+            budget = adapter.state_port.budget_snapshot(adapter.profile)
+            blockers = ["external_writer_coordination_unverified", "device_uptime_unverified",
+                        "restart_not_authorized"]
+            if busy:
+                blockers.append("local_show_or_operation_active")
+            if journal is None or journal.fault or d in journal.recovery:
+                blockers.append("recovery_unresolved_or_journal_unavailable")
+            row.update(native_quota_rejections=budget["native_quota_rejections"],
+                       native_quota_hold_seconds=budget["admission_hold_seconds"],
+                       quota_history_scope="engine_process_only",
+                       firmware_lockup_confirmed=False, reboot_authorized=False,
+                       maintenance_blockers=blockers)
+            rows[d] = row
+        return {"instance_id": self.instance_id, "quota_maintenance_review": {
+            "mode":"reported_evidence_only", "hardware_qualified":False,
+            "automatic_restart_enabled":False, "devices":rows}}
+
     async def command(self, body):
         if self._closing:
             raise ValueError("runtime closing")
+        if isinstance(body, dict) and body.get("op") == "quota_maintenance_review":
+            return self.review_quota_maintenance(body)
         if isinstance(body,dict) and body.get("op")=="effect_template_review":
             return self.review_effect_template(body)
         if isinstance(body,dict) and body.get("op") in ("scene_draft_prepare","scene_draft_create","scene_draft_review"):

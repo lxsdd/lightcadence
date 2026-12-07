@@ -4,5 +4,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY engine/requirements.txt /app/requirements.txt
 RUN python -m pip install --no-cache-dir -r /app/requirements.txt
 COPY engine /app/engine
+# A protected NAS archive may have root-only directory modes (umask 077).
+# Only public engine source in the image is made readable/traversable.
+RUN chmod -R a+rX /app/engine
 USER 10001:10001
 CMD ["python", "-m", "engine.lightcadence_engine.server"]

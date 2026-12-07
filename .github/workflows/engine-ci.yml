@@ -78,11 +78,24 @@ jobs:
           git archive --format=tar.gz --prefix="lightcadence-$sha/" "$sha" > "$archive"
           # Runner home is protected; /tmp is not a trusted staging parent.
           stage="$HOME/lightcadence-native-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          python3 deployment/prepare_preview.py prepare-archive --sha "$sha" --tree "$tree" --archive "$archive" --destination "$stage" --hardware-candidate
+          # Reproduce the root-owned protected NAS preparation mode.
+          (umask 077; python3 deployment/prepare_preview.py prepare-archive --sha "$sha" --tree "$tree" --archive "$archive" --destination "$stage" --hardware-candidate)
           python3 deployment/prepare_preview.py verify "$stage"
           cmp custom_components/lightcadence/frontend/panel.js "$stage/custom_components/lightcadence/frontend/panel.js"
           LIGHTCADENCE_BUILD_PATH="$stage" LIGHTCADENCE_TOKEN_PATH="$RUNNER_TEMP/synthetic-token" LIGHTCADENCE_LIBRARY_PATH="$RUNNER_TEMP/synthetic-library" docker compose -f "$stage/compose.yaml" -f "$stage/compose.library.yaml" config --quiet
           docker build -t lightcadence-native-ci "$stage"
+          # The deployed UID must read every original engine byte, not just build the image.
+          docker run --rm -i --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint python lightcadence-native-ci -c '
+          import hashlib, json, os, pathlib, sys
+          assert os.geteuid() == 10001 and os.getegid() == 10001
+          manifest = json.load(sys.stdin)
+          expected = {k: v for k, v in manifest["files"].items() if k.startswith("engine/")}
+          root = pathlib.Path("/app")
+          actual = {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in (root / "engine").rglob("*") if p.is_file()}
+          assert expected and actual == expected, "native engine payload unreadable or changed"
+          import engine.lightcadence_engine.server
+          print("NATIVE_RESTRICTIVE_UMASK_ENGINE_IMPORT_PASS", len(actual))
+          ' < "$stage/build-manifest.json"
       - name: Build local engine container (no publish)
         run: docker build -t lightcadence-ci "$RUNNER_TEMP/lightcadence-preview"
       - name: Compile original engine and HA integration

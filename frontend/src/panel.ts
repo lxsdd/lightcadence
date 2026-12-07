@@ -7,6 +7,8 @@ import "./scene-drafts";
 import type {DraftValue,DraftRow,DraftReview,DraftSeed,SceneDraftCommand,LightCadenceSceneDrafts} from "./scene-drafts";
 import type {CalibrationCommand, CalibrationRow, CalibrationDraft, Projection, Coverage} from "./calibration";
 import {validTiming} from "./timeline";
+import {parseLocalCandidates,bindLocalCandidate} from "./local-candidates";
+import type {CandidateFile} from "./local-candidates";
 import type {Track,Timing} from "./timeline";
 import type {Plan,SpatialPath,SceneReview} from "./floorplan";
 
@@ -76,9 +78,13 @@ class LightCadencePanel extends LitElement {
   static properties = {
     hass:{attribute:false}, catalog:{state:true}, snapshot:{state:true}, chosen:{state:true},
     zone:{state:true}, effect:{state:true},effectKelvin:{state:true},layers:{state:true}, tracks:{state:true},timing:{state:true},timelineLoop:{state:true},timelineAutoEnd:{state:true}, audioSource:{state:true}, selectedZone:{state:true},spatialPath:{state:true},floorplanOpen:{state:true},selectedScene:{state:true},sceneName:{state:true}, period:{state:true}, brightness:{state:true},
-    effectTemplateReview:{state:true},draftSpatialReview:{state:true},savedReview:{state:true},reviewSource:{state:true},reviewElapsed:{state:true},floorSelection:{state:true}, calibrationOpen:{state:true}, calibrationProjection:{state:true}, nativeProjection:{state:true}, busy:{state:true}, status:{state:true}, online:{state:true}, stopPolicy:{state:true},
+    localCandidates:{state:true},localCandidateId:{state:true},localCandidateMessage:{state:true},effectTemplateReview:{state:true},draftSpatialReview:{state:true},savedReview:{state:true},reviewSource:{state:true},reviewElapsed:{state:true},floorSelection:{state:true}, calibrationOpen:{state:true}, calibrationProjection:{state:true}, nativeProjection:{state:true}, busy:{state:true}, status:{state:true}, online:{state:true}, stopPolicy:{state:true},
     nativeScenes:{state:true},nativeSelected:{state:true},nativeInspection:{state:true},nativeName:{state:true},manualDevice:{state:true}, manualColor:{state:true}, manualBrightness:{state:true}, manualKelvin:{state:true}, pendingManual:{state:true},
   };
+  declare localCandidates?:CandidateFile;
+  declare localCandidateId:string;
+  declare localCandidateMessage:string;
+  private localFileGeneration=0;
   declare effectTemplateReview?:EffectTemplateReview;
   private effectTemplateKey="";
   declare savedReview?:SavedReview;
@@ -169,7 +175,7 @@ class LightCadencePanel extends LitElement {
     this.selectedZone=zone?.id??"";this.loadedLibraryRevision=this.snapshot?.library?.revision??-1;
   }
   constructor() {
-    super(); this.reviewSource="native";this.reviewElapsed=0;this.calibrationOpen=false; this.nativeScenes=[];this.nativeSelected="";this.nativeName="";this.chosen=[]; this.zone=""; this.effect="rainbow"; this.effectKelvin=3000; this.layers=[];this.tracks=[];this.timing={};this.timelineLoop=true;this.timelineAutoEnd=false; this.audioSource=""; this.selectedZone="";this.spatialPath="";this.floorplanOpen=false;this.selectedScene="";this.sceneName=""; this.period=4;
+    super(); this.localCandidateId="";this.localCandidateMessage="";this.reviewSource="native";this.reviewElapsed=0;this.calibrationOpen=false; this.nativeScenes=[];this.nativeSelected="";this.nativeName="";this.chosen=[]; this.zone=""; this.effect="rainbow"; this.effectKelvin=3000; this.layers=[];this.tracks=[];this.timing={};this.timelineLoop=true;this.timelineAutoEnd=false; this.audioSource=""; this.selectedZone="";this.spatialPath="";this.floorplanOpen=false;this.selectedScene="";this.sceneName=""; this.period=4;
     this.brightness=1; this.stopPolicy="restore"; this.manualDevice=""; this.manualColor="#ffffff"; this.manualBrightness=50; this.manualKelvin=4000; this.busy=false; this.status="Connecting to local engine…"; this.online=false;
   }
   connectedCallback() {
@@ -405,6 +411,63 @@ class LightCadencePanel extends LitElement {
     return request&&r&&r.instance_id===request.instance_id&&r.revision===request.revision&&JSON.stringify(request)===this.effectTemplateKey?r:undefined;
   }
   private reviewEffectTemplate(){const request=this.effectTemplateRequest;if(request&&!this.busy&&!this.pendingStart&&!this.pendingManual)void this.send(request);}
+  private async readLocalCandidates(e:Event){
+    const file=(e.target as HTMLInputElement).files?.[0],generation=++this.localFileGeneration;
+    this.localCandidates=undefined;this.localCandidateId="";this.localCandidateMessage="";
+    if(!file)return;
+    try{
+      const data=parseLocalCandidates(await file.text());
+      if(generation!==this.localFileGeneration)return;
+      this.localCandidates=data;
+      this.localCandidateMessage=data.shows.length+" inactive candidates loaded locally. Select one explicit participant list.";
+    }catch(error){if(generation===this.localFileGeneration)this.localCandidateMessage=error instanceof Error?error.message:"Invalid candidate file";}
+  }
+  private get boundLocalCandidate(){return this.localCandidates?bindLocalCandidate(this.localCandidates,this.localCandidateId,this.controlLights):undefined;}
+  private async prepareLocalTimeline(){
+    const candidate=this.boundLocalCandidate,s=this.snapshot,lib=s?.library;
+    if(!candidate?.ready||!s||!lib||lib.fault||!this.hass||!this.entry||!this.online||this.busy||this.pendingStart||this.pendingManual)return;
+    const generation=this.localFileGeneration,id=this.localCandidateId,epoch=++this.epoch;
+    const payload:EffectTemplateCommand={op:"effect_template_review",instance_id:s.instance_id,revision:lib.revision,devices:candidate.devices,effect:candidate.effect};
+    this.busy=true;this.refreshing=false;this.localCandidateMessage="Validating exact candidate with the engine…";
+    try{
+      const physical=this.catalog?.physical_output_enabled===true;
+      const state=await this.hass.callWS<Snapshot>({type:physical?"lightcadence/physical":"lightcadence/preview",entry_id:this.entry,payload});
+      if(epoch!==this.epoch)return;
+      const review=state.effect_template_review;
+      const current=this.boundLocalCandidate;
+      if(generation!==this.localFileGeneration||id!==this.localCandidateId||!current?.ready||
+         JSON.stringify(current.devices)!==JSON.stringify(candidate.devices)||
+         state.instance_id!==s.instance_id||state.library?.revision!==lib.revision||
+         review?.instance_id!==s.instance_id||review.revision!==lib.revision||!review.valid||
+         review.audio_selection_required||review.duration_seconds!==candidate.show.duration_s){
+        this.localCandidateMessage="Candidate rejected or changed; editor unchanged. "+(review?.reason??"Check binding and duration.");
+        return;
+      }
+      this.accept(state);
+      const e=candidate.effect,ids=candidate.devices;
+      const zones=lib.zones.filter(z=>z.devices.length===ids.length&&z.devices.every((v,i)=>v===ids[i]));
+      this.chosen=[...ids];this.selectedZone=zones.length===1?zones[0].id:"";this.zone=zones.length===1?zones[0].name:candidate.show.name;
+      this.selectedScene="";this.sceneName=candidate.show.name;this.loadedLibraryRevision=lib.revision;this.spatialPath="";this.effect="timeline";
+      this.period=e.period_seconds;this.brightness=e.brightness;this.effectColor=[...e.color];this.effectWidth=e.width;this.audioSource="";
+      this.layers=[];this.tracks=structuredClone(e.tracks);this.timing={...(e.tempo_map?{tempo_map:structuredClone(e.tempo_map)}:{}),...(e.markers?{markers:structuredClone(e.markers)}:{})};
+      this.timelineLoop=e.loop;this.timelineAutoEnd=e.auto_end??false;this.stopPolicy="restore";this.resetTimelineHistory();
+      this.effectTemplateReview=review;this.effectTemplateKey=JSON.stringify(this.effectTemplateRequest);
+      this.localCandidateMessage=review.compatibility?.clear===false?"Inactive timeline staged; declared compatibility blocks physical output.":"Inactive timeline staged — no start or save. Review the exact zone and save explicitly.";
+    }catch(error){if(epoch===this.epoch)this.localCandidateMessage="Candidate preparation failed — editor unchanged. "+explain(error);}
+    finally{if(epoch===this.epoch){this.busy=false;void this.refresh();}}
+  }
+  private renderLocalCandidates(locked:boolean){
+    const c=this.boundLocalCandidate;
+    return html`<details><summary>Import local inactive timeline candidates</summary>
+      <p>Open a local review JSON. Choose one explicit participant list; exact registry matches are proposed, never filtered or automatically saved. Replace the editor only after engine validation.</p>
+      <label>Local timeline review JSON<input aria-label="Local timeline review JSON" type="file" accept=".json,application/json" ?disabled=${locked} @change=${(e:Event)=>void this.readLocalCandidates(e)}></label>
+      ${this.localCandidates?html`<label>Timeline candidate<select aria-label="Timeline candidate" .value=${this.localCandidateId} ?disabled=${locked} @change=${(e:Event)=>this.localCandidateId=(e.target as HTMLSelectElement).value}><option value="">Select candidate explicitly</option>${this.localCandidates.shows.map(s=>html`<option value=${s.id}>${s.name} · ${s.devices.length} lights</option>`)}</select></label>`:nothing}
+      ${c?html`<p>${c.show.devices.length} lights · ${c.show.duration_s}s · ${c.show.effect.tracks.reduce((n,t)=>n+t.clips.length,0)} clips · ${c.show.loop?"Loop":"One-shot"} · Restore</p>
+        ${c.rows.map(r=>html`<p>${r.source.entity_id} → ${r.match?r.match.name+" · "+r.match.entity_id:"Unresolved or ambiguous — blocked"}</p>`)}
+        <button ?disabled=${locked||!c.ready} @click=${()=>void this.prepareLocalTimeline()}>Confirm exact matches and replace timeline editor</button>`:nothing}
+      ${this.localCandidateMessage?html`<p role="status">${this.localCandidateMessage}</p>`:nothing}
+    </details>`;
+  }
   private renderEffectTemplateReview(locked:boolean){
     const r=this.currentEffectTemplateReview;
     return html`<section aria-label="Prepared effect validation">
@@ -536,6 +599,7 @@ class LightCadencePanel extends LitElement {
             <h3>Lamps · ${this.chosen.length} selected</h3>
             ${this.relatedLights.size?html`<p>Related light entities are represented with their primary device on the floor, not as separate show targets.</p>`:nothing}
             ${this.controlLights.length?this.controlLights.map(l=>html`<label class="lamp"><input type="checkbox" .checked=${this.chosen.includes(l.id)} ?disabled=${formLocked||blocked.has(l.id)||(locked.has(l.id)&&!this.chosen.includes(l.id))} @change=${(e:Event)=>this.toggle(l.id,(e.target as HTMLInputElement).checked)}><span>${l.name}<small>${l.entity_id} · ${blocked.has(l.id)?"Recovery required":locked.has(l.id)?(physical?"In show":"In preview"):l.available?"Available":"Unavailable in HA"}</small><small>${observationLabel(l)}</small>${l.transport?html`<small>${l.transport.kind==="tuya_v35"?"Tuya LAN 3.5":l.transport.kind==="yeelight_tcp"?"Normal Yeelight TCP":"Chroma V2 UDP"} · ${l.transport.interval_seconds}s cadence${l.transport.white_kelvin!==undefined?` · White only ${l.transport.white_kelvin} K`:""}</small>`:nothing}</span></label>`):html`<p>No registered lights available.</p>`}
+            ${lib?this.renderLocalCandidates(libraryLocked):nothing}
             ${lib?this.renderEffectTemplateReview(libraryLocked):nothing}
             <button class="primary" ?disabled=${!this.online||this.busy||fault||this.chosen.some(id=>blocked.has(id))||(!this.pendingStart&&(!this.zone.trim()||!this.chosen.length||this.chosen.some(id=>locked.has(id))||!(this.period>0)||!this.validWhite()||(this.needsAudio()&&!sources.some(s=>s.id===this.audioSource))||(this.effect==="layered"&&!this.validLayers())||(this.effect==="timeline"&&!this.validTimeline())))} @click=${()=>this.start()}>${this.pendingStart?"Retry same start":simulated?"Start simulated show":physical?"Start hardware test":"Start preview"}</button>
             ${this.pendingStart&&!this.busy?html`<button @click=${()=>{this.pendingStart=undefined;this.status="Start retry cleared; refresh server state before a new start.";void this.refresh(true);this.requestUpdate();}}>Clear retry</button>`:nothing}

@@ -284,3 +284,30 @@ class AuthoredSceneTests(unittest.IsolatedAsyncioTestCase):
                 saved=(await response.json())["library"]["scene_drafts"][0]
             self.assertEqual(saved["scenes"][0],s)
             self.assertEqual(runtime.manager.snapshots(),())
+
+
+class PreparedMatrixImportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_prepared_unbound_preserves_original_and_edited_goals(self):
+        from copy import deepcopy
+        from engine.lightcadence_engine.scene_drafts import prepare_scene_draft
+        from engine.lightcadence_engine.runtime import PreviewRuntime
+        source=SceneDraftLibraryTests().source(3,2)
+        value=prepare_scene_draft(source,"Prepared")
+        value["scenes"][0]["targets"]["d0"]={"state":"off"}
+        original=deepcopy(value)
+        runtime=PreviewRuntime()
+        try:
+            body=dict(op="scene_draft_prepare",revision=0,document=value,name="Reviewed alternative")
+            result=runtime.command(body)["prepared_scene_draft"]
+            self.assertEqual(result,{**original,"name":"Reviewed alternative"})
+            self.assertEqual(value,original)
+            self.assertEqual(runtime.library.data["revision"],0)
+            self.assertEqual(runtime.manager.snapshots(),())
+            bad=deepcopy(value)
+            bad["devices"][0]["binding"]={"id":"untrusted","entity_id":"light.synthetic_0"}
+            with self.assertRaises(ValueError): runtime.command({**body,"document":bad})
+            bad=deepcopy(value)
+            del bad["scenes"][0]["targets"]["d1"]
+            with self.assertRaises(ValueError): runtime.command({**body,"document":bad})
+        finally:
+            await runtime.close()

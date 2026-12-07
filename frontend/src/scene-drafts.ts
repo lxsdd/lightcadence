@@ -127,8 +127,9 @@ export class LightCadenceSceneDrafts extends LitElement{
     if(this.disabled||this.dirty||!this.library||this.library.fault||!this.sourceText||!this.importName.trim())return;
     try{
       const data=uniqueJson(this.sourceText);
-      const document=Object.fromEntries(["schema","status","devices","native_scenes","scene_matrix"].map(k=>[k,data[k]]));
-      if(Array.isArray(data.devices))document.devices=data.devices.map((row:Record<string,unknown>)=>Object.fromEntries(["local_key","primary_entity_id","related_entity_ids","ha_registry_id"].map(k=>[k,row[k]])));
+      const prepared=Object.hasOwn(data,"source_schema");
+      const document=prepared?data:Object.fromEntries(["schema","status","devices","native_scenes","scene_matrix"].map(k=>[k,data[k]]));
+      if(!prepared&&Array.isArray(data.devices))document.devices=data.devices.map((row:Record<string,unknown>)=>Object.fromEntries(["local_key","primary_entity_id","related_entity_ids","ha_registry_id"].map(k=>[k,row[k]])));
       this.emit({op:"scene_draft_prepare",instance_id:this.instanceId,revision:this.library.revision,document,name:this.importName.trim()});
     }catch{this.message="Invalid JSON or duplicate source key. No draft saved.";}
   }
@@ -255,7 +256,7 @@ export class LightCadenceSceneDrafts extends LitElement{
   render(){
     const d=this.draft,s=this.scene,r=this.currentReview,locked=this.disabled||!this.current;
     return html`<details><summary>Private scene draft workspace</summary>
-      <p>Prepare a review-only handoff JSON. Only scene evidence is imported; no geometry, calibration measurements, safety limits, HA scene changes or device commands are inferred. Bind each source light explicitly; unresolved rows can be saved but not controlled.</p>
+      <p>Prepare a review-only handoff JSON or an already prepared unbound scene matrix. Only scene evidence is imported; no geometry, calibration measurements, safety limits, HA scene changes or device commands are inferred. Bind each source light explicitly; unresolved rows can be saved but not controlled.</p>
       <label>Saved inactive draft<select aria-label="Saved inactive draft" .value=${this.selectedId} ?disabled=${this.disabled||this.dirty} @change=${(e:Event)=>this.load((e.target as HTMLSelectElement).value)}><option value="">New draft</option>${(this.library?.scene_drafts??[]).map(x=>html`<option value=${x.id}>${x.name}</option>`)}</select></label>
       ${!this.privateReference?html`<details><summary>Create a new static scene</summary>
         <p>Choose exact registry lights. No current state is captured or assumed; all goals begin unchanged.</p>

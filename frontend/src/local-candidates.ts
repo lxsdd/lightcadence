@@ -39,7 +39,7 @@ export function parseLocalCandidates(raw:string):CandidateFile{
     for(const track of e.tracks){
       if(!record(track)||!uniqueStrings(track.devices)||!track.devices.every(k=>s.devices.includes(k))||
          !Array.isArray(track.clips)||!track.clips.length)fail("Explicit complete track masks required");
-      for(const k of track.devices)covered.add(k);
+      for(const k of track.devices!)covered.add(k);
     }
     if(covered.size!==s.devices.length)fail("Candidate masks do not cover the full participant list");
   }

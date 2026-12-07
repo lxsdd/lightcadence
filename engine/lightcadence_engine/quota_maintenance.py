@@ -51,7 +51,7 @@ from .sessions import Conflict
 
 MIN_RESTART_GAP_SECONDS=6*3600
 EXECUTION_SAMPLE_AGE_SECONDS=30
-FRESH_BOOT_MAX_SECONDS=180
+BOOT_AFTER_DISPATCH_MAX_SECONDS=180
 
 
 def _now(local_clock, require_window=False):
@@ -95,19 +95,24 @@ async def _verify(journal, adapter, device, record_id, channel, local_clock):
     attempt=journal.maintenance_record(device,record_id,"dispatch_uncertain")
     dispatched=journal.maintenance_history[device]["dispatched_at"]
     original=journal.maintenance_original(device,record_id)
-    # Independent fresh protocol state, not the restart provider's own claim.
-    observed=await adapter.observe()
     sample=await channel.read_uptime(adapter.profile)
     now=_now(local_clock)
     _raw_sample(adapter,sample,now)
     life=sample["uptime_seconds"]
-    # A missing/default-zero life must never prove a reboot. Require an
-    # actual positive fresh counter and boot epoch after persisted dispatch.
-    return (observed==original and sample["power"] is False
-            and sample["miio_did"]==attempt["baseline"]["miio_did"]
-            and 0<life<=FRESH_BOOT_MAX_SECONDS
-            and sample["observed_at"]>dispatched
-            and sample["observed_at"]-life>=dispatched)
+    # Bound the *boot epoch*, not the current uptime. After HA/engine
+    # downtime the same boot may be hours old. A much later unrelated power
+    # cycle must not be attributed to this attempt. This is compatible
+    # evidence of recovery, not proof of what caused the boot.
+    boot=sample["observed_at"]-life
+    if (sample["power"] is not False
+            or sample["miio_did"]!=attempt["baseline"]["miio_did"]
+            or life<=0 or not dispatched<=boot<=dispatched+BOOT_AFTER_DISPATCH_MAX_SECONDS):
+        return False
+    # Independent fresh protocol state, not the restart provider's own claim.
+    # Do not consume a LAN quota slot before evidence of a compatible boot.
+    observed=await adapter.observe()
+    _raw_sample(adapter,sample,_now(local_clock))
+    return observed==original
 
 
 async def execute_preventive(sessions, device, record_id, authority, local_clock):

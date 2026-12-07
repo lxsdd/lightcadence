@@ -170,8 +170,11 @@ async def quota_monitor_regression(hass):
     provider=SimpleNamespace(entry_id="synthetic-provider",runtime_data=object())
     calls=[]
     count=[1]
+    fail=[False]
     async def collector(_hass,_client):
         calls.append(True)
+        if fail[0]:
+            raise ValueError("synthetic stale review")
         return {"instance_id":"synthetic","provider_status":"diagnostic_only",
                 "fleet_plan":{"mode":"diagnostic_plan_only","automatic_restart_enabled":False,
                     "reviewed_at":int(time()),"window_open":False,"counts":{"preventive_due":count[0]},
@@ -199,6 +202,15 @@ async def quota_monitor_regression(hass):
         assert len(events)==2 and not events[-1]["automatic_restart_enabled"]
         provider.runtime_data=object()
         assert monitor.snapshot("synthetic")["status"]=="stale_review"
+        await monitor.review()
+        fail[0]=True
+        try:
+            await monitor.review()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("failed manual review accepted")
+        assert monitor.snapshot("synthetic")=={"status":"review_unavailable","automatic_restart_enabled":False}
     finally:
         await monitor.stop()
         remove()
@@ -217,7 +229,8 @@ async def maintenance_authority_regression(session):
     import struct
     from aiohttp.test_utils import TestServer
     from custom_components.lightcadence.client import EngineClient
-    from custom_components.lightcadence.maintenance_authority import run_authority,verified_miio_class,RawMiioChannel
+    from custom_components.lightcadence.maintenance_authority import (
+        run_authority,verified_miio_class,RawMiioChannel,guard_quiescence,GuardAuthority)
     from engine.lightcadence_engine.recovery import RecoveryJournal
 
     # Exercise strict original-client extension without copying or importing
@@ -306,6 +319,73 @@ async def maintenance_authority_regression(session):
         raise AssertionError("wrong firmware accepted")
     raw.fw=binding["firmware"]
     raw.calls.clear()
+    # The reviewed Guard's actual asyncio primitives are held, not a boolean
+    # assertion. Native isolation remains an independent context.
+    coordinator=SimpleNamespace(_lock=asyncio.Lock(),_parallel=asyncio.Semaphore(4),
+        _acting=False,last_update_success=True,settings=SimpleNamespace(prevent=False,repair=False))
+    current=[True]
+    native=[False]
+    created=[]
+    @asynccontextmanager
+    async def native_fence(expected):
+        assert expected==binding and not native[0]
+        native[0]=True
+        try:
+            yield
+        finally:
+            native[0]=False
+    def scoped_channel(expected):
+        assert native[0] and coordinator._lock.locked() and coordinator._parallel._value==0
+        created.append(True)
+        return RawMiioChannel(raw,expected,0x1234,lambda:clock[0].timestamp())
+    guarded=GuardAuthority(coordinator,lambda:current[0],native_fence,scoped_channel)
+    async with coordinator._lock:
+        try:
+            async with guarded.exclusive(binding):
+                raise AssertionError("foreign Guard restart not excluded")
+        except ValueError:
+            pass
+    async with coordinator._parallel:
+        try:
+            async with guarded.exclusive(binding):
+                raise AssertionError("foreign Guard poll not excluded")
+        except ValueError:
+            pass
+    assert not created and not raw.calls and not native[0]
+    queued=None
+    try:
+        async with guarded.exclusive(binding) as guarded_channel:
+            assert isinstance(guarded_channel,RawMiioChannel)
+            assert coordinator._lock.locked() and coordinator._parallel._value==0
+            queued=asyncio.create_task(coordinator._lock.acquire())
+            await asyncio.sleep(0)
+            assert not queued.done()
+        raise AssertionError("queued restart handback accepted")
+    except OSError:
+        pass
+    finally:
+        if queued is not None:
+            await queued
+            coordinator._lock.release()
+    assert not native[0] and coordinator._parallel._value==4 and not coordinator._lock.locked()
+    try:
+        async with guarded.exclusive(binding):
+            current[0]=False
+        raise AssertionError("provider replacement accepted")
+    except OSError:
+        pass
+    assert coordinator._parallel._value==4 and not native[0]
+    current[0]=True
+    assert not raw.calls
+    # A restart requires a fresh due/off observation inside this channel.
+    no_sample=RawMiioChannel(raw,binding,0x1234,lambda:clock[0].timestamp())
+    try:
+        await no_sample.restart(binding)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("unobserved restart accepted")
+    assert not raw.calls
     authority=SyntheticStatePort(["lamp"])
     authority.states["lamp"]=replace(authority.states["lamp"],power=False)
     authority.maintenance_did_matches=lambda p,did:did==0x1234

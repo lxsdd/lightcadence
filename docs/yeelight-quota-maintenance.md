@@ -190,3 +190,36 @@ entities, or treat an owner's boolean as proof of exclusivity. Production
 activation requires separately approved and tested per-device writer
 isolation with unchanged registry/Matter identities; OEM clients remain
 outside the local lease. No actual device activity is enabled by this block.
+
+
+## Architecture review and corrections — 8 December 2026
+
+Baseline: `0e635747a8cbc605a15dbf54388865209a861d6f`; exact engine-core
+run 47942028920 completed successfully, including original HA runtime;
+zero artifacts. This is a targeted end-to-end maintenance-path review,
+not a complete product/independent second-lane review.
+
+| Finding / original path | Severity | Reproduction / correction |
+| --- | --- | --- |
+| engine quota_maintenance._verify | High | A boot with uptime >180 s could never be reconciled, even with an unchanged original state after a longer HA outage. Bound the observed boot epoch to the persisted dispatch plus 180 s instead of the age of the boot; reject a later unrelated boot and skip LAN read when evidence cannot match. A compatible boot epoch is not proof of causation. |
+| HA maintenance_authority.run_authority | High | A second read before dispatch, or a release followed by a verified result without all phases, could be accepted. Enforce phase ordering and all mandatory messages; bind verified to the completed execute/reconcile path. |
+| HA maintenance_authority.RawMiioChannel.restart | High | Direct use without a fresh due/off raw observation could dispatch. Require the exact supported model/FW, fresh bound observation and due/off before the one attempt. |
+| HA quota_monitor.review | Medium | A failed manual refresh could leave the older cached positive plan visible until timeout. Invalidate the report/source on failure through the same review path. |
+| External Guard coordinator and HA native writer | High / OPEN | Guard 1.2.0 uses an asyncio Lock for restart and four semaphore slots for polling; actual guarded context now acquires both without waiting, refuses busy/replaced provider and competing queued restart on release. This is not a native Yeelight fence. |
+
+The GuardAuthority composes its real reviewed lock primitives with a separate
+native per-device context and scoped RawMiioChannel factory. It is not
+registered or activated in normal deployment; synthetic tests exercise
+acquire/exit, busy refusal, pending foreign restart and replacement without
+reading credentials or issuing device I/O. Original Guard license at pinned
+SHA is MIT; no copied provider implementation. The lock protects only the
+reviewed coordinator instance; native HA and OEM writers are outside it.
+A queued foreign restart is not cancelled by LightCadence, and cannot be
+silently treated as an uncontested handback. Actual protected provider and
+native writer fence remain OPEN. The native HA 2026.11.2 source lacks a
+supported per-device drain/lease hook in its reviewed unload/update path.
+No Core monkeypatch, registry migration, network privilege, host firewall
+or new daemon is introduced. A production fence needs a separately approved
+solution and real scoped acceptance. Performance NOT_MEASURED: no comparable
+physical devices or host traffic in CI; the negative boot cases assert
+absence of the independent LAN read rather than a latency improvement.

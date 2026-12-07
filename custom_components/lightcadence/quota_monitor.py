@@ -118,7 +118,7 @@ class QuotaMonitor:
             return
         try:
             await self.review()
-        except (EngineError,ValueError,TypeError,KeyError,AttributeError):
+        except (EngineError,ValueError,TypeError,KeyError,AttributeError,OSError):
             self.report=None
             self.status="review_unavailable"
             self._emit(("review_unavailable",),{"status":"review_unavailable","automatic_restart_enabled":False})
@@ -134,12 +134,22 @@ class QuotaMonitor:
             if self.closed:
                 raise EngineError("maintenance_monitor_unloaded")
             source=self._provider_identity()
-            result=await self.collector(self.hass,self.client)
-            if self.closed or source!=self._provider_identity():
-                raise EngineError("maintenance_provider_changed")
-            plan=result["fleet_plan"]
-            if plan.get("automatic_restart_enabled") is not False:
-                raise ValueError("unexpected maintenance action")
+            try:
+                result=await self.collector(self.hass,self.client)
+                if self.closed or source!=self._provider_identity():
+                    raise EngineError("maintenance_provider_changed")
+                plan=result["fleet_plan"]
+                if plan.get("automatic_restart_enabled") is not False:
+                    raise ValueError("unexpected maintenance action")
+            except (EngineError,ValueError,TypeError,KeyError,AttributeError,OSError):
+                # Manual and scheduled review share the same invalidation.
+                # A failed fresh review must not keep presenting an older
+                # positive diagnostic as current.
+                self.report=None
+                self._source=None
+                self.status="review_unavailable"
+                self._emit(("review_unavailable",),{"status":self.status,"automatic_restart_enabled":False})
+                raise
             self.report=result
             self._source=source
             self.status=result["provider_status"]

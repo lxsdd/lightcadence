@@ -387,11 +387,20 @@ class EnrollmentTests(unittest.IsolatedAsyncioTestCase):
                 await self.runtime.manual_off("lamp")
             now[0]+=timedelta(seconds=20)
             a.life=0
+            reads=len(self.state.reads)
             self.assertEqual(await self.runtime.reconcile_preventive_maintenance("lamp",record,a,lambda:now[0]),"unconfirmed")
+            self.assertEqual(len(self.state.reads),reads)
             a.life=5
             self.state.states["lamp"]=CHANGED
             self.assertEqual(await self.runtime.reconcile_preventive_maintenance("lamp",record,a,lambda:now[0]),"unconfirmed")
             self.state.states["lamp"]=replace(ORIGINAL,power=False)
+            # Recover after a realistic two-hour HA outage. A new boot just
+            # before this review cannot stand in for the recorded attempt.
+            now[0]+=timedelta(hours=2)
+            reads=len(self.state.reads)
+            self.assertEqual(await self.runtime.reconcile_preventive_maintenance("lamp",record,a,lambda:now[0]),"unconfirmed")
+            self.assertEqual(len(self.state.reads),reads)
+            a.life=7205
             self.assertEqual(await self.runtime.reconcile_preventive_maintenance("lamp",record,a,lambda:now[0]),"verified")
             self.assertEqual(a.calls,1)
             self.assertEqual(journal.maintenance_snapshot(),[])

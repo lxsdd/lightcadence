@@ -91,7 +91,12 @@ await test("original panel and engine synthetic end-to-end workspace",async()=>{
   assert.equal(await reopened.getByLabel("Effect",{exact:true}).inputValue(),"timeline");
   await reopened.getByRole("button",{name:"Clip 1: pulse · 0 s",exact:true}).waitFor();
   await reopened.getByRole("button",{name:"Clip 1: pulse · 0 s",exact:true}).click();
-  await reopened.getByRole("heading",{name:"Clip inspector · 1/1",exact:true}).waitFor();
+  // The earlier matrix import determines the track index; do not assume that
+  // the unique pulse clip occupies track 1. Capture the actual selected clip.
+  const inspector=reopened.getByRole("heading",{name:/^Clip inspector · \d+\/\d+$/});
+  await inspector.waitFor();
+  const previousInspector=await inspector.innerText();
+  assert.equal(await reopened.getByLabel("Clip effect",{exact:true}).inputValue(),"pulse");
   // Public synthetic stress fixture: 104 authored clips, exact two-lamp masks,
   // full 900 s duration and explicit 300/360 s cue boundaries. No owner data.
   const tracks=Array.from({length:4},(_,i)=>({name:"Synthetic track "+i,devices:[i%2?"second":"first"],
@@ -111,7 +116,9 @@ await test("original panel and engine synthetic end-to-end workspace",async()=>{
   await click(reopened,"Confirm exact matches and replace timeline editor");
   await reopened.getByText("Candidate rejected or changed; editor unchanged.",{exact:false}).waitFor();
   assert.equal(await reopened.getByLabel("Scene name",{exact:true}).inputValue(),"Synthetic colour study timeline");
-  await reopened.getByRole("heading",{name:"Clip inspector · 1/1",exact:true}).waitFor();
+  await inspector.waitFor();
+  assert.equal(await inspector.innerText(),previousInspector);
+  assert.equal(await reopened.getByLabel("Clip effect",{exact:true}).inputValue(),"pulse");
   await choose(reopened,"Timeline candidate","large");
   await click(reopened,"Confirm exact matches and replace timeline editor");
   await reopened.getByText("Inactive timeline staged — no start or save. Review the exact zone and save explicitly.",{exact:true}).waitFor();

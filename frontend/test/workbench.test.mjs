@@ -96,12 +96,14 @@ await test("original panel and engine synthetic end-to-end workspace",async()=>{
   const inspector=reopened.getByRole("heading",{name:/^Clip inspector · \d+\/\d+$/});
   await inspector.waitFor();
   const previousInspector=await inspector.innerText();
+  const selectedKind=await reopened.evaluate(()=>{const t=document.querySelector("lightcadence-panel").shadowRoot.querySelector("lightcadence-timeline");const [i,j]=t.selected.split("/").map(Number);return t.tracks[i].clips[j].layer.effect.kind;});
+  assert.equal(selectedKind,"pulse");
   assert.equal(await reopened.getByLabel("Clip effect",{exact:true}).inputValue(),"pulse");
   // Public synthetic stress fixture: 104 authored clips, exact two-lamp masks,
   // full 900 s duration and explicit 300/360 s cue boundaries. No owner data.
   const tracks=Array.from({length:4},(_,i)=>({name:"Synthetic track "+i,devices:[i%2?"second":"first"],
     clips:Array.from({length:26},(_,j)=>({start:j*30,duration:j===25?150:30,fade_in:0,fade_out:0,
-      layer:{effect:{kind:"static",period_seconds:4,brightness:.5,color:[1,.5,.1],width:.25},opacity:1,blend:"over"},
+      layer:{effect:{kind:"static",period_seconds:4,brightness:.5,color:[1,.5,.1],width:.25},opacity:1,blend:j===25?"max":"over"},
       keyframes:[{time:0,value:.25,curve:"linear"},{time:j===25?150:30,value:.5,curve:"smooth"}]}))}));
   const effect={kind:"timeline",period_seconds:4,brightness:1,color:[1,1,1],width:.25,loop:false,auto_end:true,
     markers:[{time:300,name:"Synthetic cue begins"},{time:360,name:"Synthetic cue ends"}],tracks};
@@ -147,6 +149,13 @@ await test("original panel and engine synthetic end-to-end workspace",async()=>{
   assert.deepEqual(await readTimeline(largeMobile),expectedTimeline);
   await largeMobile.getByRole("button",{name:"Move clip 4/26",exact:true}).click();
   assert.equal(await largeMobile.getByLabel("Clip duration",{exact:true}).inputValue(),"150");
+  assert.equal(await largeMobile.getByLabel("Clip blend",{exact:true}).inputValue(),"max");
+  assert.equal(await largeMobile.getByLabel("Key 2 curve",{exact:true}).inputValue(),"smooth");
+  await largeMobile.getByRole("button",{name:"Move clip 4/25",exact:true}).click();
+  assert.equal(await largeMobile.getByLabel("Clip blend",{exact:true}).inputValue(),"over");
+  await largeMobile.getByRole("button",{name:"Move clip 4/26",exact:true}).click();
+  assert.equal(await largeMobile.getByLabel("Clip blend",{exact:true}).inputValue(),"max");
+  assert.deepEqual(await readTimeline(largeMobile),expectedTimeline);
   assert.equal(await largeMobile.getByLabel("Timeline end action",{exact:true}).inputValue(),"stop");
   assert.equal(await largeMobile.evaluate(()=>{const p=document.querySelector("lightcadence-panel");return p.shadowRoot.querySelector("main").scrollWidth<=p.clientWidth+1;}),true);
   await largeMobile.getByText("No active shows.",{exact:false}).waitFor();

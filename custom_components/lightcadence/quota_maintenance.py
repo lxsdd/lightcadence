@@ -32,7 +32,9 @@ def collect_samples(state, registry, config_entries, coordinator, now):
     settings = getattr(coordinator,"settings",None)
     if getattr(settings,"prevent",None) is not False or getattr(settings,"repair",None) is not False:
         mode = "autonomous_restart_enabled_or_unknown"
-    elif getattr(coordinator,"_acting",None) is not False:
+    elif (getattr(coordinator,"_acting",None) is not False
+            or not callable(getattr(getattr(coordinator,"_lock",None),"locked",None))
+            or coordinator._lock.locked() is not False):
         mode = "restart_activity_unknown_or_active"
     # The reviewed source mutates shared BulbState records, setting checked
     # before awaiting miIO. Only examine them with all four original polling
@@ -87,6 +89,12 @@ def collect_samples(state, registry, config_entries, coordinator, now):
             continue
         if not 0 <= checked_at <= now:
             rows[device] = "provider_clock_invalid"
+            continue
+        last_restart=getattr(record,"last_restart",None)
+        if last_restart is not None and (not isinstance(last_restart,datetime)
+                or last_restart.tzinfo is None or last_restart.utcoffset() is None
+                or last_restart>=checked):
+            rows[device]="provider_restart_after_observation"
             continue
         samples[device] = {"ha_registry_id":device,"model":model,"firmware":firmware,
                            "miio_did":did,"uptime_seconds":life,"observed_at":int(checked_at)}

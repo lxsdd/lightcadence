@@ -99,3 +99,29 @@ treats missing life as zero in its restart check; never accept that as verified
 recovery. A cooperating exclusive external writer, fresh identity-bound uptime,
 confirmed power/colour and budgeted LAN readback remain necessary before
 automatic preventive maintenance.
+
+## Internal preventive execution transaction (not enabled in HA or deployment)
+
+The original physical session manager now has an internal executor and a
+read-only reconciliation path. The injected authority must provide an actual
+exclusive writer context and fresh authenticated raw miIO observations. No
+such production provider is wired and no HTTP/WS reboot operation exists.
+The executor requires matching Color4 2.1.7_0039, positive due uptime below
+rollover, off state in both native LAN and miIO, fresh observations, an
+explicit timezone-aware 03:00–05:00 window and no other active local operation
+at dispatch. It persists dispatch_uncertain and the original complete native
+state before one possible restart. History shares the recovery lock and
+atomic journal (v3); it blocks repeat attempts within six hours, including
+across restart. Older engines reject v3 even after a verified attempt; any
+future downgrade with such history needs explicit offline reconciliation.
+
+Lost reply, cancellation or disagreement retain the hold. Reconciliation
+cannot dispatch again. Only fresh positive raw uptime with a boot epoch at
+or after the recorded dispatch and an independent identical LAN state can
+clear the hold, after successful exit from the exclusive writer context.
+No automatic power/colour restoration or retry is attempted. These timing
+thresholds are conservative software policies, not hardware proof. The
+current external Guard cache is not the execution authority; the adapter
+also rejects its manual restart lock and observations superseded by a
+restart. An actual cooperating HA-owned executor, hardware and security
+qualification and owner approval remain necessary before activation.

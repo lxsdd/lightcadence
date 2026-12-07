@@ -89,10 +89,10 @@ def quota_cache_regression():
     registry={"light.a":N(id="a",domain="light",platform="yeelight",disabled=False,hidden=False,config_entry_id="entry")}
     config=N(async_get_entry=lambda key:native if key=="entry" else None)
     row=N(did=0x1234,reachable=True,model="yeelink.light.color4",firmware="2.1.7_0039",
-          checked=datetime.fromtimestamp(now-30,timezone.utc),life_s=45*86400)
+          checked=datetime.fromtimestamp(now-30,timezone.utc),life_s=45*86400,last_restart=None)
     records={0x1234:row}
     provider=N(data=records,_states=records,settings=N(prevent=False,repair=False),
-               _acting=False,last_update_success=True,_parallel=N(_value=4))
+               _acting=False,last_update_success=True,_parallel=N(_value=4),_lock=N(locked=lambda:False))
     def collect(at=now):
         return collect_samples(state,registry,config,provider,at)
     mode,rows,samples=collect()
@@ -104,6 +104,8 @@ def quota_cache_regression():
         (provider.settings,"prevent",True,"autonomous_restart_enabled_or_unknown"),
         (provider.settings,"repair",True,"autonomous_restart_enabled_or_unknown"),
         (provider,"_acting",True,"restart_activity_unknown_or_active"),
+        (provider._lock,"locked",lambda:True,"restart_activity_unknown_or_active"),
+        (provider,"_lock",None,"restart_activity_unknown_or_active"),
         (provider._parallel,"_value",3,"provider_poll_active_or_unknown"),
         (provider,"last_update_success",False,"provider_cache_unavailable"),
         (native,"unique_id","0x99","native_identity_ambiguous"),
@@ -112,6 +114,7 @@ def quota_cache_regression():
         (row,"model","another","provider_model_or_firmware_mismatch"),
         (row,"firmware","other","provider_model_or_firmware_mismatch"),
         (row,"life_s",True,"provider_uptime_unknown"),
+        (row,"last_restart",datetime.fromtimestamp(now-20,timezone.utc),"provider_restart_after_observation"),
         (row,"checked",datetime.fromtimestamp(now+1,timezone.utc),"provider_clock_invalid"),
         (row,"checked",datetime.fromtimestamp(now),"provider_uptime_unknown")):
         old=getattr(obj,attr)

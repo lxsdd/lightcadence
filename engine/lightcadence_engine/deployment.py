@@ -188,7 +188,9 @@ def check_local_configuration(env):
     journal = check_directory(journal_dir, "recovery.lock")
     if library is not None and os.path.samefile(journal, library):
         raise ValueError("journal and library must be separate directories")
-    records, maintenance = RecoveryJournal.read_document(journal / "recovery-v1.json")
+    records, maintenance, history = RecoveryJournal.read_document(journal / "recovery-v1.json")
+    if history:
+        result.update(maintenance_history_records=len(history), unmatched_maintenance_history=sum(keys.get(device)!=row["binding"] for device,row in history.items()))
     if maintenance:
         result.update(maintenance_reservations=len(maintenance),
                       unmatched_maintenance_reservations=sum(keys.get(device)!=row["binding"] for device,row in maintenance.items()))

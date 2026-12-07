@@ -239,7 +239,19 @@ class PhysicalSessions:
         if (not isinstance(device,str) or not isinstance(record_id,str)
                 or not self.maintenance_supported(device)):
             raise SessionError("invalid maintenance cancellation")
+        if device in self._reserved:
+            raise Conflict({device:"maintenance_operation_pending"})
         self.journal.cancel_unused_maintenance(device,record_id,no_restart_attempted)
+
+    async def execute_preventive_maintenance(self, device, record_id, authority, local_clock):
+        """Internal transaction; no production provider or HTTP dispatch is wired."""
+        from .quota_maintenance import execute_preventive
+        return await execute_preventive(self,device,record_id,authority,local_clock)
+
+    async def reconcile_preventive_maintenance(self, device, record_id, authority, local_clock):
+        """Independent readback only, never replays a restart."""
+        from .quota_maintenance import reconcile_preventive
+        return await reconcile_preventive(self,device,record_id,authority,local_clock)
 
     async def start(self, request_id, zone_id, devices, effect, policy=StopPolicy.RESTORE,
                     positions=None, *, comparison=None, reference=None, comparison_alt=None, timeline_start=None):

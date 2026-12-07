@@ -258,6 +258,87 @@ class EnrollmentTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.runtime._adapters["lamp"].transport.close)
         return journal
 
+    async def test_preventive_attempt_persisted_before_dispatch_and_reconcile(self):
+        from contextlib import asynccontextmanager
+        from datetime import datetime,timezone,timedelta
+        from engine.lightcadence_engine.quota_maintenance import PREVENTIVE_SECONDS
+        now=[datetime(2026,1,1,4,0,tzinfo=timezone.utc)]
+        profile=replace(self.p,model="color4",firmware="2.1.7_0039")
+        self.state.maintenance_did_matches=lambda p,did:did==0x1234
+        self.state.states["lamp"]=replace(ORIGINAL,power=False)
+        owner=self
+        class Authority:
+            calls=0
+            life=PREVENTIVE_SECONDS
+            fail=True
+            in_lease=False
+            @asynccontextmanager
+            async def exclusive(self,p):
+                assert not self.in_lease
+                self.in_lease=True
+                try:
+                    yield self
+                finally:
+                    self.in_lease=False
+            async def read_uptime(self,p):
+                assert self.in_lease
+                return {"miio_did":0x1234,"model":p.model,"firmware":p.firmware,
+                        "ha_registry_id":p.ha_registry_id,"power":False,
+                        "observed_at":int(now[0].timestamp()),"uptime_seconds":self.life}
+            async def restart(self,p):
+                assert self.in_lease
+                self.calls+=1
+                disk=json.loads((Path(directory)/"recovery-v1.json").read_text())
+                assert disk["schema_version"]==3
+                assert disk["maintenance"]["lamp"]["phase"]=="dispatch_uncertain"
+                assert disk["maintenance_history"]["lamp"]["outcome"]=="uncertain"
+                if self.fail:
+                    raise TimeoutError("synthetic lost reply")
+                now[0]+=timedelta(seconds=10)
+                self.life=5
+        a=Authority()
+        with tempfile.TemporaryDirectory() as directory:
+            journal=RecoveryJournal(directory,{"lamp":"binding"})
+            self.runtime=PhysicalSessions([profile],self.state,enabled=True,journal=journal)
+            record=self.runtime.reserve_maintenance("lamp")
+            with self.assertRaises(ValueError):
+                await self.runtime.execute_preventive_maintenance("lamp",record,a,lambda:now[0]+timedelta(hours=3))
+            self.assertEqual(a.calls,0)
+            with self.assertRaises(TimeoutError):
+                await self.runtime.execute_preventive_maintenance("lamp",record,a,lambda:now[0])
+            self.assertEqual(a.calls,1)
+            await self.runtime.close()
+            journal=RecoveryJournal(directory,{"lamp":"binding"})
+            self.runtime=PhysicalSessions([profile],self.state,enabled=True,journal=journal)
+            with self.assertRaises(ValueError):
+                self.runtime.cancel_unused_maintenance("lamp",record,True)
+            with self.assertRaises(ValueError):
+                await self.runtime.execute_preventive_maintenance("lamp",record,a,lambda:now[0])
+            with self.assertRaises(Conflict):
+                await self.runtime.manual_off("lamp")
+            now[0]+=timedelta(seconds=20)
+            a.life=0
+            self.assertEqual(await self.runtime.reconcile_preventive_maintenance("lamp",record,a,lambda:now[0]),"unconfirmed")
+            a.life=5
+            self.state.states["lamp"]=CHANGED
+            self.assertEqual(await self.runtime.reconcile_preventive_maintenance("lamp",record,a,lambda:now[0]),"unconfirmed")
+            self.state.states["lamp"]=replace(ORIGINAL,power=False)
+            self.assertEqual(await self.runtime.reconcile_preventive_maintenance("lamp",record,a,lambda:now[0]),"verified")
+            self.assertEqual(a.calls,1)
+            self.assertEqual(journal.maintenance_snapshot(),[])
+            self.assertEqual(journal.maintenance_history["lamp"]["outcome"],"verified")
+            await self.runtime.close()
+            journal=RecoveryJournal(directory,{"lamp":"binding"})
+            self.runtime=PhysicalSessions([profile],self.state,enabled=True,journal=journal)
+            record=self.runtime.reserve_maintenance("lamp")
+            a.life=PREVENTIVE_SECONDS
+            with self.assertRaises(ValueError):
+                await self.runtime.execute_preventive_maintenance("lamp",record,a,lambda:now[0])
+            self.assertEqual(a.calls,1)
+            self.runtime.cancel_unused_maintenance("lamp",record,True)
+            self.assertEqual(self.state.writes,[])
+            await self.runtime.close()
+
     async def test_maintenance_reservation_durable_exclusion(self):
         with tempfile.TemporaryDirectory() as directory:
             self.state.maintenance_did_matches=lambda p,did:True

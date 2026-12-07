@@ -42,3 +42,113 @@ def review_uptime(profile, sample, now):
     else:
         result["uptime_status"] = "reported_below_preventive_threshold"
     return result
+
+# Internal execution contract. No production transport is configured here.
+# The injected authority must hold an actual exclusive external writer lease
+# and return fresh authenticated raw miIO observations, NOT Guard cache rows.
+from datetime import datetime
+from .sessions import Conflict
+
+MIN_RESTART_GAP_SECONDS=6*3600
+EXECUTION_SAMPLE_AGE_SECONDS=30
+FRESH_BOOT_MAX_SECONDS=180
+
+
+def _now(local_clock, require_window=False):
+    dt=local_clock()
+    if not isinstance(dt,datetime) or dt.tzinfo is None or dt.utcoffset() is None:
+        raise ValueError("explicit local timezone required")
+    if require_window and not 3<=dt.hour<5:
+        raise ValueError("outside preventive maintenance window")
+    now=int(dt.timestamp())
+    if not 0<=now<=2**53-1:
+        raise ValueError("invalid maintenance clock")
+    return now
+
+
+def _raw_sample(adapter, sample, now):
+    p=adapter.profile
+    expected={"miio_did","model","firmware","ha_registry_id","uptime_seconds","observed_at","power"}
+    if (not isinstance(sample,dict) or set(sample)!=expected
+            or type(sample["miio_did"]) is not int
+            or not adapter.state_port.maintenance_did_matches(p,sample["miio_did"])
+            or type(sample["power"]) is not bool):
+        raise ValueError("unbound raw maintenance observation")
+    evidence={k:v for k,v in sample.items() if k not in ("miio_did","power")}
+    review=review_uptime(p,evidence,now)
+    if review["sample_age_seconds"]>EXECUTION_SAMPLE_AGE_SECONDS:
+        raise ValueError("raw maintenance observation stale")
+    return review
+
+
+def _admit(sessions, device, record_id, phase):
+    if not isinstance(device,str) or not sessions.maintenance_supported(device):
+        raise ValueError("maintenance unsupported")
+    journal=sessions.journal
+    journal.maintenance_record(device,record_id,phase)
+    if device in sessions._reserved or sessions.manager.owner(device) is not None:
+        raise Conflict({device:"maintenance_operation_pending"})
+    return journal,sessions._adapters[device]
+
+
+async def _verify(journal, adapter, device, record_id, channel, local_clock):
+    attempt=journal.maintenance_record(device,record_id,"dispatch_uncertain")
+    dispatched=journal.maintenance_history[device]["dispatched_at"]
+    original=journal.maintenance_original(device,record_id)
+    # Independent fresh protocol state, not the restart provider's own claim.
+    observed=await adapter.observe()
+    sample=await channel.read_uptime(adapter.profile)
+    now=_now(local_clock)
+    _raw_sample(adapter,sample,now)
+    life=sample["uptime_seconds"]
+    # A missing/default-zero life must never prove a reboot. Require an
+    # actual positive fresh counter and boot epoch after persisted dispatch.
+    return (observed==original and sample["power"] is False
+            and sample["miio_did"]==attempt["baseline"]["miio_did"]
+            and 0<life<=FRESH_BOOT_MAX_SECONDS
+            and sample["observed_at"]>dispatched
+            and sample["observed_at"]-life>=dispatched)
+
+
+async def execute_preventive(sessions, device, record_id, authority, local_clock):
+    journal,adapter=_admit(sessions,device,record_id,"reserved_no_dispatch")
+    _now(local_clock,True)
+    if (adapter.profile.model,adapter.profile.firmware)!=RESEARCH_PROFILE:
+        raise ValueError("preventive firmware policy unestablished")
+    sessions._reserved.add(device)
+    try:
+        # External exclusivity is an adapter capability, not a caller boolean.
+        # No implementation of this authority is installed in this revision.
+        async with authority.exclusive(adapter.profile) as channel:
+            original=await adapter.observe()
+            sample=await channel.read_uptime(adapter.profile)
+            now=_now(local_clock,True)
+            status=_raw_sample(adapter,sample,now)
+            if original.power or sample["power"] is not False or status["uptime_status"]!="reported_maintenance_due":
+                raise ValueError("preventive maintenance requires fresh due and off state")
+            if (sessions._reserved-{device} or
+                    any(sessions.manager.owner(d) is not None for d in sessions._adapters)):
+                raise Conflict({device:"local_show_or_operation_active"})
+            baseline={k:sample[k] for k in ("miio_did","uptime_seconds","observed_at")}
+            journal.begin_maintenance_attempt(device,record_id,baseline,original,now)
+            # One possible dispatch, never repeat on any exception or timeout.
+            await channel.restart(adapter.profile)
+            verified=await _verify(journal,adapter,device,record_id,channel,local_clock)
+        if verified:
+            journal.finish_verified_maintenance(device,record_id)
+        return "verified" if verified else "unconfirmed"
+    finally:
+        sessions._reserved.discard(device)
+
+
+async def reconcile_preventive(sessions, device, record_id, authority, local_clock):
+    journal,adapter=_admit(sessions,device,record_id,"dispatch_uncertain")
+    sessions._reserved.add(device)
+    try:
+        async with authority.exclusive(adapter.profile) as channel:
+            verified=await _verify(journal,adapter,device,record_id,channel,local_clock)
+        if verified:
+            journal.finish_verified_maintenance(device,record_id)
+        return "verified" if verified else "unconfirmed"
+    finally:
+        sessions._reserved.discard(device)

@@ -125,11 +125,92 @@ def quota_cache_regression():
     for value in (True,None,-1,0,2**32,"0x100000000"," 1","1.0","",[], "0x0"):
         assert parse_did(value) is None
     assert parse_did("0x00001234")==4660
-    print("PASS_QUOTA_GUARD_CACHE_BINDING_AND_POLL_FENCES")
+    from custom_components.lightcadence.quota_maintenance import build_fleet_plan
+    from datetime import timedelta
+    def evidence(status,life,age=20,source="provider_did_matched_reported"):
+        return {"uptime_status":status,"reported_uptime_seconds":life,"sample_age_seconds":age,
+                "sample_source":source,"provider_status":"provider_reported",
+                "reboot_authorized":False,"maintenance_blockers":["restart_not_authorized"]}
+    rows={"first":evidence("reported_maintenance_due",49*86400),
+          "second":evidence("reported_maintenance_due",45*86400),
+          "overflow":evidence("reported_overflow_window",4294968),
+          "stale":evidence("stale",49*86400,901),
+          "forged":evidence("reported_maintenance_due",49*86400,20,"caller_reported"),
+          "low":evidence("reported_below_preventive_threshold",1),
+          "other":evidence("risk_unestablished",123)}
+    result={"quota_maintenance_review":{"automatic_restart_enabled":False,"devices":rows},
+            "maintenance_holds":[{"device_id":"first"}],
+            "maintenance_attempts":[{"device_id":"second","binding_matches":True,
+                                     "outcome":"verified","dispatched_at":now-60}]}
+    clock=datetime.fromtimestamp(now,timezone.utc).replace(hour=4)
+    facts={"first":{"reported_power":"off","native_ha_entry_loaded":True},"second":{"reported_power":"on"}}
+    plan=build_fleet_plan(result,facts,clock)
+    assert plan["preventive_review_order"]==["first","second"],plan
+    assert plan["overflow_attention"]==["overflow"] and plan["counts"]["unknown"]==2,plan
+    assert plan["window_open"] and not plan["automatic_restart_enabled"]
+    assert "native_ha_writer_loaded" in plan["devices"]["first"]["blockers"]
+    assert "external_guard_manual_path_unfenced" in plan["devices"]["first"]["blockers"]
+    assert "another_or_existing_maintenance_hold" in plan["devices"]["first"]["blockers"]
+    assert "maintenance_history_unresolved_or_cooldown" in plan["devices"]["second"]["blockers"]
+    assert "cached_power_not_off" in plan["devices"]["second"]["blockers"]
+    assert not build_fleet_plan(result,facts,clock+timedelta(hours=2))["window_open"]
+    assert plan["devices"]["stale"]["seconds_until_rollover_if_continuous"] is None
+    print("PASS_QUOTA_GUARD_CACHE_BINDING_AND_POLL_FENCES_AND_FLEET_PLAN")
+
+
+async def quota_monitor_regression(hass):
+    from custom_components.lightcadence.quota_monitor import QuotaMonitor,EVENT
+    from time import time
+    events=[]
+    arrived=asyncio.Event()
+    def listener(event):
+        events.append(event.data)
+        arrived.set()
+    remove=hass.bus.async_listen(EVENT,listener)
+    provider=SimpleNamespace(entry_id="synthetic-provider",runtime_data=object())
+    calls=[]
+    count=[1]
+    async def collector(_hass,_client):
+        calls.append(True)
+        return {"instance_id":"synthetic","provider_status":"diagnostic_only",
+                "fleet_plan":{"mode":"diagnostic_plan_only","automatic_restart_enabled":False,
+                    "reviewed_at":int(time()),"window_open":False,"counts":{"preventive_due":count[0]},
+                    "preventive_review_order":["synthetic"] if count[0] else [],
+                    "overflow_attention":[],"devices":{}}}
+    monitor=QuotaMonitor(hass,object(),collector)
+    monitor._provider=lambda:provider
+    try:
+        monitor.start()
+        monitor.request()
+        monitor.request()
+        async with asyncio.timeout(5):
+            await arrived.wait()
+        assert len(calls)==1 and len(events)==1,(calls,events)
+        assert monitor.snapshot("synthetic")["fleet_plan"]["counts"]["preventive_due"]==1
+        assert monitor.snapshot("old")["status"]=="stale_review"
+        await monitor.review()
+        await hass.async_block_till_done()
+        assert len(events)==1
+        count[0]=0
+        arrived.clear()
+        await monitor.review()
+        async with asyncio.timeout(5):
+            await arrived.wait()
+        assert len(events)==2 and not events[-1]["automatic_restart_enabled"]
+        provider.runtime_data=object()
+        assert monitor.snapshot("synthetic")["status"]=="stale_review"
+    finally:
+        await monitor.stop()
+        remove()
+    assert monitor.closed and monitor._interval is None and monitor._delay is None
+    monitor.request()
+    assert monitor._delay is None
+    print("PASS_NATIVE_QUOTA_MONITOR_COALESCING_AND_UNLOAD")
 
 
 async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, b):
     quota_cache_regression()
+    await quota_monitor_regression(hass)
     # Real HA WebSocket/config flow, original physical runtime, loopback peers,
     # synthetic state authority only. No real HA light platform or hardware.
     await hass.config_entries.async_remove(old_entry)
@@ -207,8 +288,10 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             review = await command(review_ws,1,"lightcadence/quota_maintenance",entry_id=entry_id)
             assert review["success"] and review["result"]["provider_status"]=="provider_not_loaded",review
             assert review["result"]["quota_maintenance_review"]["automatic_restart_enabled"] is False
+            assert review["result"]["fleet_plan"]["mode"]=="diagnostic_plan_only"
             service_review = await hass.services.async_call("lightcadence","review_quota_maintenance",{},blocking=True,return_response=True)
             assert service_review["provider_status"]=="provider_not_loaded",service_review
+            assert service_review["fleet_plan"]["automatic_restart_enabled"] is False
             from engine.lightcadence_engine.recovery import RecoveryJournal
             with tempfile.TemporaryDirectory() as hold_dir:
                 journal=RecoveryJournal(hold_dir,{a.id:"synthetic-a",b.id:"synthetic-b"})
@@ -229,6 +312,8 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
                     del authority.maintenance_did_matches
                     runtime.physical.journal=None
                     journal.close()
+            snapshot=await command(review_ws,5,"lightcadence/state",entry_id=entry_id)
+            assert snapshot["success"] and snapshot["result"]["quota_monitor"]["status"]=="provider_not_loaded",snapshot
             assert not fixture.chroma_messages and not authority.writes
         async with await auth(session, admin) as ws:
             cat = await command(ws, 1, "lightcadence/catalog")

@@ -43,6 +43,9 @@ async def async_setup_entry(hass, entry):
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = client
     if client.physical:
         await hass.config_entries.async_forward_entry_setups(entry, ["switch"])
+        from .quota_monitor import QuotaMonitor
+        client.quota_monitor=QuotaMonitor(hass,client)
+        client.quota_monitor.start()
     return True
 
 
@@ -50,6 +53,9 @@ async def async_unload_entry(hass, entry):
     if entry.data.get(CONF_PHYSICAL, False):
         if not await hass.config_entries.async_unload_platforms(entry, ["switch"]):
             return False
+    client=hass.data.get(DOMAIN,{}).get(entry.entry_id)
+    if client is not None and getattr(client,"quota_monitor",None) is not None:
+        await client.quota_monitor.stop()
     hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
     # Disconnecting HA never stops server-owned sessions.
     return True
@@ -78,6 +84,8 @@ async def _bridge(hass, connection, msg, mutate=False, physical=False):
                 result = await client.preview(payload)
         else:
             result = await client.state()
+            if getattr(client,"quota_monitor",None) is not None:
+                result={**result,"quota_monitor":client.quota_monitor.snapshot(result["instance_id"])}
     except ValueError:
         connection.send_error(msg["id"], "invalid_selection", "Select registered, enabled lights")
         return

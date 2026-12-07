@@ -90,10 +90,12 @@ try {
         window.quotaCalls.push(msg);
         if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["entry"],physical_output_enabled:true,lights:[{id:"a",name:"Lamp A",entity_id:"light.a",available:true,area_id:null}]};
         if(msg.type==="lightcadence/quota_maintenance")return {instance_id:window.quotaInstance,provider_status:"diagnostic_only",provider_version_reviewed:"1.2.0",quota_maintenance_review:{automatic_restart_enabled:false,devices:{a:{provider_status:"provider_reported",uptime_status:"reported_maintenance_due",reported_uptime_seconds:3888000,sample_age_seconds:10,native_quota_rejections:0,native_quota_hold_seconds:0,maintenance_blockers:["restart_not_authorized"],reboot_authorized:false}}}};
-        return {schema_version:1,instance_id:"quota-engine",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a"],sessions:[],targets:{},communication_budgets:{a:{attempts:0,local_limit:144,window_seconds:60,reserved:0,remaining:144,rejected:0,native_device_limit:144,native_connection_limit:60,external_reserve:0,control_headroom:5,continuous_limit:139}}};
+        return {schema_version:1,instance_id:"quota-engine",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a"],sessions:[],targets:{},quota_monitor:{status:"diagnostic_only",automatic_restart_enabled:false,review_age_seconds:10,fleet_plan:{mode:"diagnostic_plan_only",automatic_restart_enabled:false,reviewed_at:1,window_open:false,counts:{preventive_due:1,overflow_attention:0,unknown:0},preventive_review_order:["a"],overflow_attention:[],devices:{}}},communication_budgets:{a:{attempts:0,local_limit:144,window_seconds:60,reserved:0,remaining:144,rejected:0,native_device_limit:144,native_connection_limit:60,external_reserve:0,control_headroom:5,continuous_limit:139}}};
       }};
     });
     await page.getByText("Yeelight quota maintenance",{exact:true}).click();
+    await page.getByText("Automatic cache review: diagnostic only · 10 s since review",{exact:true}).waitFor();
+    await page.getByText("Priority review: Lamp A",{exact:true}).waitFor();
     await page.getByRole("button",{name:"Review quota maintenance"}).click();
     await page.getByText("reported maintenance due · provider reported",{exact:true}).waitFor();
     await page.getByText("Restart blocked: restart not authorized",{exact:true}).waitFor();

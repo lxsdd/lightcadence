@@ -1,7 +1,7 @@
 """Read-only adapter for the reviewed Quota Guard 1.2.0 coordinator cache.
 
 No provider installation, external module import, token read, network refresh,
-schedule, service invocation or restart. Installed version is not a SHA proof.
+forced provider schedule, service invocation or restart. Installed version is not a SHA proof.
 """
 from datetime import datetime
 import re
@@ -21,7 +21,7 @@ def parse_did(value):
     return n if 0 < n <= 0xffffffff else None
 
 
-def collect_samples(state, registry, config_entries, coordinator, now):
+def collect_samples(state, registry, config_entries, coordinator, now, facts=None):
     """Synchronous cache read; no await or device operation in this section."""
     devices = state.get("communication_budgets", {})
     bindings = state.get("calibration_bindings", {})
@@ -99,15 +99,89 @@ def collect_samples(state, registry, config_entries, coordinator, now):
         samples[device] = {"ha_registry_id":device,"model":model,"firmware":firmware,
                            "miio_did":did,"uptime_seconds":life,"observed_at":int(checked_at)}
         rows[device] = "provider_reported"
+        if facts is not None:
+            power=getattr(record,"power",None)
+            facts[device]={"reported_power":power if power in ("on","off") else "unknown",
+                           "native_ha_entry_loaded":getattr(getattr(core,"state",None),"value",None)=="loaded",
+                           "provider_reported_immune":getattr(record,"immune",None) is True}
     return mode, rows, samples
 
 
-async def async_review(hass, client):
+def build_fleet_plan(response, facts, local_now):
+    """Prioritize diagnostic review, never decide or schedule a restart."""
+    from math import isfinite
+    report=response["quota_maintenance_review"]
+    if (report.get("automatic_restart_enabled") is not False
+            or not isinstance(report["devices"],dict)
+            or not isinstance(local_now,datetime) or local_now.tzinfo is None
+            or local_now.utcoffset() is None):
+        raise ValueError("invalid maintenance planning evidence")
+    now=int(local_now.timestamp())
+    window=3<=local_now.hour<5
+    attempts={r["device_id"]:r for r in response.get("maintenance_attempts",[])}
+    holds=response.get("maintenance_holds",[])
+    counts={k:0 for k in ("preventive_due","overflow_attention","reported_below_threshold",
+                         "unknown","risk_unestablished")}
+    rows={}
+    for device, row in report["devices"].items():
+        if row.get("reboot_authorized") is not False:
+            raise ValueError("unexpected restart authorization")
+        status=row["uptime_status"]
+        fact=facts.get(device,{})
+        life,age=row.get("reported_uptime_seconds"),row.get("sample_age_seconds")
+        matched=(row.get("sample_source")=="provider_did_matched_reported"
+                 and row.get("provider_status")=="provider_reported"
+                 and type(life) is int and life>=0 and type(age) in (int,float)
+                 and isfinite(age) and 0<=age<=900)
+        classification=({"reported_maintenance_due":"preventive_due",
+                         "reported_overflow_window":"overflow_attention",
+                         "reported_below_preventive_threshold":"reported_below_threshold",
+                         "risk_unestablished":"risk_unestablished"}.get(status,"unknown")
+                        if matched else "unknown")
+        counts[classification]+=1
+        blockers=list(row["maintenance_blockers"])
+        # These are observed routes, never proof that every client is fenced.
+        if fact.get("native_ha_entry_loaded") is True:
+            blockers.append("native_ha_writer_loaded")
+        blockers.append("external_guard_manual_path_unfenced")
+        power=fact.get("reported_power","unknown") if matched else "unknown"
+        if power!="off":
+            blockers.append("cached_power_not_off")
+        if not window:
+            blockers.append("outside_local_preventive_window")
+        if holds:
+            blockers.append("another_or_existing_maintenance_hold")
+        attempt=attempts.get(device)
+        if attempt is not None:
+            timestamp=attempt.get("dispatched_at")
+            if (attempt.get("binding_matches") is not True or type(timestamp) is not int
+                    or now-timestamp<6*3600 or attempt.get("outcome")!="verified"):
+                blockers.append("maintenance_history_unresolved_or_cooldown")
+        remaining=None
+        if classification in ("preventive_due","overflow_attention","reported_below_threshold"):
+            remaining=max(0,4294968-life-int(age))
+        rows[device]={"classification":classification,"reported_power":power,
+                      "provider_reported_immune":fact.get("provider_reported_immune") is True and matched,
+                      "seconds_until_rollover_if_continuous":remaining,
+                      "blockers":list(dict.fromkeys(blockers))}
+    # Stable tie break; past-overflow attention is separate from prevention.
+    order=sorted((d for d,r in rows.items() if r["classification"]=="preventive_due"),
+                 key=lambda d:(rows[d]["seconds_until_rollover_if_continuous"],d))
+    attention=sorted(d for d,r in rows.items() if r["classification"]=="overflow_attention")
+    return {"mode":"diagnostic_plan_only","automatic_restart_enabled":False,
+            "reviewed_at":now,"window_open":window,"counts":counts,
+            "preventive_review_order":order,"overflow_attention":attention,
+            "devices":rows}
+
+
+async def async_collect_review(hass, client):
     from homeassistant import loader
     from homeassistant.helpers import entity_registry as er
+    from homeassistant.util import dt as dt_util
     state = await client.state()
     devices = state.get("communication_budgets",{})
     mode, rows, samples = "provider_not_loaded", {}, {}
+    facts = {}
     entries = hass.config_entries.async_entries(GUARD)
     if len(entries) > 1:
         mode = "provider_ambiguous"
@@ -121,7 +195,7 @@ async def async_review(hass, client):
         else:
             mode, rows, samples = collect_samples(
                 state,er.async_get(hass).entities,hass.config_entries,
-                getattr(entries[0],"runtime_data",None),time())
+                getattr(entries[0],"runtime_data",None),time(),facts)
     rows = {d:rows.get(d,mode) for d in devices}
     response = await client.physical_command({"op":"quota_maintenance_review",
         "instance_id":state["instance_id"],"samples":samples})
@@ -130,4 +204,12 @@ async def async_review(hass, client):
         row["provider_status"] = ("provider_did_mismatch" if row["sample_source"] == "provider_did_mismatch"
                                   else rows.get(d,"provider_unavailable"))
     return {"instance_id":response["instance_id"],"provider_status":mode,
-            "provider_version_reviewed":REVIEWED_VERSION,"quota_maintenance_review":report}
+            "provider_version_reviewed":REVIEWED_VERSION,"quota_maintenance_review":report,
+            "fleet_plan":build_fleet_plan(response,facts,dt_util.now())}
+
+
+async def async_review(hass,client):
+    monitor=getattr(client,"quota_monitor",None)
+    if monitor is not None:
+        return await monitor.review()
+    return await async_collect_review(hass,client)

@@ -125,3 +125,31 @@ current external Guard cache is not the execution authority; the adapter
 also rejects its manual restart lock and observations superseded by a
 restart. An actual cooperating HA-owned executor, hardware and security
 qualification and owner approval remain necessary before activation.
+
+## Automatic native HA diagnostic fleet planning (no dispatch)
+
+The existing read-only report now contains a diagnostic fleet plan: only a
+fresh DID-matched provider sample can enter the reported preventive order;
+higher reported uptime is reviewed first, with a stable tie break. Samples
+already at/above rollover are a separate attention category, not automatic
+repair candidates. Unknown/stale/unmatched evidence is not healthy. A
+conditional remaining-time estimate assumes continuous uptime and does not
+establish future device state. Local HA timezone determines the advisory
+03–05 window. Cached power, loaded native HA entry, active journal holds and
+recent/unresolved attempts add explicit blockers; none establishes a common
+writer lock. Provider-reported immunity is only advisory. Every plan has
+restart disabled and is never an execution ticket.
+
+A native HA lifecycle monitor coalesces changes to existing Guard entities;
+a fifteen-minute HA-only review catches unchanged observations and late
+provider loads. It never adds provider coordinator listeners, forces a
+refresh, reads tokens or issues device commands. Without a loaded provider
+it makes no scheduled engine review. The only review traffic is authenticated
+loopback engine access; manual review uses the same serialized coordinator.
+Meaningful changes emit lightcadence_quota_maintenance_reviewed with counts
+and window status (no credentials or device endpoints). The panel shows
+cached review age/order and refuses to treat an old engine/provider or stale
+snapshot as current. Unload removes timers/listeners and cancels pending
+background review. This is automatic diagnosis/planning, not autonomous
+maintenance. Native HA, OEM and original Guard restart routes remain
+unfenced; a production cooperating execution authority is still required.

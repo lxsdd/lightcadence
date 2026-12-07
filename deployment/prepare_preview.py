@@ -15,6 +15,8 @@ import tarfile
 import tempfile
 import uuid
 
+import source_archive
+
 MANIFEST = "build-manifest.json"
 INTEGRATION = Path("custom_components/lightcadence")
 ROOT_FILES = (".dockerignore", "Dockerfile", "compose.yaml", "compose.library.yaml")
@@ -138,22 +140,105 @@ def prepare(repo, sha, destination, *, hardware_candidate=False):
             subprocess.run(["npm", "install", "--no-audit", "--no-fund", "--package-lock=true"],
                            cwd=frontend, check=True)
         subprocess.run(["npm", "run", "build"], cwd=frontend, check=True)
-        stage = work / "payload"
-        stage.mkdir()
-        for folder in (Path("engine"), INTEGRATION):
-            shutil.copytree(source / folder, stage / folder)
-        for filename in ROOT_FILES + ((HARDWARE_OVERLAY,) if hardware_candidate else ()):
-            shutil.copyfile(source / filename, stage / filename)
-        shutil.copyfile(frontend / "package-lock.json", stage / "frontend-lock.json")
-        doc = seal(stage, sha, node, npm, hardware_candidate=hardware_candidate)
-        # Exclusive reservation; never overwrite an earlier local build.
-        destination.mkdir()
-        try:
-            os.rename(stage, destination)
-        except BaseException:
-            destination.rmdir()
-            raise
+        return publish_bundle(source, work, destination, sha, node, npm, hardware_candidate=hardware_candidate)
+
+
+def publish_bundle(source, work, destination, sha, node, npm, *, hardware_candidate=False):
+    stage = work / "payload"
+    stage.mkdir()
+    for folder in (Path("engine"), INTEGRATION):
+        shutil.copytree(source / folder, stage / folder)
+    for filename in ROOT_FILES + ((HARDWARE_OVERLAY,) if hardware_candidate else ()):
+        shutil.copyfile(source / filename, stage / filename)
+    shutil.copyfile(source / "frontend/package-lock.json", stage / "frontend-lock.json")
+    doc = seal(stage, sha, node, npm, hardware_candidate=hardware_candidate)
+    # Exclusive reservation; never overwrite an earlier local build.
+    destination.mkdir()
+    try:
+        os.rename(stage, destination)
+    except BaseException:
+        destination.rmdir()
+        raise
     return doc
+
+
+NODE_IMAGE = "node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb"
+DOCKER = ["docker", "--host", "unix:///var/run/docker.sock"]
+
+
+def docker_frontend(source):
+    """Build only frontend in a disposable, unprivileged container."""
+    if any(os.environ.get(k) for k in ("DOCKER_HOST","DOCKER_CONTEXT","DOCKER_TLS_VERIFY","DOCKER_CERT_PATH")):
+        raise ValueError("remote Docker configuration not allowed")
+    if not Path("/var/run/docker.sock").is_socket():
+        raise ValueError("local Docker socket required")
+    if "," in str(source):
+        raise ValueError("unsupported Docker bind source")
+    uid,gid=os.getuid(),os.getgid()
+    if uid==0:
+        uid=gid=10001
+        # All entries were materialized from verified ordinary archive files.
+        for p in [source,*source.rglob("*")]:
+            os.chown(p,uid,gid,follow_symlinks=False)
+    if uid==0:
+        raise ValueError("unprivileged frontend builder required")
+    subprocess.run([*DOCKER,"pull",NODE_IMAGE],check=True)
+    image=output([*DOCKER,"image","inspect","--format","{{.Id}}",NODE_IMAGE],source)
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}",image):
+        raise ValueError("unresolved Node image")
+    args=[*DOCKER,"run","--rm","--pull","never","--network","bridge",
+          "--user",f"{uid}:{gid}","--read-only","--cap-drop","ALL",
+          "--security-opt","no-new-privileges","--tmpfs","/tmp:rw,nosuid,nodev,mode=1777",
+          "-e","HOME=/tmp","-e","npm_config_cache=/tmp/npm-cache",
+          "--mount",f"type=bind,src={source},dst=/src","--workdir","/src/frontend"]
+    versions=output([*args,"--entrypoint","/bin/sh",image,"-ec","node --version; npm --version"],source).splitlines()
+    if len(versions)!=2:
+        raise ValueError("unexpected build tool versions")
+    subprocess.run([*args,"--entrypoint","/bin/sh",image,"-ec",
+        "if test -f package-lock.json; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund --package-lock=true; fi; npm run build"],check=True)
+    return versions
+
+
+def prepare_archive(sha, tree, destination, *, archive=None, hardware_candidate=False):
+    """No host Git/Node, no HA mount, no installation or service start."""
+    destination=Path(destination).absolute()
+    parent=destination.parent.resolve(strict=True)
+    # The protected work and final payload must not be writable by other users.
+    for p in (*reversed(parent.parents),parent):
+        st=p.lstat()
+        if not p.is_dir() or p.is_symlink() or st.st_uid not in (0,os.getuid()) or st.st_mode&0o022:
+            raise ValueError("choose a protected build parent")
+    destination=parent/destination.name
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError("build destination already exists")
+    if archive is None:
+        files=source_archive.fetch(sha,tree)
+    else:
+        with Path(archive).open("rb") as stream:
+            data=stream.read(source_archive.COMPRESSED_LIMIT+1)
+        files=source_archive.decode(data,sha,tree)
+    print("SOURCE_TREE_PASS",tree,"files",len(files),flush=True)
+    with tempfile.TemporaryDirectory(prefix=".lightcadence-native-build-",dir=parent) as tmp:
+        work=Path(tmp)
+        source=work/"source"
+        source_archive.materialize(source,files)
+        node,npm=docker_frontend(source)
+        # Reconstruct the sealed runtime from original bytes. Only the two
+        # explicitly generated files cross the writable builder boundary.
+        for name,expected in files.items():
+            if source_archive.read_regular(source,name,source_archive.TAR_LIMIT)!=expected:
+                raise ValueError("original source changed during frontend build")
+        generated={}
+        for name in (str(INTEGRATION/"frontend/panel.js"),"frontend/package-lock.json"):
+            mode,data=source_archive.read_regular(source,name,4*2**20)
+            if not data or mode!="100644":
+                raise ValueError("invalid frontend output")
+            generated[name]=(mode,data)
+        clean=work/"verified-output"
+        source_archive.materialize(clean,{**files,**generated})
+        return publish_bundle(clean,work,destination,sha,node,npm,hardware_candidate=hardware_candidate)
+
+
 
 
 def activate(bundle, config, *, ha_stopped=False, previous=None, backup_dir=None):
@@ -219,6 +304,12 @@ def main():
     prep.add_argument("--sha", required=True)
     prep.add_argument("--destination", type=Path, required=True)
     prep.add_argument("--hardware-candidate", action="store_true", help="Include explicit hardware test overlay; never activate it")
+    nas = commands.add_parser("prepare-archive", help="Exact Git tree, local Docker frontend build; no host Git or Node")
+    nas.add_argument("--sha", required=True)
+    nas.add_argument("--tree", required=True)
+    nas.add_argument("--archive", type=Path, help="Optional exact source tar.gz instead of fixed HTTPS fetch")
+    nas.add_argument("--destination", type=Path, required=True)
+    nas.add_argument("--hardware-candidate", action="store_true")
     check = commands.add_parser("verify")
     check.add_argument("bundle", type=Path)
     install = commands.add_parser("activate-ha")
@@ -230,6 +321,9 @@ def main():
     args = parser.parse_args()
     if args.command == "prepare":
         result = prepare(args.repo, args.sha, args.destination, hardware_candidate=args.hardware_candidate)
+    elif args.command == "prepare-archive":
+        result = prepare_archive(args.sha,args.tree,args.destination,archive=args.archive,
+                                 hardware_candidate=args.hardware_candidate)
     elif args.command == "verify":
         result = verify(args.bundle)
     else:

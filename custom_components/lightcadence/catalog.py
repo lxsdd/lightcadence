@@ -123,7 +123,7 @@ def validate_preview_selection(hass, payload):
     Registry selection is not physical access authorization. Output is preview
     only; no HA service calls, registry mutations, or device network I/O.
     """
-    if payload.get("op")=="scene_draft_review" or (payload.get("op")=="library_save" and payload.get("kind")=="scene_drafts"):
+    if payload.get("op") in ("scene_draft_review","scene_draft_ab_start") or (payload.get("op")=="library_save" and payload.get("kind")=="scene_drafts"):
         value=payload.get("value")
         rows=value.get("devices") if isinstance(value,dict) else None
         if not isinstance(rows,list) or not all(isinstance(row,dict) and "binding" in row for row in rows):

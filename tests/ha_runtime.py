@@ -382,9 +382,30 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             draft=await command(ws,36,"lightcadence/physical",entry_id=entry_id,payload=body)
             assert draft["success"] and draft["result"]["scene_draft_review"]["complete"],draft
             assert len(authority.writes)==before_hs and authority.states==originals
+            ab={**body,"op":"scene_draft_ab_start","fingerprint":draft["result"]["scene_draft_review"]["fingerprint"],
+                "request_id":"draft-ab-native","include_off":False}
+            async with await auth(session,ordinary) as denied_ws:
+                denied=await command(denied_ws,1,"lightcadence/physical",entry_id=entry_id,payload=ab)
+                assert not denied["success"] and denied["error"]["code"]=="unauthorized",denied
+            rejected=await command(ws,37,"lightcadence/preview",entry_id=entry_id,payload=ab)
+            assert not rejected["success"] and rejected["error"]["code"]=="incompatible_engine",rejected
             value["devices"][0]["binding"]["entity_id"]="light.wrong"
-            rejected=await command(ws,37,"lightcadence/physical",entry_id=entry_id,payload=body)
+            rejected=await command(ws,38,"lightcadence/physical",entry_id=entry_id,payload=ab)
             assert not rejected["success"] and rejected["error"]["code"]=="invalid_selection",rejected
+            value["devices"][0]["binding"]["entity_id"]=b.entity_id
+            rejected=await command(ws,39,"lightcadence/physical",entry_id=entry_id,payload={**ab,"fingerprint":"0"*64})
+            assert not rejected["success"] and rejected["error"]["code"]=="stale_revision",rejected
+            assert len(authority.writes)==before_hs and authority.states==originals
+            started=await command(ws,40,"lightcadence/physical",entry_id=entry_id,payload=ab)
+            assert started["success"],started
+            compared=next(s for s in started["result"]["sessions"] if s["phase"]=="running")
+            assert compared["comparison"]["variant"]=="A" and compared["devices"]==[b.id],compared
+            stopped=await command(ws,41,"lightcadence/physical",entry_id=entry_id,payload={
+                "op":"stop","instance_id":runtime.instance_id,"session_id":compared["id"],"revision":compared["revision"]})
+            assert stopped["success"],stopped
+            assert next(s for s in stopped["result"]["sessions"] if s["id"]==compared["id"])["phase"]=="stopped"
+            assert authority.states==originals
+            assert runtime.library.data["scene_drafts"]==[]
         assert await hass.config_entries.async_unload(entry_id)
         try:
             await hass.services.async_call("lightcadence", "turn_off", {"entity_id": a.entity_id}, blocking=True)

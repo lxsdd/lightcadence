@@ -1,5 +1,7 @@
 """One render loop and explicit, mutually exclusive preview/physical runtimes."""
 import asyncio
+import hashlib
+import json
 from dataclasses import asdict
 from math import isfinite, ceil, floor
 from time import monotonic
@@ -317,6 +319,8 @@ class PreviewRuntime:
             self.validate_scene_comparison({device:corrected})
         except ValueError as exc:
             return {"ab_status":"blocked","ab_reason":"B: "+str(exc)}
+        if (original=={"state":"off"}) != (goal=={"state":"off"}):
+            return {"ab_status":"blocked","ab_reason":"A/B cannot switch between ON and OFF on one lease"}
         return {"ab_status":"ready"}
 
     def scene_draft_operation(self, body):
@@ -368,8 +372,10 @@ class PreviewRuntime:
             row.update(self.draft_comparison_status(row,physical))
         comparison_ready=(physical and any(row["ab_status"]=="ready" for row in rows.values())
                           and all(row["ab_status"] in ("unchanged","ready") for row in rows.values()))
+        fingerprint=hashlib.sha256(json.dumps([self.instance_id,body["revision"],draft,scene["key"]],
+                                            sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
         return {**self.state(),"scene_draft_review":{"instance_id":self.instance_id,"revision":body["revision"],
-                "scene_key":scene["key"],"name":scene["name"],"targets":rows,
+                "scene_key":scene["key"],"name":scene["name"],"targets":rows,"fingerprint":fingerprint,
                 "complete":physical and all(row["status"] in ("unchanged","off_preserved","projected") for row in rows.values()),
                 "comparison_ready":comparison_ready,"hardware_qualified":False}}
 
@@ -869,6 +875,35 @@ class PhysicalRuntime(PreviewRuntime):
                 "complete":all(row["status"] != "blocked" for row in rows.values())}}
         if isinstance(body, dict) and body.get("op") == "scene_review":
             return self.review_saved_scene(body)
+        if isinstance(body,dict) and body.get("op")=="scene_draft_ab_start":
+            fields(body,("op","revision","value","scene_key","fingerprint","request_id","include_off"))
+            from .sessions import StaleRevision
+            review=self.scene_draft_operation({"op":"scene_draft_review","revision":body["revision"],
+                         "value":body["value"],"scene_key":body["scene_key"]})["scene_draft_review"]
+            if body["fingerprint"]!=review["fingerprint"]:
+                raise StaleRevision("review changed draft before comparison")
+            if not review["comparison_ready"] or type(body["include_off"]) is not bool:
+                raise ValueError("complete compatible draft A/B required")
+            rows=[row for row in review["targets"].values() if row["ab_status"]=="ready"]
+            def raw_target(value):
+                raw=raw_state(value)
+                return PowerOffTarget() if raw=={"state":"off"} else scene_raw_target(raw)
+            baseline={row["device_id"]:raw_target(row["original"]) for row in rows}
+            edited={row["device_id"]:raw_target(row["goal"]) for row in rows}
+            corrected={d:t if isinstance(t,PowerOffTarget) else self.calibrate(d,t) for d,t in edited.items()}
+            off={d for d,t in baseline.items() if isinstance(t,PowerOffTarget)}
+            if body["include_off"] != bool(off):
+                raise ValueError("explicit matching OFF consent required")
+            self.validate_scene_comparison(baseline)
+            self.validate_scene_comparison(corrected)
+            # Same original lease, original-state capture, journal and RESTORE
+            # path as native scene A/B. No scene save, activation or HA writes.
+            await self.physical.start(identity(body["request_id"]),
+                "Draft A/B comparison (including OFF)" if off else "Draft A/B comparison (on targets only)",
+                list(baseline),Effect(EffectKind.STATIC),StopPolicy.RESTORE,
+                comparison=baseline,comparison_alt=corrected)
+            self.tick()
+            return self.state()
         if isinstance(body, dict) and body.get("op") == "calibration_scene_start":
             fields(body, ("op","revision","request_id","devices","targets"))
             from .sessions import StaleRevision

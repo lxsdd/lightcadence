@@ -344,3 +344,27 @@ Per-light reasons are visible in the matrix and existing floor review. Preview
 mode is nominal-only; the check never reads devices, starts a comparison,
 acquires leases, modifies a scene or certifies optical safety. A physical draft
 A/B start path is deliberately not introduced by this change.
+
+## Draft matrix registry binding and controlled A/B session
+
+The existing matrix editor can stage exact HA registry matches in one undoable
+edit. An existing binding or supplied stable registry ID takes precedence over
+the old entity name, including a rename of that same ID. Only a source with
+no stable identity may use an exact current entity ID. Ambiguous, reserved,
+missing or related source aliases are not guessed or reassigned. No implicit
+save, enrollment or output; the current HA registry is checked again by the
+original bridge at explicit review/save/admission.
+
+The read-only draft review includes a digest binding exact draft contents,
+engine instance, library revision and selected scene. A separate explicit
+draft A/B start revalidates the entire matrix, current registry identities,
+digest and native compatibility before using the existing raw scene comparison
+lease. A is original raw intent; B is the edited nominal goal with common
+calibration applied once. Both unchanged sides are omitted. An unchanged
+target on only one side or differing ON/OFF sides blocks admission. Matching
+OFF sides require the separately labelled including-OFF operation, with
+existing one-shot power-only transport and journal. No new output path or HA
+scene write. Stop uses the existing RESTORE path and A/B switches reuse the
+same lease. A stale digest or revision is rejected, not silently re-reviewed
+for admission. An uncertain result requires inspecting running sessions; no
+automatic retry. This is source/software capability, not actual lamp approval.

@@ -276,7 +276,7 @@ class LightCadencePanel extends LitElement {
       this.status=payload.op==="effect_template_review"?"Effect template reviewed — no show started or saved":payload.op==="scene_review"?"Saved scene sample reviewed — no lamp commands":payload.op==="library_save"||payload.op==="library_delete"?"Library updated — no lamp commands sent":payload.op==="recover"?(state.manual_result==="confirmed"?"Recovery resolved after state readback":"Recovery unconfirmed — inspect the lamp before making a new decision"):manual?(state.manual_result==="confirmed"?"Manual state readback confirmed (not optical confirmation)":"Manual outcome unconfirmed — inspect device before another command"):state.physical_output_enabled?"Engine command accepted · not optical confirmation":"Preview command confirmed";
     } catch(error) {
       if(epoch===this.epoch) {
-        this.status=explain(error);
+        this.status=payload.op==="scene_draft_ab_start"?explain(error)+" — inspect running shows before reviewing or starting again. No automatic retry.":explain(error);
         // Preserve a potentially delivered start for an explicit identical retry.
         // Known rejections did not create a session.
         const code=typeof error==="object" && error!==null && "code" in error ? String(error.code) : "";

@@ -170,11 +170,11 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
         async with await auth(session, ordinary) as ws:
             denied = await command(ws, 1, "lightcadence/physical", entry_id=entry_id, payload=start)
             assert not denied["success"] and denied["error"]["code"] == "unauthorized", denied
-            review_denied = await command(ws, 90, "lightcadence/quota_maintenance",entry_id=entry_id)
-            assert not review_denied["success"] and review_denied["error"]["code"]=="unauthorized",review_denied
             denied = await command(ws, 2, "call_service", domain="lightcadence", service="turn_off",
                                    service_data={"entity_id": a.entity_id})
             assert not denied["success"], denied
+            review_denied = await command(ws, 90, "lightcadence/quota_maintenance",entry_id=entry_id)
+            assert not review_denied["success"] and review_denied["error"]["code"]=="unauthorized",review_denied
             assert not authority.writes
         # A disabled enrollment must be visible diagnostically but not selectable.
         registry.async_update_entity(b.entity_id, disabled_by=er.RegistryEntryDisabler.USER)
@@ -197,12 +197,16 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             cat = await command(ws, 1, "lightcadence/catalog")
             assert cat["success"] and cat["result"]["physical_output_enabled"], cat
             assert {l["id"] for l in cat["result"]["lights"]} == {a.id, b.id}
-            review = await command(ws,91,"lightcadence/quota_maintenance",entry_id=entry_id)
+        async with await auth(session, admin) as review_ws:
+            review = await command(review_ws,1,"lightcadence/quota_maintenance",entry_id=entry_id)
             assert review["success"] and review["result"]["provider_status"]=="provider_not_loaded",review
             assert review["result"]["quota_maintenance_review"]["automatic_restart_enabled"] is False
             service_review = await hass.services.async_call("lightcadence","review_quota_maintenance",{},blocking=True,return_response=True)
             assert service_review["provider_status"]=="provider_not_loaded",service_review
             assert not fixture.chroma_messages and not authority.writes
+        async with await auth(session, admin) as ws:
+            cat = await command(ws, 1, "lightcadence/catalog")
+            assert cat["success"] and cat["result"]["physical_output_enabled"], cat
             denied = await command(ws, 2, "lightcadence/preview", entry_id=entry_id, payload=start)
             assert not denied["success"] and denied["error"]["code"] == "incompatible_engine"
             denied = await command(ws, 3, "lightcadence/physical", entry_id=entry_id,

@@ -208,9 +208,167 @@ async def quota_monitor_regression(hass):
     print("PASS_NATIVE_QUOTA_MONITOR_COALESCING_AND_UNLOAD")
 
 
+async def maintenance_authority_regression(session):
+    from contextlib import asynccontextmanager
+    from datetime import timezone,timedelta
+    from dataclasses import replace
+    import hashlib
+    import json
+    import struct
+    from aiohttp.test_utils import TestServer
+    from custom_components.lightcadence.client import EngineClient
+    from custom_components.lightcadence.maintenance_authority import run_authority,verified_miio_class,RawMiioChannel
+    from engine.lightcadence_engine.recovery import RecoveryJournal
+
+    # Exercise strict original-client extension without copying or importing
+    # the external provider. Its original transport remains independently
+    # subject to provider version/licensing/hardware acceptance.
+    class Base:
+        _expected_did=0x1234
+        did=0x1234
+        _token=b"x"*16
+        plain=b'{"id":7,"result":{"life":12}}'
+        calls=[]
+        def _decrypt(self,_data):
+            return self.plain
+        async def send(self,method,params,retries):
+            self.calls.append((method,params,retries))
+            return ["ok"]
+    hardened=verified_miio_class(Base)()
+    def packet(did=0x1234,length=48,damage=False):
+        head=struct.pack(">HHIII",0x2131,length,0,did,123)
+        body=b"z"*16
+        digest=hashlib.md5(head+hardened._token+body).digest()
+        return head+(b"!"*16 if damage else digest)+body
+    assert hardened._read(packet(),7)=={"life":12}
+    for wire in (packet(did=99),packet(length=49),packet(damage=True),packet()[:-1]):
+        try:
+            hardened._read(wire,7)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid miIO response accepted")
+    for plain in (b'{"id":true,"result":0}',b'{"id":7,"id":7,"result":1}',
+                  b'{"id":8,"result":1}',b'{"id":7,"error":{},"result":1}'):
+        hardened.plain=plain
+        try:
+            hardened._read(packet(),7)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid miIO payload accepted")
+    for method,params,retries in (("miIO.reboot",None,1),("set_power",["on"],0)):
+        try:
+            await hardened.send(method,params,retries)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("unsafe miIO call accepted")
+    assert not hardened.calls
+
+    class RawPeer:
+        _expected_did=0x1234
+        did=0x1234
+        life=45*86400
+        fw="2.1.7_0039"
+        calls=[]
+        async def hello(self):
+            return self.did
+        async def send(self,method,params=None,retries=0):
+            assert retries==0
+            self.calls.append(method)
+            if method=="miIO.info":
+                return {"model":"yeelink.light.color4","fw_ver":self.fw,"life":self.life}
+            if method=="get_prop":
+                return ["off"]
+            if method=="miIO.reboot":
+                return ["ok"]
+            raise AssertionError(method)
+    raw=RawPeer()
+    binding={"device_id":"lamp","ha_registry_id":"synthetic-ha","model":"color4","firmware":"2.1.7_0039"}
+    clock=[datetime(2026,1,1,4,0,tzinfo=timezone.utc)]
+    channel=RawMiioChannel(raw,binding,0x1234,lambda:clock[0].timestamp())
+    assert (await channel.read_uptime(binding))["uptime_seconds"]==45*86400
+    raw.life=None
+    try:
+        await channel.read_uptime(binding)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("missing life accepted")
+    raw.life=45*86400
+    raw.fw="other"
+    try:
+        await channel.read_uptime(binding)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("wrong firmware accepted")
+    raw.fw=binding["firmware"]
+    raw.calls.clear()
+    authority=SyntheticStatePort(["lamp"])
+    authority.states["lamp"]=replace(authority.states["lamp"],power=False)
+    authority.maintenance_did_matches=lambda p,did:did==0x1234
+    profile=ChromaProfile("lamp","synthetic-ha","color4","2.1.7_0039","127.0.0.1",.03,12345)
+    secret="synthetic_authority_"+"y"*32
+    with tempfile.TemporaryDirectory() as directory:
+        journal=RecoveryJournal(directory,{"lamp":"synthetic"})
+        runtime=PhysicalRuntime([profile],authority,enabled=True,journal=journal)
+        record=runtime.physical.reserve_maintenance("lamp")
+        class Provider:
+            locked=False
+            fail_release=True
+            @asynccontextmanager
+            async def exclusive(self,expected):
+                assert expected==binding and not self.locked
+                self.locked=True
+                try:
+                    yield self
+                finally:
+                    self.locked=False
+                    if self.fail_release:
+                        raise OSError("synthetic release failure")
+            async def read_uptime(self,expected):
+                assert self.locked
+                return await channel.read_uptime(expected)
+            async def restart(self,expected):
+                assert self.locked
+                disk=json.loads((Path(directory)/"recovery-v1.json").read_text())
+                assert disk["maintenance"]["lamp"]["phase"]=="dispatch_uncertain"
+                await channel.restart(expected)
+                clock[0]+=timedelta(seconds=10)
+                raw.life=5
+        provider=Provider()
+        async with TestServer(create_app(TOKEN,runtime,maintenance_authority_token=secret,
+                                         maintenance_clock=lambda:clock[0])) as server:
+            client=EngineClient(session,server.port,TOKEN,True)
+            try:
+                await run_authority(client,secret,instance_id=runtime.instance_id,record_id=record,
+                                    binding=binding,operation="execute",provider=provider)
+            except OSError:
+                pass
+            else:
+                raise AssertionError("release failure accepted")
+            for _ in range(50):
+                if not runtime.physical._reserved:
+                    break
+                await asyncio.sleep(.01)
+            assert not provider.locked and not runtime.physical._reserved
+            assert journal.maintenance_history["lamp"]["outcome"]=="uncertain"
+            assert raw.calls.count("miIO.reboot")==1
+            provider.fail_release=False
+            result=await run_authority(client,secret,instance_id=runtime.instance_id,record_id=record,
+                                       binding=binding,operation="reconcile",provider=provider)
+            assert result=="verified" and not journal.maintenance_snapshot(),result
+            assert raw.calls.count("miIO.reboot")==1 and not provider.locked
+            assert not authority.writes
+    print("PASS_PRIVATE_MAINTENANCE_AUTHORITY_TRANSPORT_AND_STRICT_MIIO_RESPONSE")
+
+
 async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, b):
     quota_cache_regression()
     await quota_monitor_regression(hass)
+    await maintenance_authority_regression(session)
     # Real HA WebSocket/config flow, original physical runtime, loopback peers,
     # synthetic state authority only. No real HA light platform or hardware.
     await hass.config_entries.async_remove(old_entry)

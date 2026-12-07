@@ -153,3 +153,40 @@ snapshot as current. Unload removes timers/listeners and cancels pending
 background review. This is automatic diagnosis/planning, not autonomous
 maintenance. Native HA, OEM and original Guard restart routes remain
 unfenced; a production cooperating execution authority is still required.
+
+## Private backend authority bridge and strict miIO response extension
+
+The original physical maintenance transaction can now use a separately
+injected backend authority over the existing authenticated loopback listener.
+A second distinct secret and exact engine instance/record/device are
+required; a normal HA panel credential is insufficient. The optional route
+is not registered by normal deployment or simulation, and there is no HA
+service, config option or scheduler that activates it. One connection serves
+one transaction, with strict message order, bound identity, bounded message
+size and deadlines. The backend context must establish actual exclusive
+ownership before acknowledging acquire, and exit it successfully before
+acknowledging release. Lost transport, malformed responses, failure to
+release or a lost restart acknowledgement never permit automatic replay.
+Reconcile is read-only and cannot dispatch. The existing journal remains
+authoritative. The bridge does not prove that the backend owns the lamp.
+
+The reviewed external Guard d85e04b1a110175ec62aaa81a5eddea9082ab07d
+MiioDevice._read checks decrypted JSON request ID but does not check the
+response header length, header DID or keyed MD5 checksum. An original-code
+extension validates these plus strict UTF-8/JSON, duplicate keys and integer
+request ID, and confines the inherited send path to single-attempt info,
+power read and reboot. No provider code copied, imported or installed; actual
+version/licensing and transport/hardware acceptance remain separate. Raw
+observations bind model, firmware, DID, power and actual integer life; no
+missing-life-to-zero conversion and no power writes. The backend still needs
+a real exclusive owner context and a protected credential source.
+
+HA core 2026.11.2 Yeelight device.py schedules delayed forced updates and
+light.py schedules power checks. __init__.py schedules listener stop as a
+separate task on unload. Therefore merely observing NOT_LOADED or unloading
+a config entry does not establish that all native LAN writers have drained.
+Do not monkeypatch Core or intercept broad HA services, disable registry
+entities, or treat an owner's boolean as proof of exclusivity. Production
+activation requires separately approved and tested per-device writer
+isolation with unchanged registry/Matter identities; OEM clients remain
+outside the local lease. No actual device activity is enabled by this block.

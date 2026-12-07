@@ -258,6 +258,75 @@ class EnrollmentTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.runtime._adapters["lamp"].transport.close)
         return journal
 
+    async def test_separate_authority_bridge_auth_sequence_and_disconnect(self):
+        from aiohttp import ClientSession
+        from aiohttp.test_utils import TestServer
+        from datetime import datetime,timezone,timedelta
+        from engine.lightcadence_engine.runtime import PhysicalRuntime
+        from engine.lightcadence_engine.server import create_app
+        token="synthetic_general_"+"x"*32
+        secret="synthetic_authority_"+"y"*32
+        profile=replace(self.p,model="color4",firmware="2.1.7_0039")
+        now=datetime(2026,1,1,4,0,tzinfo=timezone.utc)
+        self.state.maintenance_did_matches=lambda p,did:did==0x1234
+        self.state.states["lamp"]=replace(ORIGINAL,power=False)
+        with tempfile.TemporaryDirectory() as directory:
+            journal=RecoveryJournal(directory,{"lamp":"binding"})
+            runtime=PhysicalRuntime([profile],self.state,enabled=True,journal=journal)
+            record=runtime.physical.reserve_maintenance("lamp")
+            with self.assertRaises(ValueError):
+                create_app(token,runtime,maintenance_authority_token=token,maintenance_clock=lambda:now)
+            async with TestServer(create_app(token,runtime,maintenance_authority_token=secret,
+                                             maintenance_clock=lambda:now)) as server, ClientSession() as client:
+                url=server.make_url("/v1/maintenance/authority")
+                headers={"Authorization":"Bearer "+token}
+                from aiohttp import WSServerHandshakeError
+                with self.assertRaises(WSServerHandshakeError):
+                    await client.ws_connect(url)
+                with self.assertRaises(WSServerHandshakeError):
+                    await client.ws_connect(url,headers={**headers,"Origin":"http://example.invalid"})
+                hello={"secret":secret,"instance_id":runtime.instance_id,"device_id":"lamp",
+                       "record_id":record,"op":"execute"}
+                async with client.ws_connect(url,headers=headers) as ws:
+                    await ws.send_json({**hello,"secret":token})
+                    assert (await ws.receive()).type.name=="CLOSE"
+                async with client.ws_connect(url,headers=headers) as ws:
+                    await ws.send_json({**hello,"instance_id":"old"})
+                    assert (await ws.receive()).type.name=="CLOSE"
+                self.assertEqual(self.state.reads,[])
+                async with client.ws_connect(url,headers=headers) as ws:
+                    await ws.send_json(hello)
+                    acquire=await ws.receive_json()
+                    self.assertEqual(acquire["op"],"acquire")
+                    await ws.send_json({"seq":True,"op":"acquire","result":True})
+                    self.assertEqual((await ws.receive_json())["outcome"],"blocked_or_uncertain")
+                self.assertEqual(self.state.reads,[])
+                async with client.ws_connect(url,headers=headers) as ws:
+                    await ws.send_json(hello)
+                    msg=await ws.receive_json()
+                    await ws.send_json({"seq":msg["seq"],"op":"acquire","result":True})
+                    msg=await ws.receive_json()
+                    self.assertEqual(msg["op"],"read_uptime")
+                    sample={"ha_registry_id":profile.ha_registry_id,"model":profile.model,
+                            "firmware":profile.firmware,"miio_did":0x1234,"power":False,
+                            "observed_at":int(now.timestamp()),"uptime_seconds":45*86400}
+                    await ws.send_json({"seq":msg["seq"],"op":"read_uptime","result":sample})
+                    msg=await ws.receive_json()
+                    self.assertEqual(msg["op"],"restart")
+                    self.assertEqual(journal.maintenance_snapshot()[0]["phase"],"dispatch_uncertain")
+                    # Lose the transport after dispatch; no reply and no retry.
+                for _ in range(50):
+                    if not runtime.physical._reserved:
+                        break
+                    await asyncio.sleep(.01)
+                self.assertFalse(runtime.physical._reserved)
+                self.assertEqual(journal.maintenance_history["lamp"]["outcome"],"uncertain")
+                async with client.ws_connect(url,headers=headers) as ws:
+                    await ws.send_json(hello)
+                    self.assertEqual((await ws.receive_json())["outcome"],"blocked_or_uncertain")
+                self.assertEqual(self.state.writes,[])
+            self.assertEqual(journal.maintenance_snapshot()[0]["phase"],"dispatch_uncertain")
+
     async def test_preventive_attempt_persisted_before_dispatch_and_reconcile(self):
         from contextlib import asynccontextmanager
         from datetime import datetime,timezone,timedelta

@@ -325,6 +325,10 @@ class YeelightLanStatePort:
     def budget_snapshot(self, profile):
         return self.budget(profile).snapshot()
 
+    def maintenance_did_matches(self, profile, did):
+        # Numeric protocol identity, not IP or name. No network operation.
+        return type(did) is int and 0 < did <= 0xffffffff and int(self._binding(profile).lan_id,16) == did
+
     def check_capacity(self, profile, operation):
         # Admission includes the original snapshot plus a full stop/restore;
         # OFF comparison also has one read/power/readback transaction.

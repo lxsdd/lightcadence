@@ -39,6 +39,7 @@ type NativeInspection={projection_targets?:{device_id:string;entity_id:string;or
 type Scene={ha_source?:{registry_id:string;fingerprint:string};id:string;name:string;revision:number;zone_id:string;effect:PresetEffect;stop_policy:StopPolicy};
 type Library={scene_drafts?:DraftRow[];calibrations?:CalibrationRow[];calibration_drafts?:CalibrationDraft[];floorplans?:Plan[];spatial_paths?:SpatialPath[];revision:number;zones:Zone[];scenes:Scene[];persistent:boolean;fault:boolean};
 type LibraryCommand={op:"library_save"|"library_delete";instance_id:string;revision:number;kind:"zones"|"scenes"|"floorplans";id:string|null;value:Record<string,unknown>|null;identity_review?:{id:string;entity_id:string}[]};
+type QuotaReview={instance_id:string;provider_status:string;provider_version_reviewed:string;quota_maintenance_review:{automatic_restart_enabled:false;devices:Record<string,{provider_status:string;uptime_status:string;reported_uptime_seconds:number|null;sample_age_seconds:number|null;native_quota_rejections:number;native_quota_hold_seconds:number;maintenance_blockers:string[];reboot_authorized:false}>}};
 type CommunicationBudget={window_seconds:number;native_device_limit:number;native_connection_limit:number;local_limit:number;external_reserve:number;external_traffic_observed:false;control_headroom:number;continuous_limit:number;attempts:number;reserved:number;remaining:number;rejected:number};
 type TransportMetrics={submitted:number;deduplicated:number;safety_blocked:number;errors:number;prepare_errors:number;stop_unconfirmed:number;cleanup_errors:number;queued:number;discarded:number;in_flight:number;sample_count:number;sample_capacity:number;latency_p50_ms:number|null;latency_p95_ms:number|null;latency_p99_ms:number|null;queue_age_p95_ms:number|null;jitter_p95_ms:number|null};
 type Snapshot = {simulation_only?:boolean;effect_template_review?:EffectTemplateReview;prepared_scene_draft?:DraftValue;scene_draft_review?:DraftReview;communication_budgets?:Record<string,CommunicationBudget>;saved_scene_review?:SavedReview;calibration_coverage?:Coverage;transport_metrics?:Record<string,TransportMetrics>;transport_status?:Record<string,{session_id:string;generation:number;outcome:string;sequence?:number|null}>;calibration_projection?:Projection;calibration_bindings?:Record<string,{model:string;firmware:string;transport:string}>;library?:Library;audio_sources?:AudioSource[];recovery_required?:Recovery[]; recovery_journal_fault?:boolean; schema_version: 1; instance_id: string; output_mode: "preview" | "physical_candidate"; physical_output_enabled: boolean; hardware_qualified?: boolean; enrolled_devices?: string[]; manual_result?: "confirmed" | "unconfirmed"; sessions: Session[]; targets: Record<string, {target: RGB}>};
@@ -76,11 +77,14 @@ function color(t: RGB | undefined): string {
 }
 class LightCadencePanel extends LitElement {
   static properties = {
-    hass:{attribute:false}, catalog:{state:true}, snapshot:{state:true}, chosen:{state:true},
+    hass:{attribute:false}, catalog:{state:true}, snapshot:{state:true}, chosen:{state:true},quotaReview:{state:true},quotaMessage:{state:true},
     zone:{state:true}, effect:{state:true},effectKelvin:{state:true},layers:{state:true}, tracks:{state:true},timing:{state:true},timelineLoop:{state:true},timelineAutoEnd:{state:true}, audioSource:{state:true}, selectedZone:{state:true},spatialPath:{state:true},floorplanOpen:{state:true},selectedScene:{state:true},sceneName:{state:true}, period:{state:true}, brightness:{state:true},
     localCandidates:{state:true},localCandidateId:{state:true},localCandidateMessage:{state:true},effectTemplateReview:{state:true},draftSpatialReview:{state:true},savedReview:{state:true},reviewSource:{state:true},reviewElapsed:{state:true},floorSelection:{state:true}, calibrationOpen:{state:true}, calibrationProjection:{state:true}, nativeProjection:{state:true}, busy:{state:true}, status:{state:true}, online:{state:true}, stopPolicy:{state:true},
     nativeScenes:{state:true},nativeSelected:{state:true},nativeInspection:{state:true},nativeName:{state:true},manualDevice:{state:true}, manualColor:{state:true}, manualBrightness:{state:true}, manualKelvin:{state:true}, pendingManual:{state:true},
   };
+  declare quotaReview?:QuotaReview;
+  declare quotaMessage:string;
+  private quotaPending=false;
   declare localCandidates?:CandidateFile;
   declare localCandidateId:string;
   declare localCandidateMessage:string;
@@ -176,7 +180,7 @@ class LightCadencePanel extends LitElement {
     this.selectedZone=zone?.id??"";this.loadedLibraryRevision=this.snapshot?.library?.revision??-1;
   }
   constructor() {
-    super(); this.localCandidateId="";this.localCandidateMessage="";this.reviewSource="native";this.reviewElapsed=0;this.calibrationOpen=false; this.nativeScenes=[];this.nativeSelected="";this.nativeName="";this.chosen=[]; this.zone=""; this.effect="rainbow"; this.effectKelvin=3000; this.layers=[];this.tracks=[];this.timing={};this.timelineLoop=true;this.timelineAutoEnd=false; this.audioSource=""; this.selectedZone="";this.spatialPath="";this.floorplanOpen=false;this.selectedScene="";this.sceneName=""; this.period=4;
+    super(); this.quotaMessage="";this.localCandidateId="";this.localCandidateMessage="";this.reviewSource="native";this.reviewElapsed=0;this.calibrationOpen=false; this.nativeScenes=[];this.nativeSelected="";this.nativeName="";this.chosen=[]; this.zone=""; this.effect="rainbow"; this.effectKelvin=3000; this.layers=[];this.tracks=[];this.timing={};this.timelineLoop=true;this.timelineAutoEnd=false; this.audioSource=""; this.selectedZone="";this.spatialPath="";this.floorplanOpen=false;this.selectedScene="";this.sceneName=""; this.period=4;
     this.brightness=1; this.stopPolicy="restore"; this.manualDevice=""; this.manualColor="#ffffff"; this.manualBrightness=50; this.manualKelvin=4000; this.busy=false; this.status="Connecting to local engine…"; this.online=false;
   }
   connectedCallback() {
@@ -194,12 +198,25 @@ class LightCadencePanel extends LitElement {
   private accept(s: Snapshot) {
     const physical=this.catalog?.physical_output_enabled===true;
     if((s.simulation_only===true)!==(this.catalog?.simulation_only===true)||s.schema_version!==1 || s.output_mode!==(physical?"physical_candidate":"preview") || s.physical_output_enabled!==physical || (physical && (s.hardware_qualified!==false || !Array.isArray(s.enrolled_devices)))) throw new Error("incompatible engine API");
-    if(this.snapshot && this.snapshot.instance_id!==s.instance_id) {this.pendingStart=undefined;this.pendingManual=undefined;this.nativeInspection=undefined;this.nativeFence=undefined;}
+    if(this.snapshot && this.snapshot.instance_id!==s.instance_id) {this.pendingStart=undefined;this.pendingManual=undefined;this.nativeInspection=undefined;this.nativeFence=undefined;this.quotaReview=undefined;this.quotaMessage="";}
     this.snapshot=s;
     const allowed=new Set(this.controlLights.map(l=>l.id));
     this.chosen=this.chosen.filter(d=>allowed.has(d));
     if(this.manualDevice&&!allowed.has(this.manualDevice))this.manualDevice="";
     if(s.library){if(!s.library.zones.some(z=>z.id===this.selectedZone))this.selectedZone="";if(!s.library.scenes.some(x=>x.id===this.selectedScene))this.selectedScene="";}
+  }
+  private async reviewQuota(){
+    if(!this.hass||!this.entry||!this.online||this.busy||this.quotaPending||!this.snapshot?.physical_output_enabled||this.catalog?.simulation_only)return;
+    const epoch=this.epoch, instance=this.snapshot.instance_id;
+    this.quotaPending=true;this.quotaReview=undefined;this.quotaMessage="Reading cached maintenance evidence…";
+    try{
+      const report=await this.hass.callWS<QuotaReview>({type:"lightcadence/quota_maintenance",entry_id:this.entry});
+      if(epoch!==this.epoch||instance!==this.snapshot?.instance_id)return;
+      if(report.instance_id!==instance||report.quota_maintenance_review?.automatic_restart_enabled!==false||
+          !Object.values(report.quota_maintenance_review.devices).every(row=>row.reboot_authorized===false))throw new Error("Unverified maintenance report");
+      this.quotaReview=report;this.quotaMessage="Review only · no restart authorized";
+    }catch{if(epoch===this.epoch&&instance===this.snapshot?.instance_id)this.quotaMessage="Maintenance evidence unavailable — no action taken";}
+    finally{this.quotaPending=false;}
   }
   private async refresh(full=false) {
     if(!this.hass || !this.isConnected || this.busy || this.refreshing) return;
@@ -566,6 +583,7 @@ class LightCadencePanel extends LitElement {
         </details>`:nothing}
 
         ${physical&&this.snapshot?.communication_budgets&&Object.keys(this.snapshot.communication_budgets).length?html`<details><summary>Local communication budgets</summary><p>Rolling native TCP attempts include state reads and control writes by this engine. External clients are not measured; a configured reserve is not a shared HA quota guarantee. Restart loses process-local history.</p>${Object.entries(this.snapshot.communication_budgets).map(([id,b])=>html`<article><h3>${this.name(id)}</h3><p>${b.attempts}/${b.local_limit} local attempts per ${b.window_seconds} s · ${b.reserved} reserved · ${b.remaining} remaining · ${b.rejected} budget denials</p><p>Native device cap ${b.native_device_limit} · connection cap ${b.native_connection_limit} · external reserve ${b.external_reserve} · control headroom ${b.control_headroom} · continuous local ceiling ${b.continuous_limit}</p></article>`)}</details>`:nothing}
+        ${physical&&!simulated&&this.snapshot?.communication_budgets&&Object.keys(this.snapshot.communication_budgets).length?html`<details><summary>Yeelight quota maintenance</summary><p>Preventive uptime review using the already-loaded diagnostic-only Quota Guard. No restart, polling or configuration changes by this panel. Evidence is not hardware acceptance.</p><button ?disabled=${!this.online||this.busy||this.quotaPending} @click=${()=>this.reviewQuota()}>Review quota maintenance</button><p role="status">${this.quotaMessage}</p>${this.online&&this.quotaReview?.instance_id===this.snapshot.instance_id?html`<p>Provider: ${this.quotaReview.provider_status.replaceAll("_"," ")}</p>${Object.entries(this.quotaReview.quota_maintenance_review.devices).map(([id,r])=>html`<article><h3>${this.name(id)}</h3><p>${r.uptime_status.replaceAll("_"," ")} · ${r.provider_status.replaceAll("_"," ")}</p><p>Reported uptime: ${r.reported_uptime_seconds===null?"unknown":(r.reported_uptime_seconds/86400).toFixed(2)+" days"} · observation age at review: ${r.sample_age_seconds===null?"unknown":Math.round(r.sample_age_seconds)+" s"}</p><p>Native quota rejections at review: ${r.native_quota_rejections} · admission hold: ${Math.ceil(r.native_quota_hold_seconds)} s</p><p>Restart blocked: ${r.maintenance_blockers.map(x=>x.replaceAll("_"," ")).join(" · ")}</p></article>`) }`:nothing}</details>`:nothing}
         ${physical&&this.snapshot?.transport_metrics?html`<details><summary>Transport diagnostics</summary><p>Local transport submission timing, not optical latency. Recent bounded samples; errors and native duplicates are excluded from percentiles. Queue discards reset on lease release; other counters are process-local.</p>${Object.entries(this.snapshot.transport_metrics).map(([id,m])=>html`<article><h3>${this.name(id)}</h3><p>Samples ${m.sample_count??0}/${m.sample_capacity??256} · Submitted ${m.submitted} · Deduplicated ${m.deduplicated} · Safety blocked ${m.safety_blocked??0}</p><p>Latency p50 / p95 / p99: ${[m.latency_p50_ms,m.latency_p95_ms,m.latency_p99_ms].map(v=>v==null?"—":v.toFixed(1)+" ms").join(" / ")}</p><p>Queue age p95: ${m.queue_age_p95_ms==null?"—":m.queue_age_p95_ms.toFixed(1)+" ms"} · Jitter p95: ${m.jitter_p95_ms==null?"—":m.jitter_p95_ms.toFixed(1)+" ms"}</p><p>Queued ${m.queued} · In flight ${m.in_flight} · Discarded ${m.discarded} · Errors ${m.errors+m.prepare_errors} · Unconfirmed stops ${m.stop_unconfirmed} · Cleanup errors ${m.cleanup_errors}</p></article>`)}</details>`:nothing}
         ${lib?.floorplans?html`<button aria-expanded=${String(this.floorplanOpen)} @click=${()=>this.floorplanOpen=!this.floorplanOpen}>${this.floorplanOpen?"Hide floorplan editor":"Open floorplan editor"}</button>`:nothing}
         ${lib?.floorplans?html`<section ?hidden=${!this.floorplanOpen} aria-labelledby="floorplan"><h2 id="floorplan">Floorplan editor</h2><lightcadence-floorplan .library=${lib} .lights=${this.catalog?.spatial_lights??this.catalog?.lights??[]} .instanceId=${this.snapshot?.instance_id??""} .disabled=${libraryLocked} .targetColors=${Object.fromEntries(Object.entries(this.snapshot?.targets??{}).map(([id,v])=>[id,color(v.target)]))} .coverage=${this.online?this.snapshot?.calibration_coverage:undefined} .sceneReview=${this.spatialReview} .calibrationDisabled=${libraryLocked||!physical} @floorplan-calibration=${(e:CustomEvent<{device:string;instance:string;revision:number}>)=>this.stageFloorCalibration(e)} .selectionDisabled=${formLocked||!this.online} @floorplan-selection=${(e:CustomEvent<{devices:string[];zone_id:string|null;name:string}>)=>this.selectFloor(e)} @floorplan-command=${(e:CustomEvent<LibraryCommand>)=>this.send(e.detail)}></lightcadence-floorplan></section>`:nothing}

@@ -304,6 +304,9 @@ class MixedStatePort:
     def budget_snapshot(self, profile):
         return None if profile.transport == "tuya_v35" else self.yeelight.budget_snapshot(profile)
 
+    def maintenance_did_matches(self, profile, did):
+        return profile.transport != "tuya_v35" and self.yeelight.maintenance_did_matches(profile,did)
+
     def check_capacity(self, profile, operation):
         if profile.transport != "tuya_v35":
             self.yeelight.check_capacity(profile,operation)

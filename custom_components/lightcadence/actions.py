@@ -3,6 +3,7 @@ from uuid import uuid4
 
 import probatio as vol
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.core import SupportsResponse
 
 from .catalog import light_catalog, validate_preview_selection
 from .client import EngineError
@@ -132,6 +133,17 @@ def register_actions(hass):
                     raise HomeAssistantError("Stop outcome unconfirmed; reconcile before another action")
         except EngineError as exc:
             raise HomeAssistantError("LightCadence scene action failed; reconcile before retrying: " + exc.code) from None
+
+    async def quota_review_action(call):
+        from .quota_maintenance import async_review
+        client = await authorized_client(call)
+        try:
+            return await async_review(hass,client)
+        except (EngineError,ValueError,KeyError,AttributeError,TypeError):
+            raise HomeAssistantError("Quota maintenance evidence unavailable") from None
+
+    hass.services.async_register(DOMAIN,"review_quota_maintenance",quota_review_action,
+                                 schema=vol.Schema({}),supports_response=SupportsResponse.ONLY)
 
     scene_schema = vol.Schema({vol.Required("scene_id"): str, vol.Optional("audio_source_name"): str,
                                vol.Optional("floorplan_id"): str, vol.Optional("path_id"): str,

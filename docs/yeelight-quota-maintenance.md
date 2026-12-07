@@ -44,3 +44,28 @@ trial with acknowledged reboot, independently verified uptime and unchanged
 power/color behavior, and post-restart LAN check. No blind retries, no
 automatic power-on, no maintenance during a show, no cloud dependency or
 parallel transport writers. Live device and installation acceptance are separate.
+
+## Native HA cache integration (no additional device traffic)
+
+The reviewed Quota Guard 1.2.0 already obtains miIO.info.life, DID, model,
+firmware and original checked time. Its default repair and prevention are both
+true; require both false, no restart in progress and all four original polling
+semaphore slots idle before reading its mutable cache. Version/internal shape
+changes fail closed. No provider installation, forced refresh or token read.
+Core native Yeelight registry/config-entry identity must agree with the
+provider row. Engine independently matches numeric miIO DID to LAN ID. Neither
+IP nor friendly name is identity. No DID, address or token in review responses.
+The original observation time is preserved; no fresh timestamp on cache read.
+No guarantee of authenticated current device state, hardware acceptance or
+installed provider SHA. Missing, stale, mismatched and unavailable stay unknown.
+
+The administrator WebSocket lightcadence/quota_maintenance and response-only HA
+action lightcadence.review_quota_maintenance share the instance-fenced report.
+The existing responsive panel exposes a read-only review and rejects stale
+engine responses. The provider owns monitoring and persistence; reading an
+unchanged provider cache after engine restart does not invent a fresh observation.
+No automatic HA schedule or restart is installed. No independent new storage
+or parallel miIO driver. The existing external provider and real HA/Loft hardware
+remain unqualified. An enforceable common maintenance lease (including the
+external guard and native HA writers) and owner-approved controlled restart
+trial remain prerequisites to preventive automatic restart.

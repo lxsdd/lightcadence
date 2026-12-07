@@ -874,7 +874,20 @@ class PhysicalRuntime(PreviewRuntime):
         journal = self.physical.journal
         rows = {}
         for d, adapter in ports.items():
-            row = review_uptime(adapter.profile, samples.get(d), now)
+            sample = samples.get(d)
+            source = "caller_reported" if sample is not None else "none"
+            if isinstance(sample, dict) and "miio_did" in sample:
+                did = sample["miio_did"]
+                if type(did) is not int or not 0 < did <= 0xffffffff:
+                    raise ValueError("invalid reported miIO identity")
+                match = getattr(adapter.state_port, "maintenance_did_matches", None)
+                if not callable(match) or not match(adapter.profile,did):
+                    sample, source = None, "provider_did_mismatch"
+                else:
+                    sample = {k:v for k,v in sample.items() if k != "miio_did"}
+                    source = "provider_did_matched_reported"
+            row = review_uptime(adapter.profile, sample, now)
+            row["sample_source"] = source
             budget = adapter.state_port.budget_snapshot(adapter.profile)
             blockers = ["external_writer_coordination_unverified", "device_uptime_unverified",
                         "restart_not_authorized"]
@@ -888,7 +901,8 @@ class PhysicalRuntime(PreviewRuntime):
                        firmware_lockup_confirmed=False, reboot_authorized=False,
                        maintenance_blockers=blockers)
             rows[d] = row
-        return {"instance_id": self.instance_id, "quota_maintenance_review": {
+        # The existing HA client validates the full engine snapshot envelope.
+        return {**self.state(), "quota_maintenance_review": {
             "mode":"reported_evidence_only", "hardware_qualified":False,
             "automatic_restart_enabled":False, "devices":rows}}
 

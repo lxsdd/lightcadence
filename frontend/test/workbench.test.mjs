@@ -90,6 +90,59 @@ await test("original panel and engine synthetic end-to-end workspace",async()=>{
   await choose(reopened,"Saved scene",scene);
   assert.equal(await reopened.getByLabel("Effect",{exact:true}).inputValue(),"timeline");
   await reopened.getByRole("button",{name:"Clip 1: pulse · 0 s",exact:true}).waitFor();
+  await reopened.getByRole("button",{name:"Clip 1: pulse · 0 s",exact:true}).click();
+  await reopened.getByRole("heading",{name:"Clip inspector · 1/1",exact:true}).waitFor();
+  // Public synthetic stress fixture: 104 authored clips, exact two-lamp masks,
+  // full 900 s duration and explicit 300/360 s cue boundaries. No owner data.
+  const tracks=Array.from({length:4},(_,i)=>({name:"Synthetic track "+i,devices:[i%2?"second":"first"],
+    clips:Array.from({length:26},(_,j)=>({start:j*30,duration:j===25?150:30,fade_in:0,fade_out:0,
+      layer:{effect:{kind:"static",period_seconds:4,brightness:.5,color:[1,.5,.1],width:.25},opacity:1,blend:"over"},
+      keyframes:[{time:0,value:.25,curve:"linear"},{time:j===25?150:30,value:.5,curve:"smooth"}]}))}));
+  const effect={kind:"timeline",period_seconds:4,brightness:1,color:[1,1,1],width:.25,loop:false,auto_end:true,
+    markers:[{time:300,name:"Synthetic cue begins"},{time:360,name:"Synthetic cue ends"}],tracks};
+  const candidate={id:"large",name:"Synthetic 104-clip review",duration_s:900,loop:false,devices:["first","second"],
+    effect,stop_policy:"restore",physical_admission:false};
+  const reviewFile={schema:"lightcadence.local-effects-review.v1",status:"UNBOUND_REVIEW_ONLY_DO_NOT_SAVE_OR_START",
+    device_keys:{first:{entity_id:"light.sim_rgb",registry_id:"sim-rgb"},second:{entity_id:"light.sim_reference",registry_id:"sim-reference"}},
+    shows:[{...candidate,id:"wrong-duration",duration_s:901},candidate]};
+  await details(reopened,"Import local inactive timeline candidates");
+  await reopened.getByLabel("Local timeline review JSON",{exact:true}).setInputFiles({name:"synthetic-large.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(reviewFile))});
+  await choose(reopened,"Timeline candidate","wrong-duration");
+  await click(reopened,"Confirm exact matches and replace timeline editor");
+  await reopened.getByText("Candidate rejected or changed; editor unchanged.",{exact:false}).waitFor();
+  assert.equal(await reopened.getByLabel("Scene name",{exact:true}).inputValue(),"Synthetic colour study timeline");
+  await reopened.getByRole("heading",{name:"Clip inspector · 1/1",exact:true}).waitFor();
+  await choose(reopened,"Timeline candidate","large");
+  await click(reopened,"Confirm exact matches and replace timeline editor");
+  await reopened.getByText("Inactive timeline staged — no start or save. Review the exact zone and save explicitly.",{exact:true}).waitFor();
+  assert.equal(await reopened.getByRole("heading",{name:/Clip inspector/}).count(),0);
+  assert.equal(await reopened.getByRole("button",{name:/^Move clip \d+\/\d+$/}).count(),104);
+  assert.equal(await reopened.getByLabel("Timeline end action",{exact:true}).inputValue(),"stop");
+  await reopened.getByText("No active shows.",{exact:false}).waitFor();
+  const expected=tracks.map(t=>({...t,devices:t.devices.map(k=>k==="first"?"sim-rgb":"sim-reference")}));
+  const readTimeline=page=>page.evaluate(()=>{const t=document.querySelector("lightcadence-panel").shadowRoot.querySelector("lightcadence-timeline");return {tracks:t.tracks,timing:t.timing,loop:t.loop};});
+  const expectedTimeline={tracks:expected,timing:{markers:effect.markers},loop:false};
+  assert.deepEqual(await readTimeline(reopened),expectedTimeline);
+  await click(reopened,"Save new zone");
+  await reopened.getByText("Library updated — no lamp commands sent",{exact:true}).waitFor();
+  await click(reopened,"Validate whole prepared effect");
+  await reopened.getByText("Complete timeline duration: 900.000 s.",{exact:true}).waitFor();
+  await click(reopened,"Save new scene");
+  await reopened.getByText("Library updated — no lamp commands sent",{exact:true}).waitFor();
+  const largeScene=await reopened.getByLabel("Saved scene",{exact:true}).inputValue();
+  assert.ok(largeScene&&largeScene!==scene);
   await reopened.close();
+  const largeMobile=await browser.newPage({viewport:{width:390,height:844}});
+  await largeMobile.goto(base);await checkConnected(largeMobile);
+  await choose(largeMobile,"Saved scene",largeScene);
+  await largeMobile.getByRole("button",{name:"Move clip 4/26",exact:true}).waitFor();
+  assert.equal(await largeMobile.getByRole("button",{name:/^Move clip \d+\/\d+$/}).count(),104);
+  assert.deepEqual(await readTimeline(largeMobile),expectedTimeline);
+  await largeMobile.getByRole("button",{name:"Move clip 4/26",exact:true}).click();
+  assert.equal(await largeMobile.getByLabel("Clip duration",{exact:true}).inputValue(),"150");
+  assert.equal(await largeMobile.getByLabel("Timeline end action",{exact:true}).inputValue(),"stop");
+  assert.equal(await largeMobile.evaluate(()=>{const p=document.querySelector("lightcadence-panel");return p.shadowRoot.querySelector("main").scrollWidth<=p.clientWidth+1;}),true);
+  await largeMobile.getByText("No active shows.",{exact:false}).waitFor();
+  await largeMobile.close();
  }finally{await browser.close();}
 });

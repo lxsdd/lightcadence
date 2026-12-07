@@ -1,4 +1,4 @@
-import {LitElement, html, css} from "lit";
+import {LitElement, html, css, type PropertyValues} from "lit";
 
 type Leaf={kind:string;period_seconds:number;brightness:number;color:number[];width:number;kelvin?:number};
 type Key={time:number;value:number;curve:"linear"|"hold"|"smooth"};
@@ -13,7 +13,8 @@ export function validTiming(timing:Timing,duration:number){
 export type Track={name:string;clips:Clip[];devices?:string[]};
 
 class TimelineEditor extends LitElement {
-  static properties={tracks:{attribute:false},loop:{type:Boolean},locked:{type:Boolean},lamps:{attribute:false},timing:{attribute:false},selected:{state:true}};
+  static properties={documentRevision:{type:Number},tracks:{attribute:false},loop:{type:Boolean},locked:{type:Boolean},lamps:{attribute:false},timing:{attribute:false},selected:{state:true}};
+  declare documentRevision:number;
   declare tracks:Track[];
   declare timing:Timing;
   declare loop:boolean;
@@ -21,7 +22,16 @@ class TimelineEditor extends LitElement {
   declare selected:string;
   declare lamps:{id:string;name:string}[];
   private drag?:{pointer:number;bar:HTMLElement;tracks:Track[];i:number;j:number;x:number;start:number;duration:number;total:number;width:number;next:number};
-  constructor(){super();this.tracks=[];this.timing={};this.loop=true;this.locked=false;this.lamps=[];this.selected="";}
+  constructor(){super();this.documentRevision=0;this.tracks=[];this.timing={};this.loop=true;this.locked=false;this.lamps=[];this.selected="";}
+  protected willUpdate(changed:PropertyValues<this>){
+    if(changed.has("documentRevision")){
+      // A loaded scene or staged import is a different editing document, even
+      // when the same track/clip indices exist. Never carry the old inspector.
+      this.selected="";
+      const d=this.drag;this.drag=undefined;
+      if(d){d.bar.style.transform="";if(d.bar.hasPointerCapture(d.pointer))d.bar.releasePointerCapture(d.pointer);}
+    }
+  }
   private change(tracks:Track[],loop=this.loop){
     if(this.locked)return;
     this.dispatchEvent(new CustomEvent("timeline-change",{detail:{tracks,loop},bubbles:true,composed:true}));

@@ -14,10 +14,11 @@ type Library={revision:number;fault:boolean;scene_drafts?:DraftRow[]};
 type Nominal={red:number;green:number;blue:number;brightness:number;kelvin?:number};
 export type DraftSeed={instance:string;revision:number;name:string;mode:"layered"|"timeline";targets:{id:string;entity_id:string;nominal:Nominal}[]};
 type ReviewRow={nominal?:Nominal|null;original:Target;goal:Target;device_id:string|null;status:string;reason?:string;ha?:Record<string,unknown>;profile?:{name:string;scope:string;revision:number}|null;comparison_blocked?:string|null;ab_status?:string;ab_reason?:string};
-export type DraftReview={instance_id:string;revision:number;scene_key:string;name:string;targets:Record<string,ReviewRow>;complete:boolean;comparison_ready?:boolean;fingerprint?:string;hardware_qualified:false};
+export type DraftReview={instance_id:string;revision:number;scene_key:string;name:string;targets:Record<string,ReviewRow>;complete:boolean;comparison_ready?:boolean;fingerprint?:string;nominal_entities?:Record<string,Record<string,unknown>>|null;native_entities?:Record<string,Record<string,unknown>>|null;hardware_qualified:false};
 type Fence={instance_id:string;revision:number};
 export type SceneDraftCommand=Fence&(
  {op:"scene_draft_prepare";document:Record<string,unknown>;name:string}|
+ {op:"scene_draft_create";bindings:Binding[];name:string}|
  {op:"scene_draft_review";value:DraftValue;scene_key:string}|
  {op:"scene_draft_ab_start";value:DraftValue;scene_key:string;fingerprint:string;request_id:string;include_off:boolean}|
  {op:"library_save"|"library_delete";kind:"scene_drafts";id:string|null;value:DraftValue|null});
@@ -54,17 +55,18 @@ export class LightCadenceSceneDrafts extends LitElement{
   `];
   static properties={library:{attribute:false},lights:{attribute:false},enrolled:{attribute:false},instanceId:{type:String},physical:{type:Boolean},privateReference:{type:Boolean},disabled:{type:Boolean},
     draft:{state:true},selectedId:{state:true},sceneKey:{state:true},baseRevision:{state:true},baseInstance:{state:true},
-    dirty:{state:true},importName:{state:true},sourceText:{state:true},message:{state:true},review:{state:true},deviceFilter:{state:true}};
+    dirty:{state:true},importName:{state:true},sourceText:{state:true},message:{state:true},review:{state:true},deviceFilter:{state:true},authorName:{state:true},authorSelection:{state:true},bulkSelection:{state:true},bulkSource:{state:true}};
   declare library?:Library;declare lights:Light[];declare enrolled:string[];declare instanceId:string;declare physical:boolean;declare privateReference:boolean;declare disabled:boolean;
   declare draft?:DraftValue;declare selectedId:string;declare sceneKey:string;declare baseRevision:number;declare baseInstance:string;
   declare dirty:boolean;declare importName:string;declare sourceText:string;declare message:string;declare review?:DraftReview;
   declare deviceFilter:string;
+  declare authorName:string;declare authorSelection:Binding[];declare bulkSelection:string[];declare bulkSource:string;
   private fileGeneration=0;
   private undoStack:HistoryEntry[]=[];
   private redoStack:HistoryEntry[]=[];
   private cleanValue?:DraftValue;
   constructor(){super();this.lights=[];this.enrolled=[];this.instanceId="";this.physical=false;this.privateReference=false;this.disabled=true;this.selectedId="";this.sceneKey="";
-    this.baseRevision=-1;this.baseInstance="";this.dirty=false;this.importName="Imported scene matrix";this.sourceText="";this.message="";this.deviceFilter="all";}
+    this.baseRevision=-1;this.baseInstance="";this.dirty=false;this.importName="Imported scene matrix";this.sourceText="";this.message="";this.deviceFilter="all";this.authorName="";this.authorSelection=[];this.bulkSelection=[];this.bulkSource="";}
   private get current(){return !!this.draft&&this.baseInstance===this.instanceId&&this.baseRevision===this.library?.revision&&!this.library?.fault;}
   private get scene(){return this.draft?.scenes.find(s=>s.key===this.sceneKey);}
   private get currentReview(){const r=this.review;return this.current&&r&&r.instance_id===this.instanceId&&r.revision===this.library?.revision&&r.scene_key===this.sceneKey&&this.draft?.devices.every(d=>this.bindingValid(d))?r:undefined;}
@@ -80,13 +82,13 @@ export class LightCadenceSceneDrafts extends LitElement{
     const from=redo?this.redoStack:this.undoStack,to=redo?this.undoStack:this.redoStack;
     const entry=from.pop();if(!entry)return;
     to.push({value:this.draft,sceneKey:this.sceneKey});
-    this.draft=entry.value;this.sceneKey=entry.sceneKey;
+    this.draft=entry.value;this.sceneKey=entry.sceneKey;this.bulkSelection=[];this.bulkSource="";
     this.updateDirty();this.clearReview();
   }
   private load(id:string){
     this.fileGeneration++;this.sourceText="";this.selectedId=id;const row=this.library?.scene_drafts?.find(d=>d.id===id);
     this.draft=row?asValue(row):undefined;this.sceneKey=this.draft?.scenes[0]?.key??"";this.baseRevision=this.library?.revision??-1;this.baseInstance=this.instanceId;
-    this.resetHistory(!!row);this.deviceFilter="all";this.message="";this.clearReview();
+    this.resetHistory(!!row);this.deviceFilter="all";this.bulkSelection=[];this.bulkSource="";this.message="";this.clearReview();
   }
   private async readFile(e:Event){
     const file=(e.target as HTMLInputElement).files?.[0],seq=++this.fileGeneration;if(!file)return;
@@ -94,6 +96,33 @@ export class LightCadenceSceneDrafts extends LitElement{
     catch{if(seq===this.fileGeneration)this.message="Cannot read local source file.";}
   }
   private emit(command:SceneDraftCommand){this.dispatchEvent(new CustomEvent("scene-draft-command",{detail:command,bubbles:true,composed:true}));}
+  private get authorValid(){
+    return !this.disabled&&!this.dirty&&!!this.library&&!this.library.fault&&!!this.authorName.trim()&&
+      !!this.authorSelection.length&&this.authorSelection.every(b=>this.lights.some(l=>l.id===b.id&&l.entity_id===b.entity_id));
+  }
+  private selectAuthor(light:Light,checked:boolean){
+    if(this.disabled||this.dirty)return;
+    this.authorSelection=this.authorSelection.filter(b=>b.id!==light.id);
+    if(checked)this.authorSelection=[...this.authorSelection,{id:light.id,entity_id:light.entity_id}];
+  }
+  private createDraft(){
+    if(!this.authorValid||!this.library)return;
+    this.emit({op:"scene_draft_create",instance_id:this.instanceId,revision:this.library.revision,
+      name:this.authorName.trim(),bindings:clone(this.authorSelection)});
+  }
+  private selectBulk(key:string,checked:boolean){
+    if(this.disabled||!this.current||!this.draft?.devices.some(d=>d.key===key))return;
+    this.bulkSelection=this.bulkSelection.filter(k=>k!==key);
+    if(checked)this.bulkSelection=[...this.bulkSelection,key];
+  }
+  private get bulkCopyValid(){const s=this.scene;return !!(s&&this.bulkSource&&Object.hasOwn(s.targets,this.bulkSource)&&validTarget(s.targets[this.bulkSource]));}
+  private bulkApply(action:"copy"|"off"|"unchanged"){
+    if(this.disabled||!this.current||!this.scene||!this.bulkSelection.length||action==="copy"&&!this.bulkCopyValid)return;
+    const value=action==="copy"?clone(this.scene.targets[this.bulkSource]):action==="off"?{state:"off"}:null;
+    const keys=new Set(this.bulkSelection);
+    this.edit(d=>{const s=d.scenes.find(x=>x.key===this.sceneKey);if(s)for(const key of Object.keys(s.targets))if(keys.has(key))s.targets[key]=clone(value);});
+    this.message="Selected goals edited — review and save explicitly.";
+  }
   private prepare(){
     if(this.disabled||this.dirty||!this.library||this.library.fault||!this.sourceText||!this.importName.trim())return;
     try{
@@ -185,10 +214,10 @@ export class LightCadenceSceneDrafts extends LitElement{
   }
   confirmed(command:SceneDraftCommand,state:Result){
     if(command.instance_id!==state.instance_id||!state.library)return;
-    if(command.op==="scene_draft_prepare"&&state.prepared_scene_draft){
+    if((command.op==="scene_draft_prepare"||command.op==="scene_draft_create")&&state.prepared_scene_draft){
       this.draft=asValue(state.prepared_scene_draft);this.selectedId="";this.sceneKey=this.draft.scenes[0]?.key??"";
-      this.baseRevision=state.library.revision;this.baseInstance=state.instance_id;this.resetHistory(false);this.deviceFilter="all";this.sourceText="";this.clearReview();
-      this.message="Inactive draft prepared — originals retained; save explicitly.";
+      this.baseRevision=state.library.revision;this.baseInstance=state.instance_id;this.resetHistory(false);this.deviceFilter="all";this.sourceText="";this.authorSelection=[];this.authorName="";this.bulkSelection=[];this.bulkSource="";this.clearReview();
+      this.message=command.op==="scene_draft_create"?"New inactive scene prepared — all goals unchanged; save explicitly.":"Inactive draft prepared — originals retained; save explicitly.";
     }else if(command.op==="scene_draft_review"&&state.scene_draft_review&&this.draft&&JSON.stringify(command.value)===JSON.stringify(asValue(this.draft))&&command.scene_key===this.sceneKey){
       const r=state.scene_draft_review;if(r.revision!==this.baseRevision||r.instance_id!==this.baseInstance)return;
       this.review=r;const spatial:SceneReview={name:"Draft: "+r.name,revision:r.revision,instance:r.instance_id,complete:r.complete,draft:true,nominal:!this.physical,
@@ -228,6 +257,14 @@ export class LightCadenceSceneDrafts extends LitElement{
     return html`<details><summary>Private scene draft workspace</summary>
       <p>Prepare a review-only handoff JSON. Only scene evidence is imported; no geometry, calibration measurements, safety limits, HA scene changes or device commands are inferred. Bind each source light explicitly; unresolved rows can be saved but not controlled.</p>
       <label>Saved inactive draft<select aria-label="Saved inactive draft" .value=${this.selectedId} ?disabled=${this.disabled||this.dirty} @change=${(e:Event)=>this.load((e.target as HTMLSelectElement).value)}><option value="">New draft</option>${(this.library?.scene_drafts??[]).map(x=>html`<option value=${x.id}>${x.name}</option>`)}</select></label>
+      ${!this.privateReference?html`<details><summary>Create a new static scene</summary>
+        <p>Choose exact registry lights. No current state is captured or assumed; all goals begin unchanged.</p>
+        <label>New static scene name<input aria-label="New static scene name" .value=${this.authorName} ?disabled=${this.disabled||this.dirty} @input=${(e:Event)=>this.authorName=(e.target as HTMLInputElement).value}></label>
+        ${this.lights.map(l=>html`<label class="identity"><input type="checkbox" aria-label=${"Add "+l.entity_id+" to new scene"} .checked=${this.authorSelection.some(b=>b.id===l.id&&b.entity_id===l.entity_id)} ?disabled=${this.disabled||this.dirty} @change=${(e:Event)=>this.selectAuthor(l,(e.target as HTMLInputElement).checked)}> ${l.name} · ${l.entity_id}</label>`)}
+        <p>${this.authorSelection.length} selected. Stale selections must be cleared or selected again.</p>
+        <button ?disabled=${this.disabled||!this.authorSelection.length} @click=${()=>this.authorSelection=[]}>Clear new scene selection</button>
+        <button ?disabled=${!this.authorValid} @click=${()=>this.createDraft()}>Prepare new static scene</button>
+      </details>`:nothing}
       <label>Private handoff JSON<input aria-label="Private handoff JSON" type="file" accept=".json,application/json" ?disabled=${this.disabled||this.dirty} @change=${(e:Event)=>void this.readFile(e)}></label>
       <label>New draft name<input aria-label="New draft name" .value=${this.importName} ?disabled=${this.disabled||this.dirty} @input=${(e:Event)=>this.importName=(e.target as HTMLInputElement).value}></label>
       <button ?disabled=${this.disabled||this.dirty||!this.sourceText||!this.importName.trim()} @click=${()=>this.prepare()}>Prepare private scene draft</button>
@@ -236,8 +273,9 @@ export class LightCadenceSceneDrafts extends LitElement{
         ${!this.current?html`<p role="alert">Library or engine changed — reload before saving or reviewing.</p>`:nothing}
         ${this.privateReference?html`<p>Original private reference targets. Registry bindings in this workspace are synthetic, not HA identities.</p><button ?disabled=${locked||!d.devices.some(x=>!x.binding)} @click=${()=>this.bindReference()}>Match exact synthetic reference identities</button>`:nothing}
         ${!this.privateReference?html`<button ?disabled=${locked||!d.devices.some(x=>!x.binding||!this.bindingValid(x))} @click=${()=>this.bindRegistry()}>Stage exact HA registry matches</button><p>Uses a known stable registry ID first, otherwise an exact entity ID. Never guesses names, reassigns a missing stable ID, or saves automatically.</p>`:nothing}
+        ${d.source_schema==="lightcadence-authored-scene.v1"?html`<p>New authored scene — no imported original or physical A/B baseline.</p>`:nothing}
         <label>Draft name<input aria-label="Draft name" .value=${d.name} ?disabled=${locked} @input=${(e:Event)=>this.edit(x=>x.name=(e.target as HTMLInputElement).value)}></label>
-        <label>Draft scene<select aria-label="Draft scene" .value=${this.sceneKey} ?disabled=${locked} @change=${(e:Event)=>{this.sceneKey=(e.target as HTMLSelectElement).value;this.clearReview();}}>${d.scenes.map(x=>html`<option value=${x.key}>${x.name}</option>`)}</select></label>
+        <label>Draft scene<select aria-label="Draft scene" .value=${this.sceneKey} ?disabled=${locked} @change=${(e:Event)=>{this.sceneKey=(e.target as HTMLSelectElement).value;this.bulkSelection=[];this.bulkSource="";this.clearReview();}}>${d.scenes.map(x=>html`<option value=${x.key}>${x.name}</option>`)}</select></label>
         ${s?html`<label>Draft scene name<input aria-label="Draft scene name" .value=${s.name} ?disabled=${locked} @input=${(e:Event)=>this.edit(x=>x.scenes.find(y=>y.key===this.sceneKey)!.name=(e.target as HTMLInputElement).value)}></label>
           <div class="actions"><button ?disabled=${locked||!this.valid} @click=${()=>this.requestReview()}>Review edited scene targets</button>
           <button ?disabled=${locked||!this.valid||!this.dirty} @click=${()=>this.save()}>Save inactive scene draft</button>
@@ -252,14 +290,30 @@ export class LightCadenceSceneDrafts extends LitElement{
               html`<button ?disabled=${locked||!this.abReady} @click=${()=>this.startAB(true)}>Start draft A/B including explicit OFF targets</button>`:
               html`<button ?disabled=${locked||!this.abReady} @click=${()=>this.startAB(false)}>Start draft A/B (ON targets)</button>`}`:nothing}
           ${r?html`<p>Prepare a separate effect using reviewed nominal ON goals only. OFF and unchanged targets remain in the original draft and are not included in the show. No calibrated command is copied back into the renderer.</p><button ?disabled=${locked||!this.seedTargets} @click=${()=>this.stage("layered")}>Replace effect editor with ON goals</button><button ?disabled=${locked||!this.seedTargets} @click=${()=>this.stage("timeline")}>Replace timeline with ON goals</button>`:nothing}
+          ${r?.nominal_entities&&!this.privateReference?html`<details><summary>Read-only scene proposal</summary>
+            <p>Nominal targets, before calibration. Explicit OFF is retained; unchanged lights are omitted. No scene is saved or activated.</p>
+            <label>Nominal scene entities JSON<textarea aria-label="Nominal scene entities JSON" readonly rows="8" .value=${JSON.stringify(r.nominal_entities,null,2)}></textarea></label>
+            ${r.native_entities&&this.physical?html`<p>Calibrated/native proposal, based on the current reviewed profiles. No hardware verification.</p>
+              <label>Calibrated scene entities JSON<textarea aria-label="Calibrated scene entities JSON" readonly rows="8" .value=${JSON.stringify(r.native_entities,null,2)}></textarea></label>`:html`<p>No complete calibrated/native proposal available.</p>`}
+          </details>`:nothing}
+          <details><summary>Batch edit selected lights</summary>
+            <p>Explicitly select lights below; edits affect only those selected, including any hidden by the filter. No commands are sent. Copy only an existing goal, never invent a value.</p>
+            <p>${this.bulkSelection.length} lights selected.</p>
+            <label>Copy goal from<select aria-label="Copy goal from" .value=${this.bulkSource} ?disabled=${locked} @change=${(e:Event)=>this.bulkSource=(e.target as HTMLSelectElement).value}><option value="">Select source goal</option>${d.devices.map(x=>html`<option value=${x.key}>${x.entity_id} · ${format(s.targets[x.key])}</option>`)}</select></label>
+            <div class="actions"><button ?disabled=${locked||!this.bulkSelection.length||!this.bulkCopyValid} @click=${()=>this.bulkApply("copy")}>Copy goal to selected lights</button>
+            <button ?disabled=${locked||!this.bulkSelection.length} @click=${()=>this.bulkApply("off")}>Set selected lights OFF</button>
+            <button ?disabled=${locked||!this.bulkSelection.length} @click=${()=>this.bulkApply("unchanged")}>Leave selected lights unchanged</button>
+            <button ?disabled=${locked||!this.bulkSelection.length} @click=${()=>this.bulkSelection=[]}>Clear batch selection</button></div>
+          </details>
           <label>Show scene lights<select aria-label="Show scene lights" .value=${this.deviceFilter} @change=${(e:Event)=>this.deviceFilter=(e.target as HTMLSelectElement).value}><option value="all">All lights</option><option value="changed">Changed targets</option><option value="unresolved">Unresolved or stale bindings</option></select></label>
           <p role="status">${this.visibleDevices(d,s).length} of ${d.devices.length} lights shown · ${d.devices.filter(x=>this.changed(s,x.key)).length} edited targets. Review and save always include the full matrix.</p>
           ${this.visibleDevices(d,s).map(device=>{const t=s.targets[device.key],m=mode(t),result=r?.targets[device.key];return html`<article><h3 class="identity">${device.entity_id}</h3>
+            <label><input type="checkbox" aria-label=${device.key+" select for batch edit"} .checked=${this.bulkSelection.includes(device.key)} ?disabled=${locked} @change=${(e:Event)=>this.selectBulk(device.key,(e.target as HTMLInputElement).checked)}> Select for batch edit</label>
             ${device.related_entity_ids.length?html`<p>Related, not separately controlled: ${device.related_entity_ids.join(", ")}</p>`:nothing}
             <label>Registry binding<select aria-label=${device.key+" registry binding"} .value=${device.binding?.id??""} ?disabled=${locked} @change=${(e:Event)=>this.bind(device,(e.target as HTMLSelectElement).value)}><option value="">Unresolved — no physical target</option>
               ${device.binding&&!this.bindingValid(device)?html`<option value=${device.binding.id}>Stale binding — select again or clear</option>`:nothing}${this.options(device).map(l=>html`<option value=${l.id}>${l.entity_id} · ${l.name}${l.available?"":" (unavailable)"}</option>`)}</select></label>
             ${device.source_registry_id?html`<small>Source registry identity: ${device.source_registry_id}</small>`:nothing}
-            <div class="row"><div><strong>Original</strong><p>${format(s.original[device.key])}</p></div><div><strong>Edited goal</strong><p>${format(t)}</p></div></div>
+            <div class="row"><div><strong>${d.source_schema==="lightcadence-authored-scene.v1"?"Imported original (none)":"Original"}</strong><p>${d.source_schema==="lightcadence-authored-scene.v1"?"No reference":format(s.original[device.key])}</p></div><div><strong>Edited goal</strong><p>${format(t)}</p></div></div>
             <label>Target mode<select aria-label=${device.key+" target mode"} .value=${m} ?disabled=${locked} @change=${(e:Event)=>this.setMode(device.key,t,(e.target as HTMLSelectElement).value)}>${["unchanged","off","rgb","hs","color_temp"].map(x=>html`<option value=${x}>${x}</option>`)}</select></label>
             ${t?.state==="on"?html`<div class="numbers">${this.field(device.key,t,"brightness","Brightness (1–255)",1,255,1)}${m==="rgb"?["Red","Green","Blue"].map((x,i)=>this.field(device.key,t,"rgb_color",x,0,255,1,i)):m==="hs"?[this.field(device.key,t,"hs_color","Hue",0,360,.1,0),this.field(device.key,t,"hs_color","Saturation",0,100,.1,1)]:this.field(device.key,t,"color_temp_kelvin","Kelvin",1700,6500,1)}</div>`:nothing}
             <button ?disabled=${locked} @click=${()=>this.setTarget(device.key,clone(s.original[device.key]))}>Restore original target</button>

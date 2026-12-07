@@ -1065,4 +1065,56 @@ try {
     }
     await page.close();
   });
+  await test("new static scene batch edit and complete inactive proposal",async()=>{
+    const page=await browser.newPage({viewport:{width:390,height:844}});
+    await page.goto(origin);
+    await page.evaluate(async()=>{
+      await customElements.whenDefined("lightcadence-panel");
+      const panel=document.querySelector("lightcadence-panel");window.newSceneCalls=[];
+      const lights=["a","b","c"].map(id=>({id,entity_id:"light."+id,name:id,available:true,area_id:null}));
+      const state={schema_version:1,instance_id:"new-scene",output_mode:"preview",physical_output_enabled:false,sessions:[],targets:{},
+        library:{revision:0,zones:[],scenes:[],scene_drafts:[],persistent:true,fault:false}};
+      panel.hass={callWS:async msg=>{
+        if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["entry"],physical_output_enabled:false,lights};
+        const p=msg.payload;if(p){window.newSceneCalls.push(structuredClone(p));
+          if(p.op==="scene_draft_create"){
+            const devices=p.bindings.map((b,i)=>({key:"light-"+(i+1),entity_id:b.entity_id,related_entity_ids:[],source_registry_id:b.id,binding:b}));
+            const original=Object.fromEntries(devices.map(d=>[d.key,null]));
+            return {...structuredClone(state),prepared_scene_draft:{name:p.name,source_schema:"lightcadence-authored-scene.v1",devices,scenes:[{key:"scene",name:p.name,original,targets:structuredClone(original)}]}};
+          }
+          if(p.op==="scene_draft_review"){
+            const scene=p.value.scenes[0],targets=Object.fromEntries(p.value.devices.map(d=>[d.key,{original:null,goal:scene.targets[d.key],device_id:d.binding.id,status:scene.targets[d.key]?"preview_only":"unchanged",ab_status:"blocked"}]));
+            const nominal_entities=Object.fromEntries(p.value.devices.filter(d=>scene.targets[d.key]!==null).map(d=>[d.binding.entity_id,scene.targets[d.key]]));
+            return {...structuredClone(state),scene_draft_review:{instance_id:state.instance_id,revision:0,scene_key:"scene",name:scene.name,complete:false,comparison_ready:false,hardware_qualified:false,targets,nominal_entities,native_entities:null}};
+          }
+        }
+        return structuredClone(state);
+      }};
+    });
+    await page.getByText("Connected",{exact:true}).waitFor();
+    await page.getByText("Private scene draft workspace",{exact:true}).click();
+    await page.getByText("Create a new static scene",{exact:true}).click();
+    await page.getByLabel("New static scene name",{exact:true}).fill("Evening");
+    for(const id of ["a","b","c"])await page.getByLabel("Add light."+id+" to new scene",{exact:true}).check();
+    await page.getByRole("button",{name:"Prepare new static scene",exact:true}).click();
+    await page.getByText("New inactive scene prepared — all goals unchanged; save explicitly.",{exact:true}).waitFor();
+    await page.getByText("Batch edit selected lights",{exact:true}).click();
+    await page.getByLabel("light-1 select for batch edit",{exact:true}).check();
+    await page.getByLabel("light-2 select for batch edit",{exact:true}).check();
+    await page.getByRole("button",{name:"Set selected lights OFF",exact:true}).click();
+    assert.equal(await page.getByLabel("light-1 target mode",{exact:true}).inputValue(),"off");
+    assert.equal(await page.getByLabel("light-2 target mode",{exact:true}).inputValue(),"off");
+    assert.equal(await page.getByLabel("light-3 target mode",{exact:true}).inputValue(),"unchanged");
+    await page.getByRole("button",{name:"Undo draft edit",exact:true}).click();
+    assert.equal(await page.getByLabel("light-1 target mode",{exact:true}).inputValue(),"unchanged");
+    await page.getByRole("button",{name:"Redo draft edit",exact:true}).click();
+    await page.getByRole("button",{name:"Review edited scene targets",exact:true}).click();
+    await page.getByText("Read-only scene proposal",{exact:true}).click();
+    assert.deepEqual(JSON.parse(await page.getByLabel("Nominal scene entities JSON",{exact:true}).inputValue()),{"light.a":{"state":"off"},"light.b":{"state":"off"}});
+    assert.equal(await page.getByLabel("Calibrated scene entities JSON",{exact:true}).count(),0);
+    await page.getByLabel("light-3 target mode",{exact:true}).selectOption("off");
+    assert.equal(await page.getByLabel("Nominal scene entities JSON",{exact:true}).count(),0);
+    assert.deepEqual(await page.evaluate(()=>window.newSceneCalls.map(x=>x.op)),["scene_draft_create","scene_draft_review"]);
+    await page.close();
+  });
 } finally {await browser.close();await new Promise(resolve=>server.close(resolve));}

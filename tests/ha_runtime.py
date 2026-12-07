@@ -406,6 +406,26 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             assert next(s for s in stopped["result"]["sessions"] if s["id"]==compared["id"])["phase"]=="stopped"
             assert authority.states==originals
             assert runtime.library.data["scene_drafts"]==[]
+            before_new=len(authority.writes)
+            create={"op":"scene_draft_create","instance_id":runtime.instance_id,"revision":runtime.library.data["revision"],
+                    "name":"New synthetic scene","bindings":[{"id":b.id,"entity_id":b.entity_id}]}
+            async with await auth(session,ordinary) as denied_ws:
+                denied=await command(denied_ws,1,"lightcadence/physical",entry_id=entry_id,payload=create)
+                assert not denied["success"] and denied["error"]["code"]=="unauthorized",denied
+            rejected=await command(ws,42,"lightcadence/physical",entry_id=entry_id,payload={
+                **create,"bindings":[{"id":b.id,"entity_id":"light.wrong"}]})
+            assert not rejected["success"] and rejected["error"]["code"]=="invalid_selection",rejected
+            created=await command(ws,43,"lightcadence/physical",entry_id=entry_id,payload=create)
+            assert created["success"],created
+            new=created["result"]["prepared_scene_draft"]
+            new["scenes"][0]["targets"]["light-1"]={"state":"off"}
+            report=await command(ws,44,"lightcadence/physical",entry_id=entry_id,payload={
+                "op":"scene_draft_review","instance_id":runtime.instance_id,"revision":create["revision"],
+                "value":new,"scene_key":"scene"})
+            assert report["success"],report
+            result=report["result"]["scene_draft_review"]
+            assert result["native_entities"]=={b.entity_id:{"state":"off"}} and not result["comparison_ready"],result
+            assert len(authority.writes)==before_new and authority.states==originals
         assert await hass.config_entries.async_unload(entry_id)
         try:
             await hass.services.async_call("lightcadence", "turn_off", {"entity_id": a.entity_id}, blocking=True)

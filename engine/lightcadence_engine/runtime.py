@@ -14,7 +14,7 @@ from .enrollment import PhysicalSessions
 from .audio import AudioHub
 from .library import ProjectLibrary
 from .scene_launch import SceneLaunches
-from .scene_drafts import decode_scene_draft, prepare_scene_draft, raw_state
+from .scene_drafts import AUTHORED_SCHEMA, create_authored_draft, decode_scene_draft, prepare_scene_draft, raw_state
 
 
 def fields(value, required, optional=()):
@@ -327,6 +327,7 @@ class PreviewRuntime:
         """Shared inactive prepare and review, including unsaved edits."""
         op=body["op"]
         fields(body,("op","revision","document","name") if op=="scene_draft_prepare" else
+               ("op","revision","bindings","name") if op=="scene_draft_create" else
                ("op","revision","value","scene_key"))
         from .sessions import StaleRevision
         if type(body["revision"]) is not int or body["revision"]!=self.library.data["revision"]:
@@ -335,6 +336,10 @@ class PreviewRuntime:
             raise OSError("library unavailable")
         if op=="scene_draft_prepare":
             return {**self.state(),"prepared_scene_draft":prepare_scene_draft(body["document"],body["name"])}
+        if op=="scene_draft_create":
+            draft=create_authored_draft(body["bindings"],body["name"])
+            self.validate_primary_devices([r["binding"]["id"] for r in draft["devices"]])
+            return {**self.state(),"prepared_scene_draft":draft}
         draft=decode_scene_draft(body["value"])
         self.validate_primary_devices([r["binding"]["id"] for r in draft["devices"] if r["binding"] is not None])
         scene=next((x for x in draft["scenes"] if x["key"]==body["scene_key"]),None)
@@ -369,15 +374,29 @@ class PreviewRuntime:
                 if "status" not in row:
                     row.update(projections[row["device_id"]])
         for row in rows.values():
-            row.update(self.draft_comparison_status(row,physical))
+            if draft["source_schema"]==AUTHORED_SCHEMA:
+                row.update(ab_status="unchanged" if row["goal"] is None else "blocked",
+                           ab_reason="New scene has no imported A/B baseline")
+            else:
+                row.update(self.draft_comparison_status(row,physical))
         comparison_ready=(physical and any(row["ab_status"]=="ready" for row in rows.values())
                           and all(row["ab_status"] in ("unchanged","ready") for row in rows.values()))
+        # No partial export masquerading as a whole scene. Omit unchanged,
+        # preserve explicit OFF, and keep nominal versus corrected separate.
+        active=[(d,rows[d["key"]]) for d in draft["devices"] if rows[d["key"]]["goal"] is not None]
+        nominal_entities=None
+        native_entities=None
+        if active and all(d["binding"] is not None for d,_ in active):
+            nominal_entities={d["binding"]["entity_id"]:row["goal"] for d,row in active}
+            if physical and all(row["status"] in ("off_preserved","projected") for _,row in active):
+                native_entities={d["binding"]["entity_id"]:row["ha"] for d,row in active}
         fingerprint=hashlib.sha256(json.dumps([self.instance_id,body["revision"],draft,scene["key"]],
                                             sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
         return {**self.state(),"scene_draft_review":{"instance_id":self.instance_id,"revision":body["revision"],
                 "scene_key":scene["key"],"name":scene["name"],"targets":rows,"fingerprint":fingerprint,
                 "complete":physical and all(row["status"] in ("unchanged","off_preserved","projected") for row in rows.values()),
-                "comparison_ready":comparison_ready,"hardware_qualified":False}}
+                "comparison_ready":comparison_ready,"nominal_entities":nominal_entities,
+                "native_entities":native_entities,"hardware_qualified":False}}
 
     def review_effect_template(self, body):
         """Review the exact unsaved editor template, without acquiring any lease."""
@@ -412,7 +431,7 @@ class PreviewRuntime:
     def command(self, body):
         if isinstance(body,dict) and body.get("op")=="effect_template_review":
             return self.review_effect_template(body)
-        if isinstance(body, dict) and body.get("op") in ("scene_draft_prepare","scene_draft_review"):
+        if isinstance(body, dict) and body.get("op") in ("scene_draft_prepare","scene_draft_create","scene_draft_review"):
             return self.scene_draft_operation(body)
         if isinstance(body, dict) and body.get("op") == "scene_start":
             replay, launch = self.scene_launches.prepare(body, self.library)
@@ -833,7 +852,7 @@ class PhysicalRuntime(PreviewRuntime):
             raise ValueError("runtime closing")
         if isinstance(body,dict) and body.get("op")=="effect_template_review":
             return self.review_effect_template(body)
-        if isinstance(body,dict) and body.get("op") in ("scene_draft_prepare","scene_draft_review"):
+        if isinstance(body,dict) and body.get("op") in ("scene_draft_prepare","scene_draft_create","scene_draft_review"):
             return self.scene_draft_operation(body)
         if isinstance(body, dict) and body.get("op") == "calibration_project":
             fields(body, ("op", "revision", "devices", "targets"))

@@ -8,6 +8,7 @@ DRAFT_FIELDS = ("name", "source_schema", "devices", "scenes")
 DEVICE_FIELDS = ("key", "entity_id", "related_entity_ids", "source_registry_id", "binding")
 SCENE_FIELDS = ("key", "name", "original", "targets")
 SOURCE_SCHEMAS = ("lightcadence-handoff.v1", "loft-lightcadence-handoff.v1")
+AUTHORED_SCHEMA = "lightcadence-authored-scene.v1"
 
 
 def exact(value, keys):
@@ -59,7 +60,8 @@ def raw_state(value):
 def decode_scene_draft(value):
     exact(value,DRAFT_FIELDS)
     string(value["name"])
-    if value["source_schema"] not in SOURCE_SCHEMAS:
+    authored=value["source_schema"]==AUTHORED_SCHEMA
+    if not authored and value["source_schema"] not in SOURCE_SCHEMAS:
         raise ValueError("unsupported handoff schema")
     devices,scenes=value["devices"],value["scenes"]
     if not isinstance(devices,list) or not devices or not isinstance(scenes,list) or not scenes:
@@ -75,6 +77,8 @@ def decode_scene_draft(value):
         related.extend(entity(e) for e in aliases)
         if row["source_registry_id"] is not None:
             string(row["source_registry_id"])
+        if authored and (row["source_registry_id"] is None or aliases):
+            raise ValueError("authored scenes require stable primary source identities")
         binding=row["binding"]
         if binding is not None:
             exact(binding,("id","entity_id"))
@@ -83,6 +87,8 @@ def decode_scene_draft(value):
             if row["source_registry_id"] is not None and binding["id"]!=row["source_registry_id"]:
                 raise ValueError("source registry identity mismatch")
     unique(keys)
+    if authored:
+        unique([row["source_registry_id"] for row in devices])
     unique(entities+related)
     unique(bindings)
     unique(bound_entities)
@@ -99,6 +105,10 @@ def decode_scene_draft(value):
                 raise ValueError("complete explicit scene matrix required")
             for target in values.values():
                 raw_state(target)
+                if authored and column=="original" and target is not None:
+                    raise ValueError("authored scenes have no imported original evidence")
+    if authored and len(scenes)!=1:
+        raise ValueError("one authored scene per draft")
     unique(scene_keys)
     return value
 
@@ -169,3 +179,26 @@ def prepare_scene_draft(document, title):
         scenes.append({"key":key,"name":source["name"],"original":targets,"targets":deepcopy(targets)})
     return decode_scene_draft({"name":string(title),"source_schema":document["schema"],
                                "devices":devices,"scenes":scenes})
+
+
+def create_authored_draft(bindings,title):
+    """Prepare a new inactive scene from explicit stable HA identity selections.
+
+    No captured or imported original; all goals start unchanged.
+    The HA bridge validates the identity pairs against its current registry.
+    """
+    title=string(title).strip()
+    if not isinstance(bindings,list) or not bindings:
+        raise ValueError("select at least one primary light")
+    devices=[]
+    for i,binding in enumerate(bindings):
+        exact(binding,("id","entity_id"))
+        stable=string(binding["id"])
+        current=entity(binding["entity_id"])
+        devices.append({"key":f"light-{i+1}","entity_id":current,
+                        "related_entity_ids":[],"source_registry_id":stable,
+                        "binding":{"id":stable,"entity_id":current}})
+    cells={r["key"]:None for r in devices}
+    return decode_scene_draft({"name":title,"source_schema":AUTHORED_SCHEMA,
+        "devices":devices,"scenes":[{"key":"scene","name":title,"original":cells,
+                                   "targets":deepcopy(cells)}]})

@@ -874,3 +874,41 @@ class DraftABAdmissionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(runtime.manager.snapshots(),())
         finally:
             await runtime.close()
+
+
+class AuthoredNativeProposalTests(unittest.IsolatedAsyncioTestCase):
+    async def test_calibrated_export_is_complete_and_inactive(self):
+        class NoIO(Authority):
+            async def read(self,p): raise AssertionError("proposal read hardware")
+            async def write(self,p,s): raise AssertionError("proposal wrote hardware")
+        profiles=[ChromaProfile(d,d,"synthetic","test","127.0.0.1",0,10001+i) for i,d in enumerate(("a","b"))]
+        runtime=PhysicalRuntime(profiles,NoIO(),enabled=True,transport_factory=lambda p,c:Adapter(p))
+        try:
+            draft=(await runtime.command(dict(op="scene_draft_create",revision=0,name="New",bindings=[
+                {"id":d,"entity_id":"light."+d} for d in ("a","b","c")])))["prepared_scene_draft"]
+            scene=draft["scenes"][0]
+            scene["targets"]["light-1"]={"state":"on","color_mode":"rgb","rgb_color":[255,100,0],"brightness":128}
+            scene["targets"]["light-2"]={"state":"off"}
+            await runtime.command(dict(op="library_save",kind="calibrations",id=None,revision=0,value=VALUE))
+            body=dict(op="scene_draft_review",revision=1,value=draft,scene_key="scene")
+            report=(await runtime.command(body))["scene_draft_review"]
+            self.assertEqual(report["nominal_entities"]["light.a"]["rgb_color"],[255,100,0])
+            self.assertEqual(report["native_entities"]["light.a"],report["targets"]["light-1"]["ha"])
+            self.assertNotEqual(report["native_entities"]["light.a"]["rgb_color"],[255,100,0])
+            self.assertEqual(report["native_entities"]["light.b"],{"state":"off"})
+            self.assertNotIn("light.c",report["native_entities"])
+            self.assertFalse(report["comparison_ready"])
+            with self.assertRaises(ValueError):
+                await runtime.command({**body,"op":"scene_draft_ab_start","fingerprint":report["fingerprint"],"request_id":"blocked","include_off":True})
+            scene["targets"]["light-3"]={"state":"off"}
+            report=(await runtime.command(body))["scene_draft_review"]
+            self.assertIsNone(report["native_entities"])
+            self.assertIn("light.c",report["nominal_entities"])
+            draft["devices"][2]["binding"]=None
+            report=(await runtime.command(body))["scene_draft_review"]
+            self.assertIsNone(report["nominal_entities"])
+            self.assertIsNone(report["native_entities"])
+            self.assertEqual(runtime.manager.snapshots(),())
+            self.assertEqual(runtime.library.data["scene_drafts"],[])
+        finally:
+            await runtime.close()

@@ -368,3 +368,28 @@ scene write. Stop uses the existing RESTORE path and A/B switches reuse the
 same lease. A stale digest or revision is rejected, not silently re-reviewed
 for admission. An uncertain result requires inspecting running sessions; no
 automatic retry. This is source/software capability, not actual lamp approval.
+
+## Authored static scenes and complete read-only scene proposals
+
+The same inactive matrix editor now prepares an independent new scene from
+explicit current registry identity pairs. The authored schema
+lightcadence-authored-scene.v1 records no captured or imported original:
+all original cells are null, all goals initially unchanged, one scene per
+draft. Stable source identity is immutable, and the same registry, primary
+light and library CAS checks apply. No automatic import, activation or save.
+Older builds do not understand this new authored schema: preserve the older
+library and use a separate backup before any upgrade/downgrade.
+
+Batch edits can set selected goals OFF, leave them unchanged, or copy a
+structurally valid existing goal. The selected set is explicit, including
+filtered-out rows, and one undo entry covers each batch. No inferred target,
+measurement, native mode or safety limit. A/B is not available for a new
+authored scene without an imported baseline.
+
+The original scene review now provides complete nominal and, in physical
+mode only, calibrated/native entity maps. Explicit OFF remains a power-only
+state and unchanged cells are omitted. Empty or unresolved nominal maps are
+not exported; any blocked or unenrolled explicit row suppresses the complete
+native map. Read-only JSON remains fenced by current draft, library revision,
+engine instance and registry bindings. It is not a live HA scene, does not
+apply or save any HA configuration, and is not hardware or optical evidence.

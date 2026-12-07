@@ -151,7 +151,14 @@ def selection_fence(payload, lights, spatial=None):
             raise ValueError("invalid synthetic identity review")
     if "identity_review" in payload:
         raise ValueError("unexpected identity review")
-    if payload.get("op") == "scene_draft_review" or (payload.get("op") == "library_save" and payload.get("kind") == "scene_drafts"):
+    if payload.get("op")=="scene_draft_create":
+        bindings=payload.get("bindings")
+        if (not isinstance(bindings,list) or not bindings or
+                not all(isinstance(b,dict) and set(b)=={"id","entity_id"} and isinstance(b["id"],str)
+                        and isinstance(b["entity_id"],str) and actual.get(b["id"])==b["entity_id"] for b in bindings)
+                or len({b["id"] for b in bindings})!=len(bindings)):
+            raise ValueError("invalid synthetic authored scene identities")
+    if payload.get("op") in ("scene_draft_review","scene_draft_ab_start") or (payload.get("op") == "library_save" and payload.get("kind") == "scene_drafts"):
         if not isinstance(value,dict):
             raise ValueError("invalid draft")
         bindings=[r["binding"] for r in value["devices"] if r["binding"] is not None]

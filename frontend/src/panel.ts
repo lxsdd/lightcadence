@@ -257,7 +257,7 @@ class LightCadencePanel extends LitElement {
       if(payload.op==="calibration_project")this.calibrationProjection=state.calibration_projection;
       if(payload.op==="scene_review")this.savedReview=state.saved_scene_review;
       if(payload.op==="effect_template_review"){this.effectTemplateKey=JSON.stringify(payload);this.effectTemplateReview=state.effect_template_review;}
-      if(payload.op==="scene_draft_prepare"||payload.op==="scene_draft_review"||((payload.op==="library_save"||payload.op==="library_delete")&&payload.kind==="scene_drafts"))(this.renderRoot.querySelector("lightcadence-scene-drafts") as LightCadenceSceneDrafts|null)?.confirmed(payload,state);
+      if(payload.op==="scene_draft_prepare"||payload.op==="scene_draft_create"||payload.op==="scene_draft_review"||((payload.op==="library_save"||payload.op==="library_delete")&&payload.kind==="scene_drafts"))(this.renderRoot.querySelector("lightcadence-scene-drafts") as LightCadenceSceneDrafts|null)?.confirmed(payload,state);
       if((payload.op==="library_save"||payload.op==="library_delete")&&(payload.kind==="calibrations"||payload.kind==="calibration_drafts")){(this.renderRoot.querySelector("lightcadence-calibration") as (HTMLElement & {confirmed:(command:CalibrationCommand,s:Snapshot)=>void})|null)?.confirmed(payload,state);}
       if((payload.op==="library_save"||payload.op==="library_delete")&&payload.kind==="floorplans"){(this.renderRoot.querySelector("lightcadence-floorplan") as (HTMLElement & {confirmed:()=>void})|null)?.confirmed();}
       if(payload.op==="library_save"||payload.op==="library_delete"){

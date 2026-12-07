@@ -235,3 +235,52 @@ class SceneDraftLibraryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse((await response.json())["effect_template_review"]["valid"])
             self.assertEqual(runtime.library.data["revision"],0)
             self.assertEqual(runtime.manager.snapshots(),())
+
+
+class AuthoredSceneTests(unittest.IsolatedAsyncioTestCase):
+    async def test_blank_scene_http_roundtrip_and_explicit_power_intent(self):
+        from aiohttp import ClientSession
+        from aiohttp.test_utils import TestServer
+        from engine.lightcadence_engine.server import create_app
+        from engine.lightcadence_engine.scene_drafts import decode_scene_draft
+        from engine.lightcadence_engine.runtime import PreviewRuntime
+        from copy import deepcopy
+        runtime=PreviewRuntime()
+        headers={"Authorization":"Bearer "+"x"*40}
+        bindings=[{"id":x,"entity_id":"light."+x} for x in ("a","b","c")]
+        async with TestServer(create_app("x"*40,runtime)) as server,ClientSession() as client:
+            url=server.make_url("/v1/preview")
+            body=dict(op="scene_draft_create",instance_id=runtime.instance_id,revision=0,name="New scene",bindings=bindings)
+            async with client.post(url,headers=headers,json={**body,"instance_id":"old"}) as response:
+                self.assertEqual(response.status,409)
+            async with client.post(url,headers=headers,json={**body,"bindings":[bindings[0],bindings[0]]}) as response:
+                self.assertEqual(response.status,400)
+            async with client.post(url,headers=headers,json=body) as response:
+                self.assertEqual(response.status,200)
+                draft=(await response.json())["prepared_scene_draft"]
+            self.assertEqual(runtime.library.data["revision"],0)
+            s=draft["scenes"][0]
+            self.assertEqual(s["original"],s["targets"])
+            self.assertTrue(all(v is None for v in s["original"].values()))
+            review=dict(op="scene_draft_review",instance_id=runtime.instance_id,revision=0,value=draft,scene_key=s["key"])
+            async with client.post(url,headers=headers,json=review) as response:
+                empty=(await response.json())["scene_draft_review"]
+            self.assertIsNone(empty["nominal_entities"])
+            s["targets"]["light-1"]={"state":"off"}
+            s["targets"]["light-2"]={"state":"on","color_mode":"color_temp","color_temp_kelvin":3200,"brightness":128}
+            async with client.post(url,headers=headers,json=review) as response:
+                self.assertEqual(response.status,200)
+                report=(await response.json())["scene_draft_review"]
+            self.assertEqual(report["nominal_entities"],{"light.a":{"state":"off"},"light.b":s["targets"]["light-2"]})
+            self.assertIsNone(report["native_entities"])
+            self.assertFalse(report["comparison_ready"])
+            bad=deepcopy(draft);bad["scenes"][0]["original"]["light-1"]={"state":"off"}
+            with self.assertRaises(ValueError): decode_scene_draft(bad)
+            bad=deepcopy(draft);bad["devices"][0]["binding"]={"id":"other","entity_id":"light.a"}
+            with self.assertRaises(ValueError): decode_scene_draft(bad)
+            save=dict(op="library_save",instance_id=runtime.instance_id,revision=0,kind="scene_drafts",id=None,value=draft)
+            async with client.post(url,headers=headers,json=save) as response:
+                self.assertEqual(response.status,200)
+                saved=(await response.json())["library"]["scene_drafts"][0]
+            self.assertEqual(saved["scenes"][0],s)
+            self.assertEqual(runtime.manager.snapshots(),())

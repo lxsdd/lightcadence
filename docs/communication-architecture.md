@@ -97,3 +97,17 @@ headroom and denials using its existing state snapshot, without device polls.
 The rolling history is process-local and lost on restart; firmware quota
 windows and other writers are not known. No claim of actual device-wide
 compliance, external traffic reservation or optical acceptance.
+
+
+A correlated native `-1 / client quota exceeded` rejection is now counted
+separately from local reservation denials and other errors. For 60 seconds
+after the latest observed rejection, new show and manual admissions are
+blocked before device I/O; no timer starts or retries a command. Explicit
+stop/restore and recovery retain their existing reserved transaction path
+and may still fail if the device rejects them. The diagnostic fields
+`native_quota_rejections`, `admission_hold_seconds` and
+`admission_rejected` are process-local, not a device-wide or persistent
+firmware lockup diagnosis. An uncorrelated reply or unrelated -1 error
+does not establish native quota exhaustion. The UDP RGB path remains
+independent of the normal streaming quota, but its TCP state admission and
+restore are not assumed exempt. No automatic reboot or fallback.

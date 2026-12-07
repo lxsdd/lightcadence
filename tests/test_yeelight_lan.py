@@ -6,7 +6,7 @@ import unittest
 from engine.lightcadence_engine.enrollment import ChromaProfile
 from engine.lightcadence_engine.yeelight_lan import (
     LanBinding, LanStateError, YeelightLanStatePort, compose_lan_candidate,
-    _decode, YeelightTcpOutput, NativeCommandBudget,
+    _decode, YeelightTcpOutput, NativeCommandBudget, NativeQuotaError,
 )
 
 
@@ -44,6 +44,7 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
         self.properties = ["on", "60", "16711680", "1", "0", "0"]
         self.wrong_id = False
         self.reject = False
+        self.native_quota = False
         self.apply = True
         self.connections = 0
         self.handlers = set()
@@ -88,7 +89,9 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
                 # Deliberately interleave unsolicited props with the actual response.
                 writer.write(b'{"method":"props","params":{"power":"off"}}\r\n')
                 rid = obj["id"] + int(self.wrong_id)
-                if method == "get_prop":
+                if self.native_quota:
+                    response = {"id": rid, "error": {"code": -1, "message": "client quota exceeded"}}
+                elif method == "get_prop":
                     values = self.properties.copy()
                     if obj["params"] == ["power", "bright", "rgb", "ct", "color_mode", "flowing", "music_on"]:
                         power, bright, color, mode, flowing, music = values
@@ -335,6 +338,66 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([m for m, _ in self.commands], ["set_scene"])
         finally:
             adapter.close()
+
+    async def test_native_quota_blocks_new_admission_but_preserves_restore_path(self):
+        binding = self.tcp_binding()
+        now = [0.]
+        authority = YeelightLanStatePort([binding], timeout=.5, clock=lambda: now[0])
+        adapter = YeelightTcpOutput(binding.profile, authority, lambda: now[0])
+        from types import SimpleNamespace
+        from engine.lightcadence_engine.effects import LightTarget
+        frame = SimpleNamespace(device_id="tcp-test", target=LightTarget(0,0,1,.8))
+        try:
+            await adapter.acquire()
+            self.native_quota = True
+            with self.assertRaises(NativeQuotaError):
+                await adapter.send_frame(frame)
+            self.assertIsNone(adapter.connection)
+            budget = authority.budget_snapshot(binding.profile)
+            self.assertEqual(budget["native_quota_rejections"], 1)
+            self.assertEqual(budget["attempts"], 1)
+            self.assertEqual(budget["admission_hold_seconds"], 60.)
+            for operation in ("start", "off_start", "manual"):
+                with self.assertRaises(NativeQuotaError):
+                    authority.check_capacity(binding.profile, operation)
+            self.assertEqual(self.connections, 1)
+            self.assertEqual(len(self.commands), 1)
+            self.native_quota = False
+            # Explicit restore transactions remain possible during the hold.
+            self.assertTrue(await authority.write(binding.profile, _decode("on", 60, 255)))
+            self.assertEqual((await authority.read(binding.profile)).state, _decode("on",60,255))
+            self.assertEqual(authority.budget_snapshot(binding.profile)["admission_rejected"], 3)
+            now[0] = 59.9
+            with self.assertRaises(NativeQuotaError):
+                authority.check_capacity(binding.profile,"start")
+            now[0] = 60.
+            authority.check_capacity(binding.profile,"start")
+            self.assertEqual(authority.budget_snapshot(binding.profile)["native_quota_rejections"], 1)
+        finally:
+            adapter.close()
+
+    async def test_native_quota_read_is_correlated_and_prevents_chroma_acquire(self):
+        runtime = compose_lan_candidate([self.binding], enabled=True, timeout=.5)
+        command = {"op":"start","request_id":"quota","zone_id":"zone",
+                   "devices":["test"],"effect":{"kind":"rainbow"}}
+        try:
+            self.native_quota = self.wrong_id = True
+            with self.assertRaises(LanStateError) as err:
+                await runtime.command(command)
+            self.assertNotIsInstance(err.exception, NativeQuotaError)
+            self.assertEqual(runtime.state()["communication_budgets"]["test"]["native_quota_rejections"],0)
+            self.wrong_id = False
+            with self.assertRaises(NativeQuotaError):
+                await runtime.command(command)
+            before = len(self.commands)
+            self.native_quota = False
+            with self.assertRaises(NativeQuotaError):
+                await runtime.command(command)
+            self.assertEqual(len(self.commands),before)
+            self.assertEqual(runtime.manager.snapshots(),())
+            self.assertEqual(self.chroma_messages,[])
+        finally:
+            await runtime.close()
 
     async def test_tcp_quota_and_identical_target_coalescing(self):
         binding = self.tcp_binding()

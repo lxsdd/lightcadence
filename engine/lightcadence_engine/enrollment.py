@@ -18,6 +18,35 @@ from .output import DeviceOutput, OutputCoordinator
 from .sessions import Conflict, DeviceState, SessionError, SessionManager, StopPolicy, TimelineStart
 
 
+class AdmissionFailureDetails:
+    """Authenticated API admission diagnostic; never serialize raw exceptions."""
+
+    _REASONS = {
+        "local aggregate TCP command budget exhausted": "local_budget_exhausted",
+        "device reported native TCP quota rejection": "native_quota_rejected",
+        "new native admission held after device quota rejection": "native_quota_held",
+        "invalid RGB state": "invalid_state",
+        "invalid CT state": "invalid_state",
+        "Tuya status unavailable or unsupported": "tuya_state_unavailable",
+        "Tuya transport unavailable": "tuya_transport_unavailable",
+        "discovery identity or capabilities mismatch": "identity_or_capability_mismatch",
+        "unsupported or active external device mode": "unsupported_or_external_mode",
+        "incomplete LAN state": "incomplete_state",
+        "invalid LAN state": "invalid_state",
+        "LAN request rejected or response uncorrelated": "lan_request_rejected_or_uncorrelated",
+        "LAN transaction unavailable or invalid": "lan_transaction_unavailable",
+        "session response unavailable or invalid": "chroma_response_unavailable",
+        "peer rejected session request": "chroma_peer_rejected",
+        "invalid correlated session response": "chroma_invalid_response",
+        "acquisition response arrived after validity window": "acquisition_expired",
+    }
+
+    def __init__(self, phase, failures):
+        self.failures = tuple({"device_id": device, "phase": phase,
+                               "reason": self._REASONS.get(str(exc), "io_unavailable")}
+                              for device, exc in failures)
+
+
 @dataclass(frozen=True, slots=True)
 class ChromaProfile:
     device_id: str
@@ -324,7 +353,11 @@ class PhysicalSessions:
             adapter = self._adapters[d]
             check = getattr(adapter.state_port,"check_capacity",None)
             if callable(check):
-                check(adapter.profile,"off_start" if d in off else "start")
+                try:
+                    check(adapter.profile,"off_start" if d in off else "start")
+                except OSError as exc:
+                    exc.admission_details = AdmissionFailureDetails("capacity", [(d, exc)])
+                    raise
         self._reserved.update(selected)
         self._pending.add(request_id)
         attempted = []
@@ -334,7 +367,8 @@ class PhysicalSessions:
             # Independent devices run concurrently; a failed child never
             # escapes the batch while its siblings are still executing.
             captured = await self._settle(
-                [self._adapters[d].observe() for d in selected])
+                [self._adapters[d].observe() for d in selected],
+                selected, "state_read")
             originals = dict(zip(selected, captured, strict=True))
             if self.journal is not None:
                 self.journal.add(originals, policy)
@@ -342,7 +376,9 @@ class PhysicalSessions:
             attempted = [self._adapters[d] for d in selected]
             for d in off:
                 self._adapters[d].prepare_off(originals[d])
-            await self._settle([self._adapters[d].transport.acquire() for d in selected if d not in off])
+            acquiring = tuple(d for d in selected if d not in off)
+            await self._settle([self._adapters[d].transport.acquire() for d in acquiring],
+                               acquiring, "transport_acquire")
             # Individual acquisitions may expire while their peers settle.
             # No await or hidden reacquisition before session publication.
             if any(self._adapters[d].terminal_failure() for d in selected if d not in off):
@@ -361,10 +397,21 @@ class PhysicalSessions:
             self._pending.discard(request_id)
 
     @staticmethod
-    async def _settle(operations):
+    async def _settle(operations, devices, phase):
         results = await asyncio.gather(*operations, return_exceptions=True)
+        # Never turn a child cancellation into an ordinary HTTP failure.
         for result in results:
-            if isinstance(result, BaseException):
+            if isinstance(result, BaseException) and not isinstance(result, Exception):
+                raise result
+        for result in results:
+            if isinstance(result, Exception):
+                # Preserve the original first-failure status for mixed ordinary errors.
+                if isinstance(result, OSError):
+                    failures = [(device, value) for device, value in
+                                zip(devices, results, strict=True)
+                                if isinstance(value, OSError)]
+                    result.admission_details = AdmissionFailureDetails(phase, failures)
+                    raise result
                 raise result
         return results
 

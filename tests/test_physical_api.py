@@ -107,6 +107,39 @@ class PhysicalApiTests(unittest.IsolatedAsyncioTestCase):
             async with asyncio.timeout(.03):
                 await asyncio.get_running_loop().sock_recvfrom(self.peer, 4096)
 
+    async def test_capacity_diagnostic_without_io(self):
+        def fail(profile, operation):
+            raise OSError("local aggregate TCP command budget exhausted")
+        async def unexpected_read(profile):
+            self.fail("capacity failure must precede state I/O")
+        self.authority.check_capacity = fail
+        self.authority.read = unexpected_read
+        code, body = await self.request(self.start_body())
+        self.assertEqual((code, body), (503, {"error": "transport_unavailable",
+            "admission_failures": [{"device_id": "lamp", "phase": "capacity",
+                                    "reason": "local_budget_exhausted"}]}))
+        self.assertEqual(self.runtime.manager.snapshots(), ())
+        self.assertFalse(self.runtime.physical._reserved or self.runtime.physical._pending)
+        self.assertEqual(self.authority.writes, [])
+
+    async def test_state_failure_diagnostic_redacts_raw_exception(self):
+        calls = []
+        async def fail(profile):
+            calls.append(profile.device_id)
+            raise OSError("synthetic secret diagnostic must not leave the engine")
+        self.authority.read = fail
+        code, body = await self.request(self.start_body())
+        self.assertEqual((code, body), (503, {"error": "transport_unavailable",
+            "admission_failures": [{"device_id": "lamp", "phase": "state_read",
+                                    "reason": "io_unavailable"}]}))
+        self.assertEqual(calls, ["lamp"])
+        self.assertEqual(self.runtime.manager.snapshots(), ())
+        self.assertFalse(self.runtime.physical._reserved or self.runtime.physical._pending)
+        self.assertEqual(self.authority.writes, [])
+        with self.assertRaises(TimeoutError):
+            async with asyncio.timeout(.03):
+                await asyncio.get_running_loop().sock_recvfrom(self.peer, 4096)
+
     async def test_stale_instance_cannot_write_or_start(self):
         for payload in (self.start_body(), {"op": "manual_set", "request_id": "manual", "device_id": "lamp", "state": MANUAL}):
             code, error = await self.request({**payload, "instance_id": "old-engine"})

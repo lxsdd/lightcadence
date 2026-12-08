@@ -77,12 +77,20 @@ class ChromaTests(unittest.IsolatedAsyncioTestCase):
             await task
         self.assertFalse(self.adapter.ready)
 
+    async def test_correlated_denial_keeps_safe_reason(self):
+        task = asyncio.create_task(self.adapter.acquire())
+        msg, addr = await self.receive()
+        self.reply(addr, {"id": msg["id"], "error": {"message": "synthetic private detail"}})
+        with self.assertRaisesRegex(ChromaError, "^peer rejected session request$"):
+            await task
+        self.assertFalse(self.adapter.ready)
+
     async def test_invalid_token_and_renewal_denial_fail_closed(self):
         task = asyncio.create_task(self.adapter.acquire())
         msg, addr = await self.receive()
         self.reply(addr, {"id": msg["id"], "method": "udp_sess_token",
                           "params": {"token": "not-a-token"}})
-        with self.assertRaises(ChromaError):
+        with self.assertRaisesRegex(ChromaError, "^invalid correlated session response$"):
             await task
         self.assertFalse(self.adapter.ready)
         await self.acquire()

@@ -189,3 +189,28 @@ state before stop after scene deletion, retaining its exact write count.
 No production logic, test exclusions, or CI gates changed in this repair.
 The new no-op/uncertain-ACK and orphaned-binding regressions remain intact.
 Actual receiving CI required; no physical latency or hardware claim.
+
+## Hot-path ownership checks and unchanged diagnostic snapshots
+
+The qualified baseline fd5344a71e30aea27249a417409fb16196859db9 (push
+48106661674, 222 engine and 28 browser tests, zero artifacts) built a full
+session snapshot per eligible device in pump and multiple times per send.
+For a steady successful synthetic three-tick fleet, the source-derived
+baseline is 12N full snapshots (4N per tick); the candidate asserts zero
+in the original pump/send path for 15/32/64/128 virtual participants.
+The manager exposes only the current running owner/generation, rechecked
+after asynchronous preparation and before consuming the latest frame;
+actual frame validation and stop/recovery locks are unchanged. Public
+session serialization is unchanged; stop still obtains complete snapshots.
+The terminal fence and preparation-without-frame behavior are retained.
+No transport rate, renewal schedule, quotas or physical limits are changed.
+
+Percentiles from the existing 256-sample window are cached only until the
+next successful submission. Lifetime counters and mailbox observations
+remain current; returned mappings cannot mutate the cache. An instrumented
+regression expects 3 sorts rather than 63 for the first + 20 unchanged-window
+snapshots, and 3 more after a new successful submission. These are exact
+synthetic work counts, not measured CPU, physical throughput or optical
+latency. CI and independent second review pending; hardware acceptance
+OPEN. LC-QUOTA-FRESHNESS-01 remains covered by the existing original HA
+899+1/899+2 test and live plan projection; no duplicate implementation.

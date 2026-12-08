@@ -196,6 +196,18 @@ class SessionManager:
     def owner(self, device_id: str) -> str | None:
         return self._owners.get(device_id)
 
+    def running_output_epoch(self, device_id: str) -> tuple[str, int] | None:
+        """Read the live running owner/generation without copying session members.
+
+        Only the owning event loop calls this; consumers must recheck after
+        every await and still validate the actual frame before submission.
+        """
+        owner = self._owners.get(device_id)
+        if owner is None:
+            return None
+        session = self._sessions[owner]
+        return (owner, session.generation) if session.phase is Phase.RUNNING else None
+
     def start(self, request_id: str, zone_id: str, devices: Mapping[str, DeviceState],
               effect: Effect, stop_policy: StopPolicy = StopPolicy.RESTORE,
               positions: Mapping[str, float] | None = None, *, comparison=None, reference=None, comparison_alt=None,

@@ -4,6 +4,7 @@ from hashlib import sha256
 import io
 import json
 from pathlib import Path
+from time import monotonic, time
 from zipfile import ZipFile
 
 from .effects import LightTarget, KelvinTarget
@@ -249,8 +250,8 @@ def mark_volume(directory, reference=None, *, check_only=False):
 
 class SimulationRuntime(PhysicalRuntime):
     """Native HA simulation: same renderer and calibration, never real output."""
-    def __init__(self, profiles, authority, reference):
-        super().__init__(profiles, authority, enabled=True,
+    def __init__(self, profiles, authority, reference, *, clock=monotonic, wall_clock=time):
+        super().__init__(profiles, authority, enabled=True, clock=clock, wall_clock=wall_clock,
                          transport_factory=lambda p, c: SyntheticTransport(p, authority))
         self.reference = reference
 

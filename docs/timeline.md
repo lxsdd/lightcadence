@@ -106,3 +106,23 @@ no optical evidence, no calibration or live audio, no exhaustive continuous-time
 safety guarantee. The browser source-clock review now refuses beat-based
 markers rather than confusing beats with elapsed seconds. Synthetic tests only;
 actual private candidate bytes remain owner-local. Performance NOT_MEASURED.
+
+## Full-duration native synthetic timeline regression
+
+Both qualified branches at 5ba807a5db5ea5d952b3a2130a1bd77145e09dd8 and
+58cd3bfb5282e7057d722754ae2f9428f7ab023e passed their exact 16-step CI
+48115103825 and 48118322880 (231 engine, 28 browser, zero artifacts each).
+The existing browser 104-clip persistence fixture is complemented by native
+simulation playback: 4 tracks x 26 clips, 900 authored seconds, two and 15
+synthetic primary participants, exact masks, two-layer opacity arithmetic,
+individual brightness calibration, original OFF/CT/RGB states, read-only
+review, monotonic wall-clock-jump fence, explicit manual OFF at second 300,
+automatic RESTORE at 900 and occurrence refusal after a library restart.
+Each authored integer second runs the original runtime/renderer/output worker;
+expected submissions 900 per retained participant, 301 for the detached one.
+The normal simulation constructor keeps its original real-time defaults;
+clock injection is only used by the native regression. No new UI or production
+clock control, no physical sessions or sockets, no owner composition. Fractional
+boundary checks remain read-only, not continuous-time proof; no actual 900-second
+wall-clock test, optical acceptance or NAS performance measurement. Exact CI
+pending, independent second review OPEN.

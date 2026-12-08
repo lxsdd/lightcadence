@@ -1340,16 +1340,36 @@ try {
     const leaf={kind:"static",period_seconds:4,brightness:1,color:[1,.5,.1],width:.25};
     const track=k=>({name:k,devices:[k],clips:[{start:0,duration:900,fade_in:0,fade_out:0,layer:{effect:leaf,opacity:1,blend:"add"},keyframes:[{time:0,value:.2,curve:"linear"},{time:300,value:.6,curve:"linear"},{time:360,value:.4,curve:"linear"},{time:900,value:.2,curve:"linear"}]}]});
     const show=(id,devices)=>({id,name:id,duration_s:900,loop:false,stop_policy:"restore",physical_admission:false,devices,effect:{kind:"timeline",period_seconds:4,brightness:1,color:[1,1,1],width:.25,loop:false,auto_end:true,markers:[{time:300,name:"Cue"}],tracks:devices.map(track)}});
+    const timed=show("timed",["one","two"]);
+    timed.art_direction={clock_binding:null,suggested_wall_clock_start:"2030-01-02T03:00:00+01:00"};
+    timed.effect.markers=[{time:300,name:"03:05 · Cue"},{time:360,name:"03:06 · End cue"}];
+    const mismatch=structuredClone(timed);mismatch.id="wrong-cue";mismatch.effect.markers[0].name="03:04 · Cue";
+    const badDate=structuredClone(timed);badDate.id="bad-date";badDate.art_direction.suggested_wall_clock_start="2030-02-30T03:00:00+01:00";
+    const looped=structuredClone(timed);looped.id="looped";looped.loop=true;looped.effect.loop=true;
     const file={schema:"lightcadence.local-effects-review.v1",status:"UNBOUND_REVIEW_ONLY_DO_NOT_SAVE_OR_START",
       device_keys:{one:{entity_id:"light.a",registry_id:null},two:{entity_id:"light.b",registry_id:"b"},three:{entity_id:"light.c",registry_id:null}},
-      shows:[show("missing",["one","two","three"]),show("explicit",["one","two"])]};
+      shows:[show("missing",["one","two","three"]),show("explicit",["one","two"]),timed,mismatch,badDate,looped]};
     await page.getByText("Connected",{exact:true}).waitFor();
     await page.getByText("Import local inactive timeline candidates",{exact:true}).click();
     await page.getByLabel("Local timeline review JSON",{exact:true}).setInputFiles({name:"synthetic.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(file))});
     await page.getByLabel("Timeline candidate",{exact:true}).selectOption("missing");
     assert.equal(await page.getByRole("button",{name:"Confirm exact matches and replace timeline editor",exact:true}).isDisabled(),true);
     assert.deepEqual(await page.evaluate(()=>window.localCalls),[]);
-    await page.getByLabel("Timeline candidate",{exact:true}).selectOption("explicit");
+    const choice=page.getByLabel("Timeline candidate",{exact:true});
+    await choice.selectOption("timed");
+    const clock=page.getByRole("region",{name:"Source clock review"});
+    await clock.getByText("Suggested start: 2030-01-02T03:00:00+01:00",{exact:true}).waitFor();
+    await clock.getByText("Nominal end: 2030-01-02T03:15:00+01:00",{exact:true}).waitFor();
+    await clock.getByText("300s · 03:05 · Cue · 2030-01-02T03:05:00+01:00",{exact:true}).waitFor();
+    await choice.selectOption("wrong-cue");
+    await clock.getByText("Clock suggestion blocked: Clock-labelled marker disagrees with source start",{exact:true}).waitFor();
+    await choice.selectOption("bad-date");
+    await clock.getByText("Clock suggestion blocked: Invalid calendar date or clock time",{exact:true}).waitFor();
+    await choice.selectOption("looped");
+    await clock.getByText("Clock suggestion blocked: Clock review requires a one-shot auto-end restore timeline",{exact:true}).waitFor();
+    assert.deepEqual(await page.evaluate(()=>window.localCalls),[]);
+    await choice.selectOption("explicit");
+    assert.equal(await clock.count(),0);
     await page.getByRole("button",{name:"Confirm exact matches and replace timeline editor",exact:true}).click();
     await page.getByText("Inactive timeline staged — no start or save. Review the exact zone and save explicitly.",{exact:true}).waitFor();
     const calls=await page.evaluate(()=>window.localCalls);

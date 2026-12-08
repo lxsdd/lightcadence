@@ -8,7 +8,7 @@ import type {DraftValue,DraftRow,DraftReview,DraftSeed,SceneDraftCommand,LightCa
 import type {CalibrationCommand, CalibrationRow, CalibrationDraft, Projection, Coverage, CalibrationSelection} from "./calibration";
 import {validCalibrationGoal} from "./calibration";
 import {validTiming} from "./timeline";
-import {parseLocalCandidates,bindLocalCandidate} from "./local-candidates";
+import {parseLocalCandidates,bindLocalCandidate,candidateClockReview} from "./local-candidates";
 import type {CandidateFile} from "./local-candidates";
 import type {Track,Timing} from "./timeline";
 import type {Plan,SpatialPath,SceneReview} from "./floorplan";
@@ -487,12 +487,17 @@ class LightCadencePanel extends LitElement {
     finally{if(epoch===this.epoch){this.busy=false;void this.refresh();}}
   }
   private renderLocalCandidates(locked:boolean){
-    const c=this.boundLocalCandidate;
+    const c=this.boundLocalCandidate,clock=c?candidateClockReview(c.show):undefined;
     return html`<details><summary>Import local inactive timeline candidates</summary>
       <p>Open a local review JSON. Choose one explicit participant list; exact registry matches are proposed, never filtered or automatically saved. Replace the editor only after engine validation.</p>
       <label>Local timeline review JSON<input aria-label="Local timeline review JSON" type="file" accept=".json,application/json" ?disabled=${locked} @change=${(e:Event)=>void this.readLocalCandidates(e)}></label>
       ${this.localCandidates?html`<label>Timeline candidate<select aria-label="Timeline candidate" .value=${this.localCandidateId} ?disabled=${locked} @change=${(e:Event)=>this.localCandidateId=(e.target as HTMLSelectElement).value}><option value="" .selected=${this.localCandidateId===""}>Select candidate explicitly</option>${this.localCandidates.shows.map(s=>html`<option value=${s.id} .selected=${s.id===this.localCandidateId}>${s.name} · ${s.devices.length} lights</option>`)}</select></label>`:nothing}
       ${c?html`<p>${c.show.devices.length} lights · ${c.show.duration_s}s · ${c.show.effect.tracks.reduce((n,t)=>n+t.clips.length,0)} clips · ${c.show.loop?"Loop":"One-shot"} · Restore</p>
+        ${clock?html`<section aria-label="Source clock review"><h4>Source clock review — not scheduled</h4>
+          ${clock.valid?html`<p>Suggested start: ${clock.start}</p><p>Nominal end: ${clock.end}</p>
+          ${clock.cues.map(cue=>html`<p>${cue.elapsed}s · ${cue.name} · ${cue.at}</p>`)}
+          <p>Fixed source UTC offset only; verify local timezone and clock separately. No late-start tolerance, occurrence ID, automation or hardware admission selected.</p>`:html`<p role="alert">Clock suggestion blocked: ${clock.reason}</p>`}
+          <p>Original file markers only; editor changes require a new timing review. No start, save or clock binding.</p></section>`:nothing}
         ${c.rows.map(r=>html`<p>${r.source.entity_id} → ${r.match?r.match.name+" · "+r.match.entity_id:"Unresolved or ambiguous — blocked"}</p>`)}
         <button ?disabled=${locked||!c.ready} @click=${()=>void this.prepareLocalTimeline()}>Confirm exact matches and replace timeline editor</button>`:nothing}
       ${this.localCandidateMessage?html`<p role="status">${this.localCandidateMessage}</p>`:nothing}

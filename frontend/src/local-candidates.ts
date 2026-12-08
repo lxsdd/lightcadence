@@ -3,7 +3,7 @@ import type {Track,Timing} from "./timeline";
 
 type SourceLight={entity_id:string;registry_id:string|null};
 export type LocalTimelineEffect=Timing&{kind:"timeline";period_seconds:number;brightness:number;color:number[];width:number;loop:boolean;auto_end?:boolean;tracks:Track[]};
-export type LocalCandidate={id:string;name:string;duration_s:number;loop:boolean;devices:string[];effect:LocalTimelineEffect;stop_policy:"restore";physical_admission:false};
+export type LocalCandidate={id:string;name:string;duration_s:number;loop:boolean;devices:string[];effect:LocalTimelineEffect;stop_policy:"restore";physical_admission:false;art_direction?:unknown};
 export type CandidateFile={device_keys:Record<string,SourceLight>;shows:LocalCandidate[]};
 type RegistryLight={id:string;entity_id:string;name:string};
 const fail=(s:string):never=>{throw new Error(s);};
@@ -60,4 +60,47 @@ export function bindLocalCandidate(file:CandidateFile,id:string,lights:RegistryL
   const effect=structuredClone(show.effect);
   effect.tracks=effect.tracks.map(t=>({...t,devices:t.devices!.map(k=>mapping.get(k)!)}));
   return {show,rows,ready:true as const,devices:ids as string[],effect};
+}
+
+/** Advisory clock arithmetic from the original inactive file; never an admission ticket. */
+export function candidateClockReview(show:LocalCandidate){
+  const art=show.art_direction;
+  if(!record(art)||!Object.hasOwn(art,"suggested_wall_clock_start"))return undefined;
+  const blocked=(reason:string)=>({valid:false as const,reason});
+  if(art.clock_binding!=null)return blocked("Source is not an unbound clock suggestion");
+  if(show.loop||show.effect.auto_end!==true||show.stop_policy!=="restore")
+    return blocked("Clock review requires a one-shot auto-end restore timeline");
+  const stamp=art.suggested_wall_clock_start;
+  const match=typeof stamp==="string"?/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(Z|[+-]\d{2}:\d{2})$/.exec(stamp):null;
+  if(!match)return blocked("Explicit ISO date, time and UTC offset required");
+  const offset=match[2],hours=offset==="Z"?0:Number(offset.slice(1,3)),minutes=offset==="Z"?0:Number(offset.slice(4,6));
+  if(hours>23||minutes>59)return blocked("Invalid UTC offset");
+  const shift=(offset.startsWith("-")?-1:1)*(hours*60+minutes)*60000;
+  const start=Date.parse(stamp);
+  if(!Number.isFinite(start)||new Date(start+shift).toISOString().slice(0,19)!==match[1])
+    return blocked("Invalid calendar date or clock time");
+  const format=(elapsed:number)=>{
+    const value=start+shift+elapsed*1000;
+    if(!Number.isSafeInteger(value)||Math.abs(value)>8640000000000000)throw new Error("Unrepresentable cue time");
+    const iso=new Date(value).toISOString();
+    if(iso.length!==24)throw new Error("Unrepresentable cue date");
+    return iso.slice(0,iso.endsWith(".000Z")?19:23)+offset;
+  };
+  const markers=show.effect.markers;
+  if(!Array.isArray(markers)||!markers.length)return blocked("Explicit timeline markers required");
+  try{
+    let last=-1;
+    const cues=markers.map(m=>{
+      if(!record(m)||!nonempty(m.name)||typeof m.time!=="number"||!Number.isFinite(m.time)||
+         m.time<=last||m.time<0||m.time>show.duration_s)throw new Error("Invalid or unordered cue marker");
+      last=m.time;
+      const at=format(m.time);
+      // Clock-labelled markers must agree with the arithmetic. Other
+      // descriptive marker names remain valid and are not interpreted.
+      const clock=/^(\d{2}:\d{2}(?::\d{2})?)\s*[·–—-]/.exec(m.name);
+      if(clock&&at.slice(11,11+clock[1].length)!==clock[1])throw new Error("Clock-labelled marker disagrees with source start");
+      return {elapsed:m.time,name:m.name,at};
+    });
+    return {valid:true as const,start:format(0),end:format(show.duration_s),cues};
+  }catch(error){return blocked(error instanceof Error?error.message:"Invalid cue clock");}
 }

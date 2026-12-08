@@ -50,3 +50,20 @@ Preview only releases virtual leases. No new hardware evidence.
 ## Local review candidate files
 
 The existing panel opens an explicitly inactive candidate JSON in browser memory. A selected candidate must have a complete unique participant list, exact current primary registry identities, complete explicit track masks, restore policy and physical_admission=false. No partial filtering or implicit variant selection. The original effect-template review validates the remapped complete definition and exact duration before replacing the existing editor; no start, save, HA scene write or scheduler. Review the zone and save explicitly using the original library actions. Registry ID takes precedence over an old entity name; an unresolved stable ID never falls back to another entity. The original compatibility/preflight, lease, manual handover and stop contracts remain authoritative. Private file content never enters repository fixtures. The existing scene draft preparation also accepts already prepared unbound original/target matrices with unchanged original evidence.
+
+## Inactive source clock review
+
+When a local candidate provides `art_direction.suggested_wall_clock_start`,
+the import dialog derives each original marker and nominal end at the explicit
+source offset, checking real calendar dates, strict marker order, bounds,
+clock-labelled marker agreement and one-shot auto-end RESTORE. A missing
+suggestion is not guessed; invalid or already-bound suggestions are marked
+blocked. This is purely browser-local source arithmetic, not an engine clock
+check or an installed schedule. The candidate effect alone follows the original
+engine review path; art metadata is not sent. Editing the staged timeline does
+not change the original source clock report. No tolerance or occurrence ID is
+chosen, and no physical admission or optical timing is implied. Fixed offset
+arithmetic does not model timezone transitions; validate the actual local clock
+and zone before separately authorized use. Original browser regression covers
+positive marker and end arithmetic, disagreement, impossible date, looping
+candidate, selection changes and zero network commands during clock review.

@@ -63,6 +63,51 @@ class CalibrationTests(unittest.IsolatedAsyncioTestCase):
             lib=ProjectLibrary(directory)
             self.assertEqual(lib.snapshot(),saved);lib.close()
 
+    async def test_individual_model_copy_persistence_and_cumulative_safety(self):
+        class NoIO(Authority):
+            async def read(self,p): raise AssertionError("calibration library must not read hardware")
+            async def write(self,p,s): raise AssertionError("calibration library must not write hardware")
+        from copy import deepcopy
+        binding={"model":"synthetic","firmware":"test","transport":"yeelight_tcp"}
+        profiles=[ChromaProfile(d,d,"synthetic","test","127.0.0.1",1,port,
+                               "yeelight_tcp",None,2700,6500) for d,port in (("a",10001),("b",10002))]
+        model={**VALUE,"selector":binding,"white_points":[{"goal":3000,"command":3100},{"goal":4000,"command":4200}],
+               "excluded_ct":[{"kelvin_min":3400,"kelvin_max":3600,"brightness_min":10,"brightness_max":20}]}
+        with tempfile.TemporaryDirectory() as root:
+            def create():
+                rt=PhysicalRuntime(profiles,NoIO(),enabled=True,transport_factory=lambda p,c:Adapter(p))
+                rt.library.close()
+                rt.library=ProjectLibrary(root)
+                return rt
+            runtime=create()
+            try:
+                await runtime.command(dict(op="library_save",kind="calibrations",id=None,revision=0,value=model))
+                original=deepcopy(runtime.library.snapshot()["calibrations"][0])
+                individual={k:deepcopy(v) for k,v in model.items() if k!="excluded_ct"}
+                individual["name"]="Individual synthetic copy"
+                individual["selector"]={**binding,"device_id":"b"}
+                individual["points"]=[{"goal":[255,100,0],"command":[230,115,12]}]
+                await runtime.command(dict(op="library_save",kind="calibrations",id=None,revision=1,value=individual))
+                self.assertEqual(next(r for r in runtime.library.snapshot()["calibrations"] if r["id"]==original["id"]),original)
+                with self.assertRaises(ValueError):
+                    await runtime.command(dict(op="library_save",kind="calibrations",id=None,revision=2,value=individual))
+                self.assertEqual(runtime.library.snapshot()["revision"],2)
+                self.assertEqual(runtime.manager.snapshots(),())
+            finally: await runtime.close()
+            runtime=create()
+            try:
+                self.assertEqual(next(r for r in runtime.library.snapshot()["calibrations"] if r["id"]==original["id"]),original)
+                targets={d:{"rgb":[255,100,0],"brightness":.5} for d in ("a","b")}
+                projected=(await runtime.command(dict(op="calibration_project",revision=2,devices=["a","b"],targets=targets)))["calibration_projection"]["targets"]
+                self.assertEqual(projected["a"]["ha"]["rgb_color"],[220,120,10])
+                self.assertEqual(projected["b"]["ha"]["rgb_color"],[230,115,12])
+                self.assertEqual(projected["a"]["ha"]["brightness"],projected["b"]["ha"]["brightness"])
+                self.assertFalse(runtime.output_allowed("a",KelvinTarget(1,1,1,.15,3500)))
+                self.assertFalse(runtime.output_allowed("b",KelvinTarget(1,1,1,.15,3500)))
+                self.assertTrue(runtime.output_allowed("b",KelvinTarget(1,1,1,.5,3500)))
+                self.assertEqual(runtime.manager.snapshots(),())
+            finally: await runtime.close()
+
     async def test_mixed_white_reference_and_rgb_projection(self):
         auth=Authority()
         profiles=[ChromaProfile("a","a","white","test","127.0.0.1",1,10001,"yeelight_tcp",None,2700,6500),

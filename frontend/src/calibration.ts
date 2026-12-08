@@ -78,8 +78,12 @@ class CalibrationAssistant extends LitElement {
     }
     this.projectionGoal="";
   }
+  private setCommandChannel(channel:number,value:number){
+    if(this.disabled||!Number.isInteger(channel)||channel<0||channel>2||!Number.isInteger(value)||value<0||value>255)return;
+    const channels=rgb(this.command);channels[channel]=value;this.command=hex(channels);
+  }
   private get validAnchors(){
-    return this.points.every(p=>p.goal.some(v=>v>0)&&p.command.some(v=>v>0))&&
+    return Number.isFinite(this.minimum)&&this.minimum>=0&&this.minimum<=100&&this.points.every(p=>p.goal.some(v=>v>0)&&p.command.some(v=>v>0))&&
       this.curve.every((p,i)=>p.goal>0&&p.goal<=1&&p.command>0&&p.command<=1&&(!i||(p.goal>this.curve[i-1].goal&&p.command>=this.curve[i-1].command)))&&
       this.whitePoints.every((p,i)=>Number.isInteger(p.goal)&&p.goal>=1700&&p.goal<=6500&&(!i||p.goal>this.whitePoints[i-1].goal)&&
         (typeof p.command==="number"?this.inRange(this.device,p.command)&&(!i||(typeof this.whitePoints[i-1].command==="number"&&p.command>=Number(this.whitePoints[i-1].command))):!this.native(this.device)&&p.command.some(v=>v>0)&&(!i||Array.isArray(this.whitePoints[i-1].command))))&&
@@ -108,6 +112,22 @@ class CalibrationAssistant extends LitElement {
     this.emit({op:"calibration_project",instance_id:s.instance_id,revision:s.library.revision,devices:ids,targets:Object.fromEntries(ids.map(d=>[d,t]))});}
   private choose(device:string){this.device=device;this.selected="";this.checkpoint="";this.source=null;this.points=[];this.curve=[];this.whitePoints=[];this.excludedCt=[];this.minimum=1;this.title="";this.model=false;this.draftRevision=this.snapshot?.library?.revision??-1;this.draftInstance=this.snapshot?.instance_id??"";this.projectionGoal="";}
   private load(id:string){const row=this.snapshot?.library?.calibrations?.find(p=>p.id===id);if(!row)return;this.checkpoint="";this.source={id:row.id,revision:row.revision};this.selected=id;this.title=row.name;this.model=!row.selector.device_id;this.points=structuredClone(row.points);this.curve=structuredClone(row.brightness);this.whitePoints=structuredClone(row.white_points??[]);this.excludedCt=structuredClone(row.excluded_ct??[]);this.minimum=row.minimum*100;this.draftRevision=this.snapshot?.library?.revision??-1;this.draftInstance=this.snapshot?.instance_id??"";}
+  private get modelForIndividual(){
+    const s=this.snapshot,lib=s?.library,b=s?.calibration_bindings?.[this.device];
+    if(this.disabled||!s||!lib||lib.fault||this.draftRevision!==lib.revision||this.draftInstance!==s.instance_id
+        ||!b||!this.selected||!this.model||this.sourceConflict)return undefined;
+    const row=lib.calibrations?.find(p=>p.id===this.selected&&!p.selector.device_id&&sameBinding(p.selector,b));
+    if(!row||lib.calibrations?.some(p=>p.selector.device_id===this.device&&sameBinding(p.selector,b)))return undefined;
+    return row;
+  }
+  private forkModel(){
+    const row=this.modelForIndividual;if(!row)return;
+    // Explicit independent snapshot, not an update to the shared source.
+    // Model exclusions remain cumulative, not individually observed.
+    this.load(row.id);this.selected="";this.source=null;this.model=false;
+    this.excludedCt=[];this.title=row.name+" — "+(this.lights.find(l=>l.id===this.device)?.name??"individual");
+    this.projectionGoal="";
+  }
   private draftCompatible(row:CalibrationDraft){const bindings=this.snapshot?.calibration_bindings;return this.lights.some(l=>l.id===row.reference)&&this.lights.some(l=>l.id===row.device)&&sameBinding(bindings?.[row.reference],row.reference_binding)&&sameBinding(bindings?.[row.device],row.profile.selector);}
   private get sourceConflict(){const b=this.snapshot?.calibration_bindings?.[this.device];return !!this.source&&!this.snapshot?.library?.calibrations?.some(p=>p.id===this.source!.id&&p.revision===this.source!.revision&&sameBinding(p.selector,b)&&(p.selector.device_id??null)===(this.model?null:this.device));}
   private reopen(row:CalibrationDraft){if(this.disabled||!this.draftCompatible(row))return;
@@ -137,7 +157,7 @@ class CalibrationAssistant extends LitElement {
     const selector=command.value?.selector as Binding|undefined,b=s.calibration_bindings?.[this.device];if(!selector||!b||selector.model!==b.model||selector.firmware!==b.firmware||selector.transport!==b.transport||(selector.device_id??null)!==(this.model?null:this.device))return;
     const row=s.library.calibrations?.find(p=>(!command.id||p.id===command.id)&&p.selector.model===selector.model&&p.selector.firmware===selector.firmware&&p.selector.transport===selector.transport&&p.selector.device_id===selector.device_id);if(!row)return;this.selected=row.id;this.source={id:row.id,revision:row.revision};this.draftRevision=s.library.revision;}
   private get validExclusions(){const t=this.native(this.device);return this.excludedCt.every(r=>!!t&&rangeKeys.every(k=>Number.isInteger(r[k]))&&r.kelvin_min>=t.ct_min_kelvin!&&r.kelvin_min<=r.kelvin_max&&r.kelvin_max<=t.ct_max_kelvin!&&r.brightness_min>=1&&r.brightness_min<=r.brightness_max&&r.brightness_max<=100)&&new Set(this.excludedCt.map(r=>JSON.stringify(r))).size===this.excludedCt.length;}
-  private save(remove=false){const s=this.snapshot,b=s?.calibration_bindings?.[this.device],lib=s?.library;if(!s||!b||!lib||this.disabled||s.instance_id!==this.draftInstance||lib.revision!==this.draftRevision||this.sourceConflict||(!remove&&(!this.validExclusions||!this.validAnchors)))return;
+  private save(remove=false){const s=this.snapshot,b=s?.calibration_bindings?.[this.device],lib=s?.library;if(!s||!b||!lib||lib.fault||this.disabled||s.instance_id!==this.draftInstance||lib.revision!==this.draftRevision||this.sourceConflict||(remove?!this.selected:(!this.title.trim()||!this.validExclusions||!this.validAnchors)))return;
     const value=this.profileValue(b);
     this.emit({op:remove?"library_delete":"library_save",kind:"calibrations",instance_id:s.instance_id,revision:this.draftRevision,id:this.selected||null,value:remove?null:value});}
   render(){const s=this.snapshot,lib=s?.library,b=s?.calibration_bindings?.[this.device],active=this.active;
@@ -161,6 +181,8 @@ class CalibrationAssistant extends LitElement {
     ${this.whiteMode&&this.native(this.device)?html`<label>Adjusted Kelvin<input aria-label="Calibration command Kelvin" type="number" min="1700" max="6500" step="1" .value=${String(this.outKelvin)} @input=${(e:Event)=>this.outKelvin=(e.target as HTMLInputElement).valueAsNumber}></label>`:html`<label>Adjusted lamp colour<input aria-label="Calibration command colour" type="color" .value=${this.command} @input=${(e:Event)=>this.command=(e.target as HTMLInputElement).value}></label>`}
     <label>Reference brightness (%)<input type="number" min="1" max="100" .value=${String(this.level)} @input=${(e:Event)=>this.level=(e.target as HTMLInputElement).valueAsNumber}></label>
     <label>Adjusted brightness (%)<input type="number" min="1" max="100" .value=${String(this.outLevel)} @input=${(e:Event)=>this.outLevel=(e.target as HTMLInputElement).valueAsNumber}></label></div>
+    ${!this.whiteMode||!this.native(this.device)?html`<details><summary>Fine RGB adjustment · ${this.command.toUpperCase()}</summary><p>Adjust individual sRGB8 command channels without changing the reference or brightness. Keyboard arrows change one channel by one unit. No light command until explicit Apply.</p>
+    <div class="cols">${["Red","Green","Blue"].map((name,i)=>html`<label>${name} command · ${rgb(this.command)[i]} / 255<input aria-label=${"Fine "+name+" command"} type="range" min="0" max="255" step="1" .value=${String(rgb(this.command)[i])} ?disabled=${this.disabled} @input=${(e:Event)=>this.setCommandChannel(i,(e.target as HTMLInputElement).valueAsNumber)}></label>`)}</div></details>`:null}
     <details><summary>Guided calibration · ${steps.length-remaining.length} / ${steps.length} anchors recorded</summary>
     <p>Suggested reference points only, not verified safe ranges. Select a step to prepare the form, inspect the values, then explicitly Start/Apply and visually compare. Stop immediately if flicker occurs. Record only the corresponding anchor type. Existing loaded anchors count toward coverage; this is not hardware qualification.</p>
     ${steps.length?html`<progress aria-label="Guided anchor coverage" max=${steps.length} value=${steps.length-remaining.length}></progress><button ?disabled=${this.disabled||!remaining.length} @click=${()=>this.prepareStep(remaining[0])}>Prepare next missing anchor</button><div class="guide">${steps.map(step=>html`<button ?disabled=${this.disabled} @click=${()=>this.prepareStep(step)} aria-label=${"Prepare "+step.label}>${step.label} · ${step.recorded?"Recorded":"Missing"}</button>`)}</div>`:html`<p>Select two distinct supported lamps${this.whiteMode?" with an overlapping native Kelvin range (or RGB counterpart)":""}. Manual comparison remains available.</p>`}
@@ -181,6 +203,7 @@ class CalibrationAssistant extends LitElement {
     <button ?disabled=${this.disabled||stale||!!lib.fault||!this.checkpoint} @click=${()=>this.saveCheckpoint(true)}>Delete saved draft</button></details>`:null}
     ${this.sourceConflict?html`<p role="alert">Source profile changed or was removed. Active profile save is blocked. Load the current active profile or start a new draft; the saved checkpoint is retained.</p>`:null}
     <label>Load existing profile<select aria-label="Load existing profile" .value=${this.selected} @change=${(e:Event)=>{const id=(e.target as HTMLSelectElement).value;if(id)this.load(id);else this.choose(this.device);}}><option value="">New profile</option>${profiles.map(p=>html`<option value=${p.id}>${p.name}</option>`)}</select></label>
+    ${this.model&&this.selected?html`<p>Copy the saved model anchors into a new individual profile to tune just this lamp. Unsaved model edits are replaced. Model CT exclusions remain inherited, not copied. The shared profile is not changed. ${this.modelForIndividual?"":"An individual profile may already exist, or the library/source is stale; load the current individual profile instead."}</p><button ?disabled=${!this.modelForIndividual} @click=${()=>this.forkModel()}>Copy saved model to individual profile</button>`:null}
     <label>Profile name<input .value=${this.title} @input=${(e:Event)=>this.title=(e.target as HTMLInputElement).value}></label>
     <label><input type="checkbox" .checked=${this.model} ?disabled=${!!this.selected} @change=${(e:Event)=>this.model=(e.target as HTMLInputElement).checked}> Reusable model / firmware / transport profile (otherwise this lamp only)</label>
     <label>Minimum stable brightness (%)<input type="number" min="0" max="100" .value=${String(this.minimum)} @input=${(e:Event)=>this.minimum=(e.target as HTMLInputElement).valueAsNumber}></label>

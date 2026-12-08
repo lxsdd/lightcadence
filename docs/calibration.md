@@ -440,3 +440,7 @@ review invalidation, explicit reference selection, OFF and zero commands.
 Engine uses existing qualified scene review/projection and calibration API;
 no new backend action or transport. NOT_MEASURED: physical performance and
 optical acceptance; independent second review remains open.
+
+CI repair 48045279594: 25/26 browser cases passed; new scene-goal fixture
+omitted required hardware_qualified:false, correctly rejected by original
+panel API admission. Correct fixture only; preserve all assertions and gates.

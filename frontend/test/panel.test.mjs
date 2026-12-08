@@ -1216,7 +1216,7 @@ try {
       const draft={id:"draft",revision:1,name:"Synthetic matrix",source_schema:"lightcadence-authored-scene.v1",
         devices:[{key:"one",entity_id:"light.b",source_registry_id:"b",related_entity_ids:[],binding:{id:"b",entity_id:"light.b"}}],
         scenes:[{key:"scene",name:"Synthetic evening",original:{one:null},targets:{one:goal}}]};
-      const state={schema_version:1,instance_id:"scene-calibration",output_mode:"physical_candidate",physical_output_enabled:true,
+      const state={schema_version:1,instance_id:"scene-calibration",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,
         enrolled_devices:["a","b"],calibration_bindings:{a:binding,b:binding},sessions:[],targets:{},
         library:{revision:1,zones:[],scenes:[],scene_drafts:[draft],calibrations:[],persistent:true,fault:false}};
       const linear=v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;};

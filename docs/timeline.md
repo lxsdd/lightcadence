@@ -67,3 +67,16 @@ arithmetic does not model timezone transitions; validate the actual local clock
 and zone before separately authorized use. Original browser regression covers
 positive marker and end arithmetic, disagreement, impossible date, looping
 candidate, selection changes and zero network commands during clock review.
+
+## Unsaved timeline frame rehearsal
+
+An optional elapsed-seconds sample on the existing effect-template review
+renders the exact unsaved definition with the original engine. It shares the
+saved-scene nominal/calibrated row projection, with ordered device positions
+only; spatial paths and audio timelines need separate review. Invalid or
+out-of-duration samples are refused. No session, transport read/write,
+occurrence receipt or library change. One explicit sample per request, no
+polling or automatic playback. The UI invalidates the report on edits,
+selection, sample time or library/engine change. Review of a single frame is
+not a whole-show optical, safety or transport qualification. Original tests
+exercise pre-cue, cue boundaries, end, invalid values and zero device I/O.

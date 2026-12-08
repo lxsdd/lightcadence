@@ -32,8 +32,8 @@ type SceneProjection={instance_id:string;revision:number;fingerprint:string;comp
 type SavedReviewRow={nominal:RGB;corrected?:RGB;position:number;status:string;reason?:string;profile?:{name:string;scope:string;revision:number}|null;transport?:{kind:string;interval_seconds:number}|null;owner:string|null;recovery_required:boolean};
 type CompatibilityRow={status:"clear_declared_limits"|"potential_overlap"|"incompatible";reasons:string[];ranges:{mode:string;native_kelvin:number;positive_pct_min:number|null;positive_pct_max:number|null;excluded_pct:number[];start:number|null;end:number|null}[]};
 type Compatibility={scope:string;clear:boolean;covers_live_mixer:boolean;covers_all_elapsed:boolean;hardware_qualified:false;devices:Record<string,CompatibilityRow>};
-type EffectTemplateReview={instance_id:string;revision:number;valid:boolean;reason?:string;duration_seconds?:number|null;compatibility?:Compatibility|null;audio_selection_required?:boolean;hardware_qualified:false};
-type EffectTemplateCommand={op:"effect_template_review";instance_id:string;revision:number;devices:string[];effect:PresetEffect};
+type EffectTemplateReview={instance_id:string;revision:number;valid:boolean;reason?:string;duration_seconds?:number|null;compatibility?:Compatibility|null;audio_selection_required?:boolean;sample?:{elapsed:number;positions:"ordered_devices";targets:Record<string,{nominal:RGB;corrected?:RGB;status:string;reason?:string}>;hardware_qualified:false};hardware_qualified:false};
+type EffectTemplateCommand={op:"effect_template_review";instance_id:string;revision:number;devices:string[];effect:PresetEffect;sample_elapsed?:number};
 type SavedReview={compatibility?:Compatibility;instance_id:string;library_revision:number;scene_id:string;scene_revision:number;scene_name:string;floorplan_id:string|null;path_id:string|null;elapsed:number;audio_fallback:boolean;sample_clear:boolean;targets:Record<string,SavedReviewRow>};
 type SceneReviewCommand={op:"scene_review";instance_id:string;library_revision:number;scene_id:string;devices:string[];elapsed:number;floorplan_id?:string;path_id?:string;audio_source?:string};
 type NativeInspection={projection_targets?:{device_id:string;entity_id:string;original:Record<string,unknown>;raw:Record<string,unknown>}[];projection_problems?:{entity_id:string;reason:string}[];scene_id:string;entity_id:string;name:string;fingerprint:string;importable:boolean;targets:{device_id:string;entity_id:string;rgb:number[];brightness:number}[];problems:{entity_id:string;reason:string}[]};
@@ -83,7 +83,7 @@ class LightCadencePanel extends LitElement {
   static properties = {
     hass:{attribute:false}, catalog:{state:true}, snapshot:{state:true}, chosen:{state:true},quotaReview:{state:true},quotaMessage:{state:true},maintenanceCancelId:{state:true},
     zone:{state:true}, effect:{state:true},effectKelvin:{state:true},layers:{state:true}, tracks:{state:true},timing:{state:true},timelineLoop:{state:true},timelineAutoEnd:{state:true}, audioSource:{state:true}, selectedZone:{state:true},spatialPath:{state:true},floorplanOpen:{state:true},selectedScene:{state:true},sceneName:{state:true}, period:{state:true}, brightness:{state:true},
-    localCandidates:{state:true},localCandidateId:{state:true},localCandidateMessage:{state:true},effectTemplateReview:{state:true},draftSpatialReview:{state:true},savedReview:{state:true},reviewSource:{state:true},reviewElapsed:{state:true},floorSelection:{state:true}, calibrationOpen:{state:true}, calibrationProjection:{state:true}, nativeProjection:{state:true}, busy:{state:true}, status:{state:true}, online:{state:true}, stopPolicy:{state:true},
+    localCandidates:{state:true},localCandidateId:{state:true},localCandidateMessage:{state:true},effectTemplateReview:{state:true},templateSample:{state:true},draftSpatialReview:{state:true},savedReview:{state:true},reviewSource:{state:true},reviewElapsed:{state:true},floorSelection:{state:true}, calibrationOpen:{state:true}, calibrationProjection:{state:true}, nativeProjection:{state:true}, busy:{state:true}, status:{state:true}, online:{state:true}, stopPolicy:{state:true},
     nativeScenes:{state:true},nativeSelected:{state:true},nativeInspection:{state:true},nativeName:{state:true},manualDevice:{state:true}, manualColor:{state:true}, manualBrightness:{state:true}, manualKelvin:{state:true}, pendingManual:{state:true},
   };
   declare maintenanceCancelId?:string;
@@ -100,6 +100,7 @@ class LightCadencePanel extends LitElement {
   declare reviewSource:"native"|"saved"|"draft";
   declare draftSpatialReview?:SceneReview;
   declare reviewElapsed:number;
+  declare templateSample:string;
   declare floorSelection?:CalibrationSelection;
   declare calibrationOpen:boolean;
   declare calibrationProjection?:Projection;
@@ -185,7 +186,7 @@ class LightCadencePanel extends LitElement {
     this.selectedZone=zone?.id??"";this.loadedLibraryRevision=this.snapshot?.library?.revision??-1;
   }
   constructor() {
-    super(); this.localCandidateId="";this.localCandidateMessage="";this.quotaMessage="";this.reviewSource="native";this.reviewElapsed=0;this.calibrationOpen=false; this.nativeScenes=[];this.nativeSelected="";this.nativeName="";this.chosen=[]; this.zone=""; this.effect="rainbow"; this.effectKelvin=3000; this.layers=[];this.tracks=[];this.timing={};this.timelineLoop=true;this.timelineAutoEnd=false; this.audioSource=""; this.selectedZone="";this.spatialPath="";this.floorplanOpen=false;this.selectedScene="";this.sceneName=""; this.period=4;
+    super(); this.localCandidateId="";this.localCandidateMessage="";this.quotaMessage="";this.reviewSource="native";this.reviewElapsed=0;this.templateSample="";this.calibrationOpen=false; this.nativeScenes=[];this.nativeSelected="";this.nativeName="";this.chosen=[]; this.zone=""; this.effect="rainbow"; this.effectKelvin=3000; this.layers=[];this.tracks=[];this.timing={};this.timelineLoop=true;this.timelineAutoEnd=false; this.audioSource=""; this.selectedZone="";this.spatialPath="";this.floorplanOpen=false;this.selectedScene="";this.sceneName=""; this.period=4;
     this.brightness=1; this.stopPolicy="restore"; this.manualDevice=""; this.manualColor="#ffffff"; this.manualBrightness=50; this.manualKelvin=4000; this.busy=false; this.status="Connecting to local engine…"; this.online=false;
   }
   connectedCallback() {
@@ -435,7 +436,9 @@ class LightCadencePanel extends LitElement {
   private get effectTemplateRequest():EffectTemplateCommand|undefined{
     const s=this.snapshot,lib=s?.library;
     if(!this.online||!s||!lib||lib.fault||!this.chosen.length||!this.chosen.every(id=>this.controlLights.some(l=>l.id===id)))return undefined;
-    return {op:"effect_template_review",instance_id:s.instance_id,revision:lib.revision,devices:[...this.chosen],effect:this.editorEffect()};
+    const effect=this.editorEffect(),sample=this.templateSample.trim();
+    if(sample&&(effect.kind!=="timeline"||this.spatialPath||!Number.isFinite(Number(sample))||Number(sample)<0))return undefined;
+    return {op:"effect_template_review",instance_id:s.instance_id,revision:lib.revision,devices:[...this.chosen],effect,...(sample?{sample_elapsed:Number(sample)}:{})};
   }
   private get currentEffectTemplateReview(){
     const request=this.effectTemplateRequest,r=this.effectTemplateReview;
@@ -480,7 +483,7 @@ class LightCadencePanel extends LitElement {
       this.selectedScene="";this.sceneName=candidate.show.name;this.loadedLibraryRevision=lib.revision;this.spatialPath="";this.effect="timeline";
       this.period=e.period_seconds;this.brightness=e.brightness;this.effectColor=[...e.color];this.effectWidth=e.width;this.audioSource="";
       this.layers=[];this.tracks=structuredClone(e.tracks);this.timing={...(e.tempo_map?{tempo_map:structuredClone(e.tempo_map)}:{}),...(e.markers?{markers:structuredClone(e.markers)}:{})};
-      this.timelineLoop=e.loop;this.timelineAutoEnd=e.auto_end??false;this.stopPolicy="restore";this.resetTimelineHistory();
+      this.timelineLoop=e.loop;this.timelineAutoEnd=e.auto_end??false;this.stopPolicy="restore";this.templateSample="";this.resetTimelineHistory();
       this.effectTemplateReview=review;this.effectTemplateKey=JSON.stringify(this.effectTemplateRequest);
       this.localCandidateMessage=review.compatibility?.clear===false?"Inactive timeline staged; declared compatibility blocks physical output.":"Inactive timeline staged — no start or save. Review the exact zone and save explicitly.";
     }catch(error){if(epoch===this.epoch)this.localCandidateMessage="Candidate preparation failed — editor unchanged. "+explain(error);}
@@ -503,14 +506,24 @@ class LightCadencePanel extends LitElement {
       ${this.localCandidateMessage?html`<p role="status">${this.localCandidateMessage}</p>`:nothing}
     </details>`;
   }
+  private sampleDescription(t:RGB){
+    return Math.round(t.brightness*100)+"% · "+(t.kelvin!==undefined?t.kelvin+" K":"linear RGB "+[t.red,t.green,t.blue].map(v=>v.toFixed(3)).join(", "));
+  }
   private renderEffectTemplateReview(locked:boolean){
     const r=this.currentEffectTemplateReview;
     return html`<section aria-label="Prepared effect validation">
       <h3>Validate prepared effect</h3><p>Checks the current unsaved effect definition, selected targets and declared compatibility for all authored time spans. No session or library change. Path placement, live audio and unknown physical limits require separate checks.</p>
+      ${this.effect==="timeline"?html`<label>Optional timeline sample (seconds) <input aria-label="Timeline sample seconds" type="number" min="0" step="any" .value=${this.templateSample} ?disabled=${locked} @input=${(e:Event)=>this.templateSample=(e.target as HTMLInputElement).value}></label><p>Leave empty for compatibility review only. Samples use ordered lamps, not a spatial path, and require a non-audio timeline. No live lamp feedback.</p>`:nothing}
       <button ?disabled=${locked||!this.effectTemplateRequest} @click=${()=>this.reviewEffectTemplate()}>Validate whole prepared effect</button>
       ${r?html`<p role="status">${!r.valid?"Invalid effect: "+r.reason:r.compatibility?.clear===false?"Prepared effect blocked by declared compatibility":r.compatibility?.clear?"Prepared effect clear of declared CT exclusions for all elapsed times":"Prepared effect structurally valid — no native compatibility profile"}.</p>
       ${r.duration_seconds!=null?html`<p>Complete timeline duration: ${r.duration_seconds.toFixed(3)} s.</p>`:nothing}
       ${r.audio_selection_required?html`<p>Live audio source must be selected separately.</p>`:nothing}
+      ${r.sample?html`<section aria-label="Prepared timeline sample"><h4>Timeline sample · ${r.sample.elapsed} s</h4>
+        ${Object.entries(r.sample.targets).map(([id,row])=>html`<article><h5>${this.name(id)}</h5>
+          <p>Nominal: ${this.sampleDescription(row.nominal)}</p>
+          ${row.corrected?html`<p>Calibrated: ${this.sampleDescription(row.corrected)}</p>`:nothing}
+          <p>${row.reason??row.status}</p></article>`)}
+        <p>Renderer targets only. Not a show, optical measurement or hardware admission.</p></section>`:nothing}
       ${r.compatibility?Object.entries(r.compatibility.devices).map(([id,row])=>html`<article><h4>${this.name(id)}</h4><p>${row.reasons.join("; ")||"No declared conflict"}</p>${row.ranges.map(span=>html`<p>${span.native_kelvin} K ${span.start!=null?" · authored span "+span.start+"–"+span.end:""}${span.excluded_pct.length?" · excluded levels "+span.excluded_pct.join(", ")+"%":""}</p>`)}</article>`):nothing}
       <p>Not hardware qualification or proof of optical behavior.</p>`:this.effectTemplateReview?html`<p>Prepared effect or library changed — validate again.</p>`:nothing}
     </section>`;

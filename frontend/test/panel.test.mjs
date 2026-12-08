@@ -1332,7 +1332,7 @@ try {
       panel.hass={callWS:async msg=>{
         if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["entry"],physical_output_enabled:false,lights};
         const p=msg.payload;if(p){window.localCalls.push(structuredClone(p));
-          if(p.op==="effect_template_review")return {...state,effect_template_review:{instance_id:state.instance_id,revision:0,valid:true,duration_seconds:900,hardware_qualified:false}};
+          if(p.op==="effect_template_review")return {...state,effect_template_review:{instance_id:state.instance_id,revision:0,valid:true,duration_seconds:900,hardware_qualified:false,...(p.sample_elapsed===undefined?{}:{sample:{elapsed:p.sample_elapsed,positions:"ordered_devices",hardware_qualified:false,targets:{a:{nominal:{red:1,green:.5,blue:.1,brightness:.6},status:"preview_only"}}}})}};
         }
         return structuredClone(state);
       }};
@@ -1377,6 +1377,15 @@ try {
     assert.deepEqual(calls[0].devices,["a","b"]);
     assert.deepEqual(calls[0].effect.tracks.map(t=>t.devices),[["a"],["b"]]);
     assert.deepEqual(calls[0].effect.markers,[{time:300,name:"Cue"}]);assert.equal(calls[0].effect.auto_end,true);
+    const sample=page.getByLabel("Timeline sample seconds",{exact:true});
+    await sample.fill("300");
+    await page.getByRole("button",{name:"Validate whole prepared effect",exact:true}).click();
+    const result=page.getByRole("region",{name:"Prepared timeline sample"});
+    await result.getByText("Timeline sample · 300 s",{exact:true}).waitFor();
+    await result.getByText("Nominal: 60% · linear RGB 1.000, 0.500, 0.100",{exact:true}).waitFor();
+    await sample.fill("360");assert.equal(await result.count(),0);
+    await sample.fill("-1");assert.equal(await page.getByRole("button",{name:"Validate whole prepared effect",exact:true}).isDisabled(),true);
+    assert.deepEqual(await page.evaluate(()=>window.localCalls.map(p=>[p.op,p.sample_elapsed??null])),[["effect_template_review",null],["effect_template_review",300]]);
     await page.close();
   });
   await test("native HA simulation uses only isolated command route",async()=>{

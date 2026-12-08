@@ -184,6 +184,44 @@ class TimedSceneTests(unittest.IsolatedAsyncioTestCase):
 
 
 class TimedPhysicalTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unsaved_timeline_samples_share_renderer_without_io(self):
+        class NoIO(SyntheticAuthority):
+            async def read(self, profile):
+                raise AssertionError("sample must not read hardware")
+            async def write(self, profile, state):
+                raise AssertionError("sample must not write hardware")
+        clock = Clock()
+        authority = NoIO(("a","b"))
+        rt = self.runtime(clock,authority)
+        preview = PreviewRuntime(clock.monotonic)
+        try:
+            original = deepcopy(authority.states)
+            body = {"op":"effect_template_review","revision":0,"devices":["a","b"],
+                    "effect":template(("a","b"))}
+            for elapsed,color in ((299.999,PRE),(300.,GOLD),(359.999,GOLD),(360.,POST),(900.,(0.,0.,0.))):
+                request = {**body,"sample_elapsed":elapsed}
+                physical = (await rt.command(request))["effect_template_review"]
+                virtual = preview.command(request)["effect_template_review"]
+                self.assertTrue(physical["valid"] and virtual["valid"])
+                self.assertEqual(physical["sample"]["elapsed"],elapsed)
+                self.assertFalse(physical["sample"]["hardware_qualified"])
+                for device in body["devices"]:
+                    row=physical["sample"]["targets"][device]
+                    self.assertEqual(row["nominal"],virtual["sample"]["targets"][device]["nominal"])
+                    self.assertEqual(tuple(row["nominal"][k] for k in ("red","green","blue")),color)
+                    self.assertEqual(row["corrected"],row["nominal"])
+            for bad in (-1,901,True,"300",float("inf")):
+                self.assertFalse((await rt.command({**body,"sample_elapsed":bad}))["effect_template_review"]["valid"])
+            self.assertNotIn("sample",(await rt.command(body))["effect_template_review"])
+            self.assertEqual(authority.states,original)
+            self.assertEqual(rt.manager.snapshots(),())
+            self.assertEqual(preview.manager.snapshots(),())
+            self.assertEqual(rt.library.data["revision"],0)
+            self.assertFalse(rt.physical._reserved)
+        finally:
+            await rt.close()
+            await preview.close()
+
     def runtime(self, clock, authority):
         profiles = [ChromaProfile(d, d, "synthetic", "fixture", "127.0.0.1", .04, 19201+i)
                     for i, d in enumerate(authority.states)]

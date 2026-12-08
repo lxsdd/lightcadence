@@ -420,4 +420,31 @@ Engine uses existing qualified scene review/projection and calibration API;
 no new backend action or transport. NOT_MEASURED: physical performance and
 optical acceptance; independent second review remains open.
 
-Receiver uses existing physical/preview API; no simulation or draft A/B start route transferred by this block. Scene authoring and nominal-goal staging use the corrected browser fixture from 4564990e6616349b8f31c64ef177735c4c81efb1 (missing hardware_qualified:false fixed, original guard unchanged). Older library backups remain required for authored-schema downgrade.
+Historical receiver used existing physical/preview API; this subsequent transfer adds the draft A/B route while retaining isolated simulation. Scene authoring and nominal-goal staging use the corrected browser fixture from 4564990e6616349b8f31c64ef177735c4c81efb1 (missing hardware_qualified:false fixed, original guard unchanged). Older library backups remain required for authored-schema downgrade.
+
+## Draft matrix registry binding and controlled A/B session
+
+The existing matrix editor can stage exact HA registry matches in one undoable
+edit. An existing binding or supplied stable registry ID takes precedence over
+the old entity name, including a rename of that same ID. Only a source with
+no stable identity may use an exact current entity ID. Ambiguous, reserved,
+missing or related source aliases are not guessed or reassigned. No implicit
+save, enrollment or output; the current HA registry is checked again by the
+original bridge at explicit review/save/admission.
+
+The read-only draft review includes a digest binding exact draft contents,
+engine instance, library revision and selected scene. A separate explicit
+draft A/B start revalidates the entire matrix, current registry identities,
+digest and native compatibility before using the existing raw scene comparison
+lease. A is original raw intent; B is the edited nominal goal with common
+calibration applied once. Both unchanged sides are omitted. An unchanged
+target on only one side or differing ON/OFF sides blocks admission. Matching
+OFF sides require the separately labelled including-OFF operation, with
+existing one-shot power-only transport and journal. No new output path or HA
+scene write. Stop uses the existing RESTORE path and A/B switches reuse the
+same lease. A stale digest or revision is rejected, not silently re-reviewed
+for admission. An uncertain result requires inspecting running sessions; no
+automatic retry. This is source/software capability, not actual lamp approval.
+
+
+Receiver source: 4564990e6616349b8f31c64ef177735c4c81efb1, exact donor push 48049932260 PASS. The receiving branch retains separate HA workspace routing, lifecycle fences and synthetic persistence. Original registry check, preview denial, stale fingerprint rejection, authenticated start/stop, and existing independent calibration and timed-action regressions are retained. The private simulation continues to use synthetic bindings; physical admission is not inferred. Independent second review OPEN; physical performance NOT_MEASURED.

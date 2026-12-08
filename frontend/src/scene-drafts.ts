@@ -16,12 +16,13 @@ type Library={revision:number;fault:boolean;scene_drafts?:DraftRow[]};
 type Nominal={red:number;green:number;blue:number;brightness:number;kelvin?:number};
 export type DraftSeed={instance:string;revision:number;name:string;mode:"layered"|"timeline";targets:{id:string;entity_id:string;nominal:Nominal}[]};
 type ReviewRow={nominal?:Nominal|null;original:Target;goal:Target;device_id:string|null;status:string;reason?:string;ha?:Record<string,unknown>;profile?:{name:string;scope:string;revision:number}|null;comparison_blocked?:string|null;ab_status?:string;ab_reason?:string};
-export type DraftReview={instance_id:string;revision:number;scene_key:string;name:string;targets:Record<string,ReviewRow>;complete:boolean;comparison_ready?:boolean;nominal_entities?:Record<string,Record<string,unknown>>|null;native_entities?:Record<string,Record<string,unknown>>|null;hardware_qualified:false};
+export type DraftReview={instance_id:string;revision:number;scene_key:string;name:string;targets:Record<string,ReviewRow>;complete:boolean;comparison_ready?:boolean;fingerprint?:string;nominal_entities?:Record<string,Record<string,unknown>>|null;native_entities?:Record<string,Record<string,unknown>>|null;hardware_qualified:false};
 type Fence={instance_id:string;revision:number};
 export type SceneDraftCommand=Fence&(
  {op:"scene_draft_prepare";document:Record<string,unknown>;name:string}|
  {op:"scene_draft_create";bindings:Binding[];name:string}|
  {op:"scene_draft_review";value:DraftValue;scene_key:string}|
+ {op:"scene_draft_ab_start";value:DraftValue;scene_key:string;fingerprint:string;request_id:string;include_off:boolean}|
  {op:"library_save"|"library_delete";kind:"scene_drafts";id:string|null;value:DraftValue|null});
 type Result={instance_id:string;library?:Library;prepared_scene_draft?:DraftValue;scene_draft_review?:DraftReview};
 type HistoryEntry={value:DraftValue;sceneKey:string};
@@ -165,6 +166,33 @@ export class LightCadenceSceneDrafts extends LitElement{
     this.edit(v=>{for(const m of matches){const l=m.options[0];v.devices.find(x=>x.key===m.key)!.binding={id:l.id,entity_id:l.entity_id};}});
     this.message="Matched synthetic identities only — review and save explicitly.";
   }
+  private bindRegistry(){
+    if(this.privateReference||this.disabled||!this.current||!this.draft)return;
+    const pending=this.draft.devices.filter(d=>!d.binding||!this.bindingValid(d));
+    const proposals=pending.map(d=>{
+      const stable=d.binding?.id??d.source_registry_id;
+      const candidates=this.options(d).filter(l=>stable?l.id===stable:l.entity_id===d.entity_id);
+      return {key:d.key,light:candidates.length===1?candidates[0]:undefined};
+    });
+    const matches=proposals.filter(p=>p.light&&proposals.filter(q=>q.light?.id===p.light!.id).length===1);
+    this.edit(v=>{for(const m of matches){const l=m.light!;v.devices.find(d=>d.key===m.key)!.binding={id:l.id,entity_id:l.entity_id};}});
+    this.message=matches.length+" exact registry matches staged; "+(pending.length-matches.length)+" unresolved or ambiguous. Review and save explicitly.";
+  }
+  private get abReady(){
+    const r=this.currentReview;
+    return !!(this.physical&&!this.privateReference&&r?.comparison_ready&&r.fingerprint&&
+      Object.values(r.targets).filter(t=>t.ab_status==="ready").every(t=>this.lights.some(l=>l.id===t.device_id&&l.available)));
+  }
+  private startAB(includeOff:boolean){
+    const r=this.currentReview;
+    if(this.disabled||!this.abReady||!r?.fingerprint||!this.draft||!this.scene)return;
+    const hasOff=Object.values(r.targets).some(t=>t.ab_status==="ready"&&t.original?.state==="off");
+    if(hasOff!==includeOff)return;
+    this.emit({op:"scene_draft_ab_start",instance_id:this.instanceId,revision:this.baseRevision,
+      value:asValue(this.draft),scene_key:this.sceneKey,fingerprint:r.fingerprint,
+      request_id:Array.from(crypto.getRandomValues(new Uint32Array(4)),x=>x.toString(16).padStart(8,"0")).join(""),include_off:includeOff});
+    this.clearReview();
+  }
   private get valid(){const d=this.draft;return !!d?.name.trim()&&d.devices.every(x=>this.bindingValid(x))&&d.scenes.every(s=>s.name.trim()&&Object.values(s.targets).every(validTarget));}
   private setTarget(key:string,target:Target){this.edit(d=>{const s=d.scenes.find(x=>x.key===this.sceneKey);if(s)s.targets[key]=target;});}
   private setMode(key:string,t:Target,m:string){
@@ -261,6 +289,7 @@ export class LightCadenceSceneDrafts extends LitElement{
       ${d?html`<p>${d.devices.length} source lights · ${d.scenes.length} scenes · ${d.devices.length*d.scenes.length} cells · ${d.devices.filter(x=>!x.binding).length} unresolved identities</p>
         ${!this.current?html`<p role="alert">Library or engine changed — reload before saving or reviewing.</p>`:nothing}
         ${this.privateReference?html`<p>Original private reference targets. Registry bindings in this workspace are synthetic, not HA identities.</p><button ?disabled=${locked||!d.devices.some(x=>!x.binding)} @click=${()=>this.bindReference()}>Match exact synthetic reference identities</button>`:nothing}
+        ${!this.privateReference?html`<button ?disabled=${locked||!d.devices.some(x=>!x.binding||!this.bindingValid(x))} @click=${()=>this.bindRegistry()}>Stage exact HA registry matches</button><p>Uses a known stable registry ID first, otherwise an exact entity ID. Never guesses names, reassigns a missing stable ID, or saves automatically.</p>`:nothing}
         ${d.source_schema==="lightcadence-authored-scene.v1"?html`<p>New authored scene — no imported original or physical A/B baseline.</p>`:nothing}
         <label>Draft name<input aria-label="Draft name" .value=${d.name} ?disabled=${locked} @input=${(e:Event)=>this.edit(x=>x.name=(e.target as HTMLInputElement).value)}></label>
         <label>Draft scene<select aria-label="Draft scene" .value=${this.sceneKey} ?disabled=${locked} @change=${(e:Event)=>{this.sceneKey=(e.target as HTMLSelectElement).value;this.bulkSelection=[];this.bulkSource="";this.clearReview();}}>${d.scenes.map(x=>html`<option value=${x.key}>${x.name}</option>`)}</select></label>
@@ -273,6 +302,10 @@ export class LightCadenceSceneDrafts extends LitElement{
           <button ?disabled=${this.disabled} @click=${()=>this.load(this.selectedId)}>Discard draft edits / reload</button>
           <button ?disabled=${locked||this.dirty||!this.selectedId} @click=${()=>this.save(true)}>Delete inactive draft</button></div>
           ${r?html`<p role="status">${r.complete?"Complete native proposal":"Incomplete or nominal-only proposal"} — hardware not qualified. Inspect original and edited targets on the saved floor.</p><p role="status">${r.comparison_ready?"Both A/B sides compatible with declared native limits — no comparison started.":"Physical A/B not established — inspect per-light reasons. Visual floor comparison remains read-only."}</p>`:nothing}
+          ${r&&this.physical&&!this.privateReference?html`<p>Start a real comparison only when both sides are compatible. A = original raw intent; B = edited goal with the active calibration applied once. Stop restores captured states. No HA scene is written. Do not start until the lamps are ready for a hardware test.</p>
+            ${Object.values(r.targets).some(t=>t.ab_status==="ready"&&t.original?.state==="off")?
+              html`<button ?disabled=${locked||!this.abReady} @click=${()=>this.startAB(true)}>Start draft A/B including explicit OFF targets</button>`:
+              html`<button ?disabled=${locked||!this.abReady} @click=${()=>this.startAB(false)}>Start draft A/B (ON targets)</button>`}`:nothing}
           ${r?html`<p>Prepare a separate effect using reviewed nominal ON goals only. OFF and unchanged targets remain in the original draft and are not included in the show. No calibrated command is copied back into the renderer.</p><button ?disabled=${locked||!this.seedTargets} @click=${()=>this.stage("layered")}>Replace effect editor with ON goals</button><button ?disabled=${locked||!this.seedTargets} @click=${()=>this.stage("timeline")}>Replace timeline with ON goals</button>`:nothing}
           ${r?.nominal_entities&&!this.privateReference?html`<details><summary>Read-only scene proposal</summary>
             <p>Nominal targets, before calibration. Explicit OFF is retained; unchanged lights are omitted. No scene is saved or activated.</p>

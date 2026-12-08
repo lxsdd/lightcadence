@@ -1266,7 +1266,15 @@ try {
     await page.getByRole("button",{name:"Prepare private scene draft",exact:true}).click();
     await page.getByText("Inactive draft prepared — originals retained; save explicitly.",{exact:true}).waitFor();
     assert.equal(await page.evaluate(()=>Object.hasOwn(window.draftCalls[0].document,"private_other")),false);
-    await page.getByLabel("one registry binding",{exact:true}).selectOption("a");
+    await page.getByRole("button",{name:"Stage exact HA registry matches",exact:true}).click();
+    await page.getByText("1 exact registry matches staged; 1 unresolved or ambiguous. Review and save explicitly.",{exact:true}).waitFor();
+    assert.equal(await page.getByLabel("one registry binding",{exact:true}).inputValue(),"a");
+    assert.equal(await page.getByLabel("two registry binding",{exact:true}).inputValue(),"");
+    await page.getByRole("button",{name:"Undo draft edit",exact:true}).click();
+    assert.equal(await page.getByLabel("one registry binding",{exact:true}).inputValue(),"");
+    await page.getByRole("button",{name:"Redo draft edit",exact:true}).click();
+    assert.equal(await page.getByLabel("one registry binding",{exact:true}).inputValue(),"a");
+    assert.equal(await page.evaluate(()=>window.draftCalls.length),1);
     const brightness=page.getByLabel("one Brightness (1–255)",{exact:true});
     const undo=page.getByRole("button",{name:"Undo draft edit",exact:true}),redo=page.getByRole("button",{name:"Redo draft edit",exact:true});
     await brightness.fill("140");

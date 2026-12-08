@@ -855,6 +855,87 @@ class UnsavedEffectReviewTests(unittest.IsolatedAsyncioTestCase):
         finally: await runtime.close()
 
 
+class DraftABAdmissionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_exact_review_gate_edited_goal_and_restore(self):
+        from copy import deepcopy
+        class CountAuthority(Authority):
+            def __init__(self):
+                super().__init__()
+                self.reads=0
+            async def read(self,p):
+                self.reads+=1
+                return await super().read(p)
+        authority=CountAuthority()
+        p=ChromaProfile("a","a","synthetic","test","127.0.0.1",0,10001)
+        runtime=PhysicalRuntime([p],authority,enabled=True,transport_factory=lambda p,c:Adapter(p))
+        original={"state":"on","color_mode":"rgb","rgb_color":[255,0,0],"brightness":128}
+        edited={"state":"on","color_mode":"rgb","rgb_color":[255,100,0],"brightness":128}
+        value={"name":"Draft","source_schema":"lightcadence-handoff.v1",
+               "devices":[{"key":"one","entity_id":"light.one","related_entity_ids":[],"source_registry_id":None,
+                           "binding":{"id":"a","entity_id":"light.one"}}],
+               "scenes":[{"key":"s","name":"Scene","original":{"one":original},"targets":{"one":edited}}]}
+        try:
+            await runtime.command(dict(op="library_save",kind="calibrations",id=None,revision=0,value=VALUE))
+            review_body=dict(op="scene_draft_review",revision=1,value=value,scene_key="s")
+            review=(await runtime.command(review_body))["scene_draft_review"]
+            self.assertTrue(review["comparison_ready"])
+            start={**review_body,"op":"scene_draft_ab_start","request_id":"draft-ab",
+                   "fingerprint":review["fingerprint"],"include_off":False}
+            bad=deepcopy(value);bad["scenes"][0]["targets"]["one"]["brightness"]=129
+            with self.assertRaises(StaleRevision):
+                await runtime.command({**start,"value":bad})
+            with self.assertRaises(StaleRevision):
+                await runtime.command({**start,"revision":0})
+            with self.assertRaises(ValueError):
+                await runtime.command({**start,"include_off":True})
+            self.assertEqual(authority.reads,0)
+            self.assertEqual(runtime.manager.snapshots(),())
+            state=await runtime.command(start)
+            session=state["sessions"][0]
+            self.assertEqual(session["comparison"]["variant"],"A")
+            from engine.lightcadence_engine.scene_drafts import raw_state
+            from engine.lightcadence_engine.calibration import scene_raw_target
+            from dataclasses import asdict
+            self.assertEqual(session["comparison"]["targets"]["a"],asdict(scene_raw_target(raw_state(original))))
+            reads=authority.reads
+            replay=await runtime.command(start)
+            self.assertEqual(replay["sessions"][0]["id"],session["id"])
+            self.assertEqual(authority.reads,reads)
+            switched=await runtime.command(dict(op="calibration_scene_switch",session_id=session["id"],revision=session["revision"],variant="B"))
+            s=switched["sessions"][0]
+            self.assertEqual(s["comparison"]["variant"],"B")
+            self.assertEqual(s["comparison"]["targets"]["a"],asdict(runtime.calibrate("a",scene_raw_target(raw_state(edited)))))
+            stopped=await runtime.command(dict(op="stop",session_id=s["id"],revision=s["revision"]))
+            self.assertEqual(stopped["sessions"][0]["phase"],"stopped")
+            self.assertEqual(authority.states.get("a",ORIGINAL),ORIGINAL)
+            self.assertEqual(runtime.library.data["scene_drafts"],[])
+        finally:
+            await runtime.close()
+
+    async def test_different_power_sides_never_admitted(self):
+        class PowerAuthority(Authority):
+            async def read(self,p):
+                raise AssertionError("invalid comparison must not read")
+            async def power_off(self,p,original):
+                raise AssertionError("invalid comparison must not write")
+        p=ChromaProfile("a","a","synthetic","test","127.0.0.1",0,10001)
+        runtime=PhysicalRuntime([p],PowerAuthority(),enabled=True,transport_factory=lambda p,c:Adapter(p))
+        value={"name":"Draft","source_schema":"lightcadence-handoff.v1",
+               "devices":[{"key":"one","entity_id":"light.one","related_entity_ids":[],"source_registry_id":None,
+                           "binding":{"id":"a","entity_id":"light.one"}}],
+               "scenes":[{"key":"s","name":"Scene","original":{"one":{"state":"off"}},
+                          "targets":{"one":{"state":"on","color_mode":"rgb","rgb_color":[255,0,0],"brightness":128}}}]}
+        try:
+            body=dict(op="scene_draft_review",revision=0,value=value,scene_key="s")
+            report=(await runtime.command(body))["scene_draft_review"]
+            self.assertFalse(report["comparison_ready"])
+            self.assertIn("ON and OFF",report["targets"]["one"]["ab_reason"])
+            with self.assertRaises(ValueError):
+                await runtime.command({**body,"op":"scene_draft_ab_start","fingerprint":report["fingerprint"],"request_id":"bad","include_off":True})
+            self.assertEqual(runtime.manager.snapshots(),())
+        finally:
+            await runtime.close()
+
 
 class AuthoredNativeProposalTests(unittest.IsolatedAsyncioTestCase):
     async def test_calibrated_export_is_complete_and_inactive(self):
@@ -879,7 +960,7 @@ class AuthoredNativeProposalTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("light.c",report["native_entities"])
             self.assertFalse(report["comparison_ready"])
             with self.assertRaises(ValueError):
-                await runtime.command({**body,"op":"scene_draft_ab_start","fingerprint":"not-enabled","request_id":"blocked","include_off":True})
+                await runtime.command({**body,"op":"scene_draft_ab_start","fingerprint":report["fingerprint"],"request_id":"blocked","include_off":True})
             scene["targets"]["light-3"]={"state":"off"}
             report=(await runtime.command(body))["scene_draft_review"]
             self.assertIsNone(report["native_entities"])

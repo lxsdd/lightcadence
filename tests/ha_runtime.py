@@ -842,9 +842,31 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             draft=await command(ws,36,"lightcadence/physical",entry_id=entry_id,payload=body)
             assert draft["success"] and draft["result"]["scene_draft_review"]["complete"],draft
             assert len(authority.writes)==before_hs and authority.states==originals
+            ab={**body,"op":"scene_draft_ab_start","fingerprint":draft["result"]["scene_draft_review"]["fingerprint"],
+                "request_id":"draft-ab-native","include_off":False}
+            async with await auth(session,ordinary) as denied_ws:
+                denied=await command(denied_ws,1,"lightcadence/physical",entry_id=entry_id,payload=ab)
+                assert not denied["success"] and denied["error"]["code"]=="unauthorized",denied
+            rejected=await command(ws,37,"lightcadence/preview",entry_id=entry_id,payload=ab)
+            assert not rejected["success"] and rejected["error"]["code"]=="incompatible_engine",rejected
             value["devices"][0]["binding"]["entity_id"]="light.wrong"
-            rejected=await command(ws,37,"lightcadence/physical",entry_id=entry_id,payload=body)
+            rejected=await command(ws,38,"lightcadence/physical",entry_id=entry_id,payload=ab)
             assert not rejected["success"] and rejected["error"]["code"]=="invalid_selection",rejected
+            value["devices"][0]["binding"]["entity_id"]=b.entity_id
+            rejected=await command(ws,39,"lightcadence/physical",entry_id=entry_id,payload={**ab,"fingerprint":"0"*64})
+            assert not rejected["success"] and rejected["error"]["code"]=="stale_revision",rejected
+            assert len(authority.writes)==before_hs and authority.states==originals
+            started=await command(ws,40,"lightcadence/physical",entry_id=entry_id,payload=ab)
+            assert started["success"],started
+            compared=next(s for s in started["result"]["sessions"] if s["phase"]=="running")
+            assert compared["comparison"]["variant"]=="A" and compared["devices"]==[b.id],compared
+            stopped=await command(ws,41,"lightcadence/physical",entry_id=entry_id,payload={
+                "op":"stop","instance_id":runtime.instance_id,"session_id":compared["id"],"revision":compared["revision"]})
+            assert stopped["success"],stopped
+            assert next(s for s in stopped["result"]["sessions"] if s["id"]==compared["id"])["phase"]=="stopped"
+            assert authority.states==originals
+            assert runtime.library.data["scene_drafts"]==[]
+            print("HA_RUNTIME_DRAFT_AB_ADMISSION_RESTORE=PASS")
             # Real authenticated HA path for independent calibration copy.
             before_copy=len(authority.writes)
             model={"name":"Synthetic shared model","selector":bindings[b.id],
@@ -852,7 +874,7 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
                    "brightness":[],"minimum":0}
             save_model={"op":"library_save","kind":"calibrations","instance_id":runtime.instance_id,
                         "revision":runtime.library.data["revision"],"id":None,"value":model}
-            model_result=await command(ws,38,"lightcadence/physical",entry_id=entry_id,payload=save_model)
+            model_result=await command(ws,42,"lightcadence/physical",entry_id=entry_id,payload=save_model)
             assert model_result["success"],model_result
             original_model=next(row for row in model_result["result"]["library"]["calibrations"] if row["name"]==model["name"])
             copied={**model,"name":"Synthetic individual","selector":{**bindings[b.id],"device_id":b.id},
@@ -861,13 +883,13 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             async with await auth(session,ordinary) as denied_ws:
                 denied=await command(denied_ws,1,"lightcadence/physical",entry_id=entry_id,payload=save_copy)
                 assert not denied["success"],denied
-            accepted=await command(ws,39,"lightcadence/physical",entry_id=entry_id,payload=save_copy)
+            accepted=await command(ws,43,"lightcadence/physical",entry_id=entry_id,payload=save_copy)
             assert accepted["success"],accepted
             assert next(row for row in accepted["result"]["library"]["calibrations"] if row["id"]==original_model["id"])==original_model
-            duplicate=await command(ws,40,"lightcadence/physical",entry_id=entry_id,
+            duplicate=await command(ws,44,"lightcadence/physical",entry_id=entry_id,
                                     payload={**save_copy,"revision":runtime.library.data["revision"]})
             assert not duplicate["success"],duplicate
-            projected=await command(ws,41,"lightcadence/physical",entry_id=entry_id,payload={
+            projected=await command(ws,45,"lightcadence/physical",entry_id=entry_id,payload={
                 "op":"calibration_project","instance_id":runtime.instance_id,"revision":runtime.library.data["revision"],
                 "devices":[a.id,b.id],"targets":{d:{"rgb":[255,255,255],"brightness":.5} for d in (a.id,b.id)}})
             assert projected["success"],projected
@@ -881,14 +903,14 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             async with await auth(session,ordinary) as denied_ws:
                 denied=await command(denied_ws,1,"lightcadence/physical",entry_id=entry_id,payload=create)
                 assert not denied["success"] and denied["error"]["code"]=="unauthorized",denied
-            rejected=await command(ws,42,"lightcadence/physical",entry_id=entry_id,payload={
+            rejected=await command(ws,46,"lightcadence/physical",entry_id=entry_id,payload={
                 **create,"bindings":[{"id":b.id,"entity_id":"light.wrong"}]})
             assert not rejected["success"] and rejected["error"]["code"]=="invalid_selection",rejected
-            created=await command(ws,43,"lightcadence/physical",entry_id=entry_id,payload=create)
+            created=await command(ws,47,"lightcadence/physical",entry_id=entry_id,payload=create)
             assert created["success"],created
             new=created["result"]["prepared_scene_draft"]
             new["scenes"][0]["targets"]["light-1"]={"state":"off"}
-            report=await command(ws,44,"lightcadence/physical",entry_id=entry_id,payload={
+            report=await command(ws,48,"lightcadence/physical",entry_id=entry_id,payload={
                 "op":"scene_draft_review","instance_id":runtime.instance_id,"revision":create["revision"],
                 "value":new,"scene_key":"scene"})
             assert report["success"],report
@@ -909,24 +931,24 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             timed_id=next(row["id"] for row in zone.snapshot()["scenes"] if row["name"]=="Synthetic timed automation")
             timed_data={"scene_id":timed_id,"start_at":stamp,"latest_start_seconds":30.,"occurrence_id":"synthetic-timed"}
             before_timed=len(authority.writes)
-            for msg_id,data in ((45,{**timed_data,"start_at":"2030-01-02T03:01:00Z"}),
-                                (46,{**timed_data,"start_at":"2030-01-02T02:59:00Z"}),
-                                (47,{k:v for k,v in timed_data.items() if k!="occurrence_id"})):
+            for msg_id,data in ((49,{**timed_data,"start_at":"2030-01-02T03:01:00Z"}),
+                                (50,{**timed_data,"start_at":"2030-01-02T02:59:00Z"}),
+                                (51,{k:v for k,v in timed_data.items() if k!="occurrence_id"})):
                 refused=await command(ws,msg_id,"call_service",domain="lightcadence",service="start_scene",service_data=data)
                 assert not refused["success"],refused
             assert len(authority.writes)==before_timed and runtime.manager.owner(a.id) is None
             async with await auth(session,ordinary) as denied_ws:
                 denied=await command(denied_ws,1,"call_service",domain="lightcadence",service="start_scene",service_data=timed_data)
                 assert not denied["success"],denied
-            accepted=await command(ws,48,"call_service",domain="lightcadence",service="start_scene",service_data=timed_data)
+            accepted=await command(ws,52,"call_service",domain="lightcadence",service="start_scene",service_data=timed_data)
             assert accepted["success"],accepted
             timed_session=next(s for s in runtime.state()["sessions"] if s["phase"]=="running")
             assert timed_session["scene_origin"]["timing"]["start_at_utc"]==stamp,timed_session
             assert timed_session["timeline"]["clock_locked"] and timed_session["timeline"]["playhead"]>=1.,timed_session
-            stopped=await command(ws,49,"call_service",domain="lightcadence",service="stop_scene",service_data={"scene_id":timed_id})
+            stopped=await command(ws,53,"call_service",domain="lightcadence",service="stop_scene",service_data={"scene_id":timed_id})
             assert stopped["success"],stopped
             assert runtime.manager.owner(a.id) is None and authority.states==originals
-            refused=await command(ws,50,"call_service",domain="lightcadence",service="start_scene",service_data=timed_data)
+            refused=await command(ws,54,"call_service",domain="lightcadence",service="start_scene",service_data=timed_data)
             assert not refused["success"] and runtime.manager.owner(a.id) is None,refused
             print("HA_RUNTIME_ABSOLUTE_TIMED_SCENE_ACTION=PASS")
         # Run the same native simulation acceptance while the physical engine is still loaded.

@@ -1,0 +1,713 @@
+import {LitElement, html, nothing} from "lit";
+import {workspaceStyles} from "./workspace-styles";
+import "./floorplan";
+import "./timeline";
+import "./calibration";
+import "./scene-drafts";
+import type {DraftValue,DraftRow,DraftReview,DraftSeed,SceneDraftCommand,LightCadenceSceneDrafts} from "./scene-drafts";
+import type {CalibrationCommand, CalibrationRow, CalibrationDraft, Projection, Coverage, CalibrationSelection} from "./calibration";
+import {validCalibrationGoal} from "./calibration";
+import {validTiming} from "./timeline";
+import {parseLocalCandidates,bindLocalCandidate,candidateClockReview} from "./local-candidates";
+import type {CandidateFile} from "./local-candidates";
+import type {Track,Timing} from "./timeline";
+import type {Plan,SpatialPath,SceneReview} from "./floorplan";
+
+type HA = { callWS<T>(message: Record<string, unknown>): Promise<T> };
+type Light = {id: string; entity_id: string; name: string; area_id: string | null; available: boolean; transport?: {kind:string;interval_seconds:number;white_kelvin?:number;ct_min_kelvin?:number;ct_max_kelvin?:number}|null; observation?: {source: "ha_cache"; status: string; power: boolean | null; color_mode: string | null; rgb: number[] | null; brightness: number | null; kelvin?:number|null;hs?:number[]|null}};
+type Enrollment = {id:string;entity_id:string|null;name:string|null;status:string;shared_ha_device:boolean;observation?:Light["observation"]|null};
+type Catalog = {native_simulation?:boolean;simulation_only?:boolean;private_reference?:boolean;schema_version: 1; entries: string[]; lights: Light[]; physical_output_enabled: boolean; enrollment?:Enrollment[]; spatial_lights?:Light[]};
+type MixState={master:number;groups:{gain:number;muted:boolean;solo:boolean}[]};
+type Session = {generation?:number;comparison?:{reference:string|null;variant?:"A"|"B";targets:Record<string,RGB>};scene_origin?:{scene_id:string;scene_revision:number;scene_name:string};mix?:MixState;timeline?:{beat?:number;duration_beats?:number;markers?:{name:string;time:number;seconds:number}[];duration:number;playhead:number;ended:boolean;loop:boolean;paused?:boolean;auto_end?:boolean;ending?:boolean;clock_locked?:boolean};id: string; zone_id: string; phase: string; revision: number; devices: string[]; effect: {kind: string; audio_source?:string;tracks?:{name:string}[];layers?:{effect:{kind:string}}[]}};
+type RGB = {red: number; green: number; blue: number; brightness: number; kelvin?:number};
+type Recovery = {device_id:string; record_id:string; original:{power:boolean;target:RGB;kelvin?:number}; policy:string; binding_matches:boolean};
+type AudioSource = {id:string;name:string;status:"waiting"|"live"|"lost";bands:number[]|null;bpm:number|null;beat_count:number;kind?:string;clock_mapping?:string;read_to_engine_seconds?:number|null;transport_jitter_seconds?:number|null};
+type LeafEffect={kind:string;period_seconds:number;brightness:number;color:number[];width:number;kelvin?:number};
+type Layer={effect:LeafEffect;opacity:number;blend:"over"|"add"|"max";devices?:string[]};
+type PresetEffect=LeafEffect & Timing & {layers?:Layer[];tracks?:Track[];loop?:boolean;auto_end?:boolean};
+type Zone={id:string;name:string;revision:number;devices:string[]};
+type NativeScene={id:string;entity_id:string;name:string;native:boolean};
+type SceneProjectionRow={status:"projected"|"off_preserved"|"blocked";ha?:Record<string,unknown>;reason?:string;comparison_blocked?:string|null;off_comparison_supported?:boolean;profile?:{id:string;revision:number;name:string;scope:string}|null};
+type SceneProjection={instance_id:string;revision:number;fingerprint:string;complete:boolean;targets:Record<string,SceneProjectionRow>;problems:{entity_id:string;reason:string}[]};
+type SavedReviewRow={nominal:RGB;corrected?:RGB;position:number;status:string;reason?:string;profile?:{name:string;scope:string;revision:number}|null;transport?:{kind:string;interval_seconds:number}|null;owner:string|null;recovery_required:boolean};
+type CompatibilityRow={status:"clear_declared_limits"|"potential_overlap"|"incompatible";reasons:string[];ranges:{mode:string;native_kelvin:number;positive_pct_min:number|null;positive_pct_max:number|null;excluded_pct:number[];start:number|null;end:number|null}[]};
+type Compatibility={scope:string;clear:boolean;covers_live_mixer:boolean;covers_all_elapsed:boolean;hardware_qualified:false;devices:Record<string,CompatibilityRow>};
+type EffectTemplateReview={instance_id:string;revision:number;valid:boolean;reason?:string;duration_seconds?:number|null;compatibility?:Compatibility|null;audio_selection_required?:boolean;sample?:{elapsed:number;positions:"ordered_devices";targets:Record<string,{nominal:RGB;corrected?:RGB;status:string;reason?:string}>;hardware_qualified:false};hardware_qualified:false};
+type EffectTemplateCommand={op:"effect_template_review";instance_id:string;revision:number;devices:string[];effect:PresetEffect;sample_elapsed?:number};
+type SavedReview={compatibility?:Compatibility;instance_id:string;library_revision:number;scene_id:string;scene_revision:number;scene_name:string;floorplan_id:string|null;path_id:string|null;elapsed:number;audio_fallback:boolean;sample_clear:boolean;targets:Record<string,SavedReviewRow>};
+type SceneReviewCommand={op:"scene_review";instance_id:string;library_revision:number;scene_id:string;devices:string[];elapsed:number;floorplan_id?:string;path_id?:string;audio_source?:string};
+type NativeInspection={projection_targets?:{device_id:string;entity_id:string;original:Record<string,unknown>;raw:Record<string,unknown>}[];projection_problems?:{entity_id:string;reason:string}[];scene_id:string;entity_id:string;name:string;fingerprint:string;importable:boolean;targets:{device_id:string;entity_id:string;rgb:number[];brightness:number}[];problems:{entity_id:string;reason:string}[]};
+type Scene={ha_source?:{registry_id:string;fingerprint:string};id:string;name:string;revision:number;zone_id:string;effect:PresetEffect;stop_policy:StopPolicy};
+type Library={scene_drafts?:DraftRow[];calibrations?:CalibrationRow[];calibration_drafts?:CalibrationDraft[];floorplans?:Plan[];spatial_paths?:SpatialPath[];revision:number;zones:Zone[];scenes:Scene[];persistent:boolean;fault:boolean};
+type LibraryCommand={op:"library_save"|"library_delete";instance_id:string;revision:number;kind:"zones"|"scenes"|"floorplans";id:string|null;value:Record<string,unknown>|null;identity_review?:{id:string;entity_id:string}[]};
+type FleetPlan={mode:"diagnostic_plan_only";automatic_restart_enabled:false;reviewed_at:number;window_open:boolean;expired_observations?:number;counts:Record<string,number>;preventive_review_order:string[];overflow_attention:string[];devices:Record<string,{classification:string;reported_power:string;provider_reported_immune:boolean;seconds_until_rollover_if_continuous:number|null;blockers:string[]}>};
+type QuotaMonitor={status:string;automatic_restart_enabled:false;review_age_seconds?:number;fleet_plan?:FleetPlan};
+type QuotaReview={fleet_plan?:FleetPlan;instance_id:string;provider_status:string;provider_version_reviewed:string;quota_maintenance_review:{automatic_restart_enabled:false;devices:Record<string,{provider_status:string;uptime_status:string;reported_uptime_seconds:number|null;sample_age_seconds:number|null;native_quota_rejections:number;native_quota_hold_seconds:number;maintenance_blockers:string[];reboot_authorized:false}>}};
+type CommunicationBudget={window_seconds:number;native_device_limit:number;native_connection_limit:number;local_limit:number;external_reserve:number;external_traffic_observed:false;control_headroom:number;continuous_limit:number;attempts:number;reserved:number;remaining:number;rejected:number};
+type TransportMetrics={terminal_fenced?:boolean;capacity_deferred?:number;local_capacity_wait_seconds?:number;submitted:number;deduplicated:number;safety_blocked:number;errors:number;prepare_errors:number;stop_unconfirmed:number;cleanup_errors:number;queued:number;discarded:number;in_flight:number;sample_count:number;sample_capacity:number;latency_p50_ms:number|null;latency_p95_ms:number|null;latency_p99_ms:number|null;queue_age_p95_ms:number|null;jitter_p95_ms:number|null};
+type MaintenanceHold={device_id:string;record_id:string;phase:"reserved_no_dispatch"|"dispatch_uncertain";binding_matches:boolean};
+type Snapshot = {maintenance_holds?:MaintenanceHold[];maintenance_supported_devices?:string[];quota_monitor?:QuotaMonitor;simulation_only?:boolean;effect_template_review?:EffectTemplateReview;prepared_scene_draft?:DraftValue;scene_draft_review?:DraftReview;communication_budgets?:Record<string,CommunicationBudget>;saved_scene_review?:SavedReview;calibration_coverage?:Coverage;transport_metrics?:Record<string,TransportMetrics>;transport_status?:Record<string,{session_id:string;generation:number;outcome:string;sequence?:number|null}>;calibration_projection?:Projection;calibration_bindings?:Record<string,{model:string;firmware:string;transport:string}>;library?:Library;audio_sources?:AudioSource[];recovery_required?:Recovery[]; recovery_journal_fault?:boolean; schema_version: 1; instance_id: string; output_mode: "preview" | "physical_candidate" | "simulation"; physical_output_enabled: boolean; hardware_qualified?: boolean; enrolled_devices?: string[]; manual_result?: "confirmed" | "unconfirmed"; sessions: Session[]; targets: Record<string, {target: RGB}>};
+type StopPolicy = "restore" | "hold" | "off";
+type Start = {stop_policy?: StopPolicy; instance_id?: string; op: "start"; request_id: string; zone_id: string; devices: string[]; positions?:Record<string,number>; effect: Timing & {kind: string; period_seconds: number; brightness: number; color?:number[];width?:number;kelvin?:number;audio_source?:string;layers?:Layer[];tracks?:Track[];loop?:boolean;auto_end?:boolean}};
+type Manual = {instance_id: string; op: "manual_set"; request_id: string; device_id: string; state: {power: true; brightness_pct: number} & ({rgb:number[]}|{kelvin:number})} | {instance_id: string; op: "manual_off"; request_id: string; device_id: string};
+type TimelineControl={op:"timeline_control";instance_id:string;session_id:string;revision:number;action:"pause"|"resume"|"seek";position?:number};
+type MixControl={op:"mix_control";instance_id:string;session_id:string;revision:number;action:"master"|"gain"|"mute"|"solo";value:number|boolean;index?:number};
+type Command = {op:"maintenance_hold";instance_id:string;device_id:string} | {op:"maintenance_cancel_unused";instance_id:string;device_id:string;record_id:string;no_restart_attempted:true} | SceneDraftCommand | SceneReviewCommand | EffectTemplateCommand | {op:"calibration_scene_switch";instance_id:string;session_id:string;revision:number;variant:"A"|"B"} | CalibrationCommand | MixControl | TimelineControl | LibraryCommand | Start | Manual | {op:"recover";instance_id:string;device_id:string;record_id:string;decision:"keep"|"restore"} | {instance_id?: string; op: "stop" | "detach"; session_id: string; revision: number; device_id?: string};
+function requestId() {return Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");}
+
+const descriptions: Record<string, string> = {rainbow:"Rainbow", scanner:"Knight Rider / Scanner", pulse:"Pulse",audio_spectrum:"Audio spectrum",static:"Static colour",white:"Static white (Kelvin)",layered:"Layered scene",timeline:"Timeline Studio"};
+function observationLabel(light: {observation?:Light["observation"]|null}): string {
+  const o=light.observation;
+  if(!o || o.source!=="ha_cache") return "No cached state";
+  const power=o.power===null?"Unknown":o.power?"On":"Off";
+  const label=({cached_rgb:"RGB cached",cached_kelvin:"Kelvin cached",incomplete_kelvin:"Incomplete Kelvin",cached_hs:"Hue/saturation cached",incomplete_hs:"Incomplete hue/saturation",effect_active:"Effect active",incomplete_rgb:"Incomplete RGB",unsupported_or_unknown_mode:"Mode unsupported or unknown",unavailable:"Unavailable"} as Record<string,string>)[o.status]??"State unknown";
+  const detail=o.status==="cached_kelvin"&&o.kelvin!=null?` · ${o.kelvin} K`:o.status==="cached_hs"&&o.hs?` · ${o.hs[0]}° / ${o.hs[1]}%`:"";
+  return power+" · "+label+detail+" (HA cache, not device feedback)";
+}
+function explain(error: unknown): string {
+  const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
+  return ({device_conflict:"A selected lamp already belongs to another preview or show, or requires recovery. Choose other lamps or resolve the affected session.",
+    stale_instance:"The engine restarted. Refresh and explicitly start a new session." ,
+    stale_revision:"The session changed on another client. Refresh before trying again.",
+    invalid_selection:"The lamp registry changed. Refresh the selection.",
+    unauthorized:"Access denied.", not_found:"No loaded LightCadence engine."} as Record<string,string>)[code]
+    ?? "Engine unavailable or request failed. Refresh to reconcile the server state.";
+}
+function color(t: RGB | undefined): string {
+  if (!t) return "transparent";
+  // Display conversion only; no independent effect computation.
+  const channels = [t.red,t.green,t.blue].map(v => Math.round(255*Math.pow(Math.max(0,Math.min(1,v*t.brightness)),1/2.2)));
+  return "rgb("+channels.join(",")+")";
+}
+class LightCadencePanel extends LitElement {
+  static properties = {
+    hass:{attribute:false}, catalog:{state:true}, snapshot:{state:true}, chosen:{state:true},quotaReview:{state:true},quotaMessage:{state:true},maintenanceCancelId:{state:true},
+    zone:{state:true}, effect:{state:true},effectKelvin:{state:true},layers:{state:true}, tracks:{state:true},timing:{state:true},timelineLoop:{state:true},timelineAutoEnd:{state:true}, audioSource:{state:true}, selectedZone:{state:true},spatialPath:{state:true},floorplanOpen:{state:true},selectedScene:{state:true},sceneName:{state:true}, period:{state:true}, brightness:{state:true},
+    localCandidates:{state:true},localCandidateId:{state:true},localCandidateMessage:{state:true},effectTemplateReview:{state:true},templateSample:{state:true},draftSpatialReview:{state:true},savedReview:{state:true},reviewSource:{state:true},reviewElapsed:{state:true},floorSelection:{state:true}, calibrationOpen:{state:true}, calibrationProjection:{state:true}, nativeProjection:{state:true}, busy:{state:true}, status:{state:true}, online:{state:true}, stopPolicy:{state:true},
+    nativeScenes:{state:true},nativeSelected:{state:true},nativeInspection:{state:true},nativeName:{state:true},manualDevice:{state:true}, manualColor:{state:true}, manualBrightness:{state:true}, manualKelvin:{state:true}, pendingManual:{state:true},
+  };
+  declare maintenanceCancelId?:string;
+  declare quotaReview?:QuotaReview;
+  declare quotaMessage:string;
+  private quotaPending=false;
+  declare localCandidates?:CandidateFile;
+  declare localCandidateId:string;
+  declare localCandidateMessage:string;
+  private localFileGeneration=0;
+  declare effectTemplateReview?:EffectTemplateReview;
+  private effectTemplateKey="";
+  declare savedReview?:SavedReview;
+  declare reviewSource:"native"|"saved"|"draft";
+  declare draftSpatialReview?:SceneReview;
+  declare reviewElapsed:number;
+  declare templateSample:string;
+  declare floorSelection?:CalibrationSelection;
+  declare calibrationOpen:boolean;
+  declare calibrationProjection?:Projection;
+  declare nativeProjection?:SceneProjection;
+  declare nativeScenes:NativeScene[];
+  declare nativeSelected:string;
+  declare nativeInspection?:NativeInspection;
+  declare nativeName:string;
+  private nativeFence?:{revision:number;instance:string};
+  declare hass?: HA;
+  declare catalog?: Catalog;
+  declare snapshot?: Snapshot;
+  declare chosen: string[];
+  declare zone: string;
+  declare effect: string;
+  declare effectKelvin: number;
+  declare layers:Layer[];
+  declare tracks:Track[];
+  declare timing:Timing;
+  declare timelineLoop:boolean;
+  declare timelineAutoEnd:boolean;
+  private timelineUndo:{tracks:Track[];timing:Timing;loop:boolean;autoEnd:boolean}[]=[];
+  private timelineRedo:typeof this.timelineUndo=[];
+  private timelineSnapshot(){return structuredClone({tracks:this.tracks,timing:this.timing,loop:this.timelineLoop,autoEnd:this.timelineAutoEnd});}
+  private timelineDocumentRevision=0;
+  private resetTimelineHistory(){this.timelineUndo=[];this.timelineRedo=[];this.timelineDocumentRevision++;}
+  private editTimeline(fn:()=>void){const before=this.timelineSnapshot();fn();if(JSON.stringify(before)!==JSON.stringify(this.timelineSnapshot())){this.timelineUndo.push(before);if(this.timelineUndo.length>40)this.timelineUndo.shift();this.timelineRedo=[];this.requestUpdate();}}
+  private timelineHistory(redo:boolean){if(this.busy||this.pendingStart||this.snapshot?.recovery_journal_fault)return;const from=redo?this.timelineRedo:this.timelineUndo,to=redo?this.timelineUndo:this.timelineRedo;const entry=from.pop();if(!entry)return;to.push(this.timelineSnapshot());this.tracks=entry.tracks;this.timing=entry.timing;this.timelineLoop=entry.loop;this.timelineAutoEnd=entry.autoEnd;this.requestUpdate();}
+  declare audioSource:string;
+  declare selectedZone:string;
+  declare spatialPath:string;
+  declare floorplanOpen:boolean;
+  declare selectedScene:string;
+  declare sceneName:string;
+  private effectColor=[1,0,0];
+  private effectWidth=.25;
+  private loadedLibraryRevision=-1;
+  declare period: number;
+  declare brightness: number;
+  declare busy: boolean;
+  declare status: string;
+  declare online: boolean;
+  private timer?: number;
+  private epoch = 0;
+  private pendingStart?: Start;
+  declare stopPolicy: StopPolicy;
+  declare manualDevice: string;
+  declare manualColor: string;
+  declare manualBrightness: number;
+  declare manualKelvin: number;
+  declare pendingManual?: Manual;
+  private entry?: string;
+  private refreshing = false;
+  private lastCatalogRefresh=0;
+  private get relatedLights(){return new Set((this.snapshot?.library?.floorplans??[]).flatMap(p=>p.features.flatMap(f=>f.related_device_ids??[])));}
+  private get controlLights(){const related=this.relatedLights;return (this.catalog?.lights??[]).filter(l=>!related.has(l.id));}
+  private get currentSavedReview(){const r=this.savedReview,s=this.snapshot;if(!this.online||!r||!s?.library||s.library.fault||r.instance_id!==s.instance_id||r.library_revision!==s.library.revision||r.scene_id!==this.selectedScene||r.elapsed!==this.reviewElapsed||(r.path_id?(r.floorplan_id+"/"+r.path_id):"")!==this.spatialPath)return undefined;return r;}
+  private sampleAttributes(t?:RGB):Record<string,unknown>|undefined{if(!t)return undefined;if(t.brightness===0||Math.max(t.red,t.green,t.blue)===0)return {state:"dark"};return {state:"on",brightness:Math.round(t.brightness*255),...(t.kelvin!==undefined?{color_temp_kelvin:t.kelvin}:{rgb_color:[t.red,t.green,t.blue].map(v=>Math.round(255*(v<=.0031308?12.92*v:1.055*v**(1/2.4)-.055)))})};}
+  private get spatialReview():SceneReview|undefined{if(this.reviewSource==="draft"){const r=this.draftSpatialReview,s=this.snapshot;return this.online&&r&&s&&r.instance===s.instance_id&&r.revision===s.library?.revision&&!s.library?.fault&&Object.entries(r.bindings??{}).every(([id,entity])=>(this.catalog?.spatial_lights??this.catalog?.lights??[]).some(l=>l.id===id&&l.entity_id===entity))?r:undefined;}if(this.reviewSource==="saved"){const r=this.currentSavedReview;if(!r)return undefined;return {name:r.scene_name+" · "+r.elapsed+" s",revision:r.library_revision,instance:r.instance_id,complete:r.sample_clear,sample:true,rows:Object.fromEntries(Object.entries(r.targets).map(([id,row])=>[id,{original:this.sampleAttributes(row.nominal)!,corrected:row.status==="blocked"?undefined:this.sampleAttributes(row.corrected),status:row.status,reason:row.reason}]))};}const item=this.nativeInspection,p=this.nativeProjection,s=this.snapshot,f=this.nativeFence;if(!this.online||!item||!p||!s?.library||s.library.fault||!f||p.fingerprint!==item.fingerprint||p.instance_id!==s.instance_id||p.revision!==s.library.revision||f.instance!==s.instance_id||f.revision!==s.library.revision)return undefined;return {name:item.name,revision:p.revision,instance:p.instance_id,complete:p.complete,rows:Object.fromEntries((item.projection_targets??[]).map(t=>{const r=p.targets[t.device_id];return [t.device_id,{original:t.original,corrected:r?.ha,status:r?.status??"blocked",reason:r?.reason,comparisonBlocked:r?.comparison_blocked,offSupported:r?.off_comparison_supported}];}))};}
+  private stageFloorCalibration(e:CustomEvent<CalibrationSelection>){const v=e.detail,s=this.snapshot;if(!this.online||this.busy||this.pendingStart||this.pendingManual||!s||!this.candidateMode||s.library?.fault||v.instance!==s.instance_id||v.revision!==s.library?.revision||!s.calibration_bindings?.[v.device]||!this.controlLights.some(l=>l.id===v.device&&l.available&&(!v.sceneGoal||l.entity_id===v.sceneGoal.entity_id))||(v.sceneGoal&&!validCalibrationGoal(v.sceneGoal.nominal)))return;this.floorSelection=structuredClone(v);this.calibrationOpen=true;}
+  private stageDraftSeed(e:CustomEvent<DraftSeed>){
+    const v=e.detail,s=this.snapshot,lib=s?.library;
+    if(!this.online||this.busy||this.pendingStart||this.pendingManual||!lib||lib.fault||v.instance!==s?.instance_id||v.revision!==lib.revision||!v.targets.length)return;
+    const ids=v.targets.map(t=>t.id);
+    if(new Set(ids).size!==ids.length||!v.targets.every(t=>this.controlLights.some(l=>l.id===t.id&&l.entity_id===t.entity_id)))return;
+    if(!v.targets.every(({nominal:n})=>[n.red,n.green,n.blue,n.brightness].every(x=>Number.isFinite(x)&&x>=0&&x<=1)&&n.brightness>0&&(n.kelvin===undefined||this.validKelvin(n.kelvin))))return;
+    const leaves=v.targets.map(({id,nominal:n})=>({id,effect:{kind:n.kelvin===undefined?"static":"white",period_seconds:4,brightness:n.brightness,color:n.kelvin===undefined?[n.red,n.green,n.blue]:[1,1,1],width:.25,...(n.kelvin===undefined?{}:{kelvin:n.kelvin})}}));
+    const matches=lib.zones.filter(z=>z.devices.length===ids.length&&z.devices.every((id,i)=>id===ids[i]));
+    this.chosen=ids;this.selectedZone=matches.length===1?matches[0].id:"";this.zone=matches.length===1?matches[0].name:v.name+" ON goals";
+    this.selectedScene="";this.sceneName=v.name+" "+v.mode;this.loadedLibraryRevision=lib.revision;this.spatialPath="";this.effect=v.mode;
+    this.period=4;this.brightness=1;this.effectColor=[1,1,1];this.effectWidth=.25;this.audioSource="";this.timing={};this.timelineLoop=true;this.timelineAutoEnd=false;
+    this.resetTimelineHistory();
+    this.layers=v.mode==="layered"?leaves.map(x=>({effect:x.effect,opacity:1,blend:"over",devices:[x.id]})):[];
+    this.tracks=v.mode==="timeline"?leaves.map(x=>({name:this.name(x.id),devices:[x.id],clips:[{start:0,duration:4,fade_in:0,fade_out:0,layer:{effect:x.effect,opacity:1,blend:"over"},keyframes:[]}]})):[];
+    this.status=matches.length===1?"Nominal ON goals prepared — no show started or saved.":"Nominal ON goals prepared — save a new zone before saving the effect.";
+  }
+  private selectFloor(e:CustomEvent<{devices:string[];zone_id:string|null;name:string}>){
+    if(this.busy||!this.online||this.pendingStart||this.pendingManual)return;
+    const d=e.detail;
+    if(!d.devices.length||!d.devices.every(id=>this.controlLights.some(l=>l.id===id))){this.status="Selection includes lights unavailable for independent control";return;}
+    this.chosen=[...d.devices];this.zone=d.name;this.spatialPath="";this.selectedScene="";
+    const zone=this.snapshot?.library?.zones.find(z=>z.id===d.zone_id);
+    this.selectedZone=zone?.id??"";this.loadedLibraryRevision=this.snapshot?.library?.revision??-1;
+  }
+  constructor() {
+    super(); this.localCandidateId="";this.localCandidateMessage="";this.quotaMessage="";this.reviewSource="native";this.reviewElapsed=0;this.templateSample="";this.calibrationOpen=false; this.nativeScenes=[];this.nativeSelected="";this.nativeName="";this.chosen=[]; this.zone=""; this.effect="rainbow"; this.effectKelvin=3000; this.layers=[];this.tracks=[];this.timing={};this.timelineLoop=true;this.timelineAutoEnd=false; this.audioSource=""; this.selectedZone="";this.spatialPath="";this.floorplanOpen=false;this.selectedScene="";this.sceneName=""; this.period=4;
+    this.brightness=1; this.stopPolicy="restore"; this.manualDevice=""; this.manualColor="#ffffff"; this.manualBrightness=50; this.manualKelvin=4000; this.busy=false; this.status="Connecting to local engine…"; this.online=false;
+  }
+  connectedCallback() {
+    super.connectedCallback(); this.epoch++;
+    this.timer=window.setInterval(()=>{void this.refresh(this.floorplanOpen&&this.catalog!==undefined&&Date.now()-this.lastCatalogRefresh>=2000);},500);
+    void this.refresh(true);
+  }
+  disconnectedCallback() {
+    this.epoch++; window.clearInterval(this.timer); this.refreshing=false; this.busy=false;
+    super.disconnectedCallback();
+  }
+  updated(changed: Map<PropertyKey,unknown>) {
+    if(changed.has("hass") && !changed.get("hass") && this.hass) void this.refresh(true);
+  }
+  protected get workspaceScope():"primary"|"simulation"|undefined{return undefined;}
+  private get candidateMode(){return this.catalog?.physical_output_enabled===true||this.catalog?.native_simulation===true;}
+  private get commandRoute(){return this.catalog?.native_simulation===true?"lightcadence/simulation":this.catalog?.physical_output_enabled?"lightcadence/physical":"lightcadence/preview";}
+  private accept(s: Snapshot) {
+    const physical=this.catalog?.physical_output_enabled===true;
+    if((s.simulation_only===true)!==(this.catalog?.simulation_only===true)||s.schema_version!==1 || s.output_mode!==(this.catalog?.native_simulation?"simulation":physical?"physical_candidate":"preview") || s.physical_output_enabled!==physical || (this.candidateMode && (s.hardware_qualified!==false || !Array.isArray(s.enrolled_devices)))) throw new Error("incompatible engine API");
+    if(this.snapshot && this.snapshot.instance_id!==s.instance_id) {this.pendingStart=undefined;this.pendingManual=undefined;this.nativeInspection=undefined;this.nativeFence=undefined;this.quotaReview=undefined;this.quotaMessage="";this.maintenanceCancelId=undefined;}
+    this.snapshot=s;
+    const allowed=new Set(this.controlLights.map(l=>l.id));
+    this.chosen=this.chosen.filter(d=>allowed.has(d));
+    if(this.manualDevice&&!allowed.has(this.manualDevice))this.manualDevice="";
+    if(s.library){if(!s.library.zones.some(z=>z.id===this.selectedZone))this.selectedZone="";if(!s.library.scenes.some(x=>x.id===this.selectedScene))this.selectedScene="";}
+  }
+  private async reviewQuota(){
+    if(!this.hass||!this.entry||!this.online||this.busy||this.quotaPending||!this.snapshot?.physical_output_enabled||this.catalog?.simulation_only)return;
+    const epoch=this.epoch, instance=this.snapshot.instance_id;
+    this.quotaPending=true;this.quotaReview=undefined;this.quotaMessage="Reading cached maintenance evidence…";
+    try{
+      const report=await this.hass.callWS<QuotaReview>({type:"lightcadence/quota_maintenance",entry_id:this.entry});
+      if(epoch!==this.epoch||instance!==this.snapshot?.instance_id)return;
+      if(report.instance_id!==instance||report.quota_maintenance_review?.automatic_restart_enabled!==false||
+          !Object.values(report.quota_maintenance_review.devices).every(row=>row.reboot_authorized===false))throw new Error("Unverified maintenance report");
+      this.quotaReview=report;this.quotaMessage="Historical manual review · no restart authorized";
+    }catch{if(epoch===this.epoch&&instance===this.snapshot?.instance_id)this.quotaMessage="Maintenance evidence unavailable — no action taken";}
+    finally{this.quotaPending=false;}
+  }
+  private renderFleetPlan(plan:FleetPlan){
+    if(plan.automatic_restart_enabled!==false||plan.mode!=="diagnostic_plan_only")return html`<p>Unverified planning report</p>`;
+    return html`<p>Diagnostic review order only · ${plan.window_open?"Local 03–05 window was open at review":"Outside local 03–05 window at review"} · ${plan.counts.preventive_due??0} reported due · ${plan.counts.overflow_attention??0} overflow attention · ${plan.counts.unknown??0} unknown${plan.expired_observations?` · ${plan.expired_observations} observation(s) expired`:""}</p>${plan.preventive_review_order.length?html`<p>Priority review: ${plan.preventive_review_order.map(id=>this.name(id)).join(" → ")}</p>`:nothing}${plan.overflow_attention.length?html`<p>Separate overflow assessment: ${plan.overflow_attention.map(id=>this.name(id)).join(", ")}</p>`:nothing}<p>Neither the native HA writer nor the external Guard manual restart path is excluded. No automatic reboot authorized.</p>`;
+  }
+  private async refresh(full=false) {
+    if(!this.hass || !this.isConnected || this.busy || this.refreshing) return;
+    const epoch=this.epoch;
+    this.refreshing=true;
+    try {
+      if(full || !this.entry || !this.catalog) {
+        const scope=this.workspaceScope;
+        const cat=await this.hass.callWS<Catalog>({type:"lightcadence/catalog",...(scope?{workspace:scope}:{})});
+        if(epoch!==this.epoch) return;
+        if(cat.schema_version!==1 || typeof cat.physical_output_enabled!=="boolean" || cat.entries.length!==1 || (scope==="simulation"&&(cat.native_simulation!==true||cat.simulation_only!==true||cat.physical_output_enabled)) || (scope==="primary"&&(cat.native_simulation===true||cat.simulation_only===true))) throw new Error("engine workspace unavailable");
+        this.catalog=cat; this.entry=cat.entries[0];this.lastCatalogRefresh=Date.now();
+        this.chosen=this.chosen.filter(id=>cat.lights.some(l=>l.id===id));
+      }
+      const state=await this.hass.callWS<Snapshot>({type:"lightcadence/state",entry_id:this.entry});
+      if(epoch!==this.epoch) return;
+      this.accept(state);
+      if(!this.online) this.status=state.simulation_only?(this.catalog?.native_simulation?"Connected · isolated HA simulation":"Connected · synthetic workbench"):state.physical_output_enabled?"Connected · hardware candidate (unqualified)":"Connected · preview only";
+      this.online=true;
+    } catch(error) {
+      if(epoch===this.epoch) {this.online=false; this.entry=undefined; this.status=explain(error);}
+    } finally {if(epoch===this.epoch) this.refreshing=false;}
+  }
+  private controlTimeline(s:Session,action:"pause"|"resume"|"seek",position?:number) {
+    if(!this.snapshot||!s.timeline||s.timeline.clock_locked||s.phase!=="running")return;
+    if(action==="seek"&&(position===undefined||!Number.isFinite(position)||position<0||position>s.timeline.duration))return;
+    void this.send({op:"timeline_control",instance_id:this.snapshot.instance_id,session_id:s.id,revision:s.revision,action,...(action==="seek"?{position}:{})});
+  }
+  private controlMix(s:Session,action:MixControl["action"],value:number|boolean,index?:number) {
+    if(!this.snapshot||!s.mix||s.phase!=="running")return;
+    if(typeof value==="number"&&(!Number.isFinite(value)||value<0||value>1))return;
+    void this.send({op:"mix_control",instance_id:this.snapshot.instance_id,session_id:s.id,revision:s.revision,action,value,...(index===undefined?{}:{index})});
+  }
+  private renderMixer(s:Session) {
+    const mix=s.mix;
+    if(!mix||s.phase!=="running")return nothing;
+    const disabled=!this.online||this.busy;
+    return html`<details class="live-mixer"><summary>Live mixer</summary>
+      <p>Session only · changes do not save a preset or change device ownership. Mute overrides solo.</p>
+      <label>Master gain <input aria-label="Master gain" type="range" min="0" max="1" step=".01" .value=${String(mix.master)} ?disabled=${disabled} @change=${(e:Event)=>this.controlMix(s,"master",(e.target as HTMLInputElement).valueAsNumber)}><output>${Math.round(mix.master*100)}%</output></label>
+      ${mix.groups.map((g,i)=>html`<div class="mixer-channel"><strong>${s.effect.tracks?.[i]?.name??("Layer "+(i+1)+" · "+(descriptions[s.effect.layers?.[i]?.effect.kind??""]??"Effect"))}</strong>
+        <label>Gain ${i+1} <input aria-label=${"Mix gain "+(i+1)} type="range" min="0" max="1" step=".01" .value=${String(g.gain)} ?disabled=${disabled} @change=${(e:Event)=>this.controlMix(s,"gain",(e.target as HTMLInputElement).valueAsNumber,i)}><output>${Math.round(g.gain*100)}%</output></label>
+        <button aria-pressed=${String(g.muted)} ?disabled=${disabled} @click=${()=>this.controlMix(s,"mute",!g.muted,i)}>${g.muted?"Unmute":"Mute"} ${i+1}</button>
+        <button aria-pressed=${String(g.solo)} ?disabled=${disabled} @click=${()=>this.controlMix(s,"solo",!g.solo,i)}>${g.solo?"Clear solo":"Solo"} ${i+1}</button>
+      </div>`)}
+    </details>`;
+  }
+  private async send(payload: Command) {
+    if(!this.hass || !this.entry || !this.online || this.busy) return;
+    const manual=payload.op==="manual_set" || payload.op==="manual_off";
+    if(manual && !this.candidateMode) return;
+    const epoch=++this.epoch; this.refreshing=false; this.busy=true; this.status="Applying engine command…";
+    if(payload.op==="calibration_project")this.calibrationProjection=undefined;
+    if(payload.op==="effect_template_review"){this.effectTemplateReview=undefined;this.effectTemplateKey="";}
+    if(payload.op==="scene_review"){this.savedReview=undefined;this.reviewSource="saved";}
+    try {
+      const command=this.candidateMode?{...payload,instance_id:payload.instance_id??this.snapshot?.instance_id}:payload;
+      const state=await this.hass.callWS<Snapshot>({type:this.commandRoute,entry_id:this.entry,payload:command});
+      if(epoch!==this.epoch) return;
+      const previous=this.snapshot?.library;
+      this.accept(state);
+      if(payload.op==="calibration_project")this.calibrationProjection=state.calibration_projection;
+      if(payload.op==="scene_review")this.savedReview=state.saved_scene_review;
+      if(payload.op==="effect_template_review"){this.effectTemplateKey=JSON.stringify(payload);this.effectTemplateReview=state.effect_template_review;}
+      if(payload.op==="scene_draft_prepare"||payload.op==="scene_draft_create"||payload.op==="scene_draft_review"||((payload.op==="library_save"||payload.op==="library_delete")&&payload.kind==="scene_drafts"))(this.renderRoot.querySelector("lightcadence-scene-drafts") as LightCadenceSceneDrafts|null)?.confirmed(payload,state);
+      if((payload.op==="library_save"||payload.op==="library_delete")&&(payload.kind==="calibrations"||payload.kind==="calibration_drafts")){(this.renderRoot.querySelector("lightcadence-calibration") as (HTMLElement & {confirmed:(command:CalibrationCommand,s:Snapshot)=>void})|null)?.confirmed(payload,state);}
+      if((payload.op==="library_save"||payload.op==="library_delete")&&payload.kind==="floorplans"){(this.renderRoot.querySelector("lightcadence-floorplan") as (HTMLElement & {confirmed:()=>void})|null)?.confirmed();}
+      if(payload.op==="library_save"||payload.op==="library_delete"){
+        this.spatialPath="";this.selectedZone="";this.selectedScene="";this.loadedLibraryRevision=-1;
+        if(payload.op==="library_save"&&state.library&&previous&&(payload.kind==="zones"||payload.kind==="scenes")){
+          const rows=state.library[payload.kind],before=previous[payload.kind];
+          const added=rows.filter(r=>!before.some(b=>b.id===r.id));
+          const id=payload.id??(added.length===1?added[0].id:undefined);
+          if(payload.kind==="zones"&&id)this.loadZone(id);
+          if(payload.kind==="scenes"&&id){const saved=state.library.scenes.find(r=>r.id===id);if(saved){this.selectedZone=saved.zone_id;this.selectedScene=saved.id;this.loadedLibraryRevision=state.library.revision;}}
+        }
+      }
+      if(payload.op==="maintenance_hold"||payload.op==="maintenance_cancel_unused"){this.maintenanceCancelId=undefined;this.quotaReview=undefined;this.quotaMessage="";}
+      if(payload.op==="start") this.pendingStart=undefined;
+      if(manual) this.pendingManual=undefined;
+      if(payload.op==="start") {this.chosen=[]; this.zone="";}
+      this.status=payload.op==="maintenance_hold"?"Local maintenance reserved — no restart sent":payload.op==="maintenance_cancel_unused"?"Unused reservation cancelled — not a reboot verification":payload.op==="effect_template_review"?"Effect template reviewed — no show started or saved":payload.op==="scene_review"?"Saved scene sample reviewed — no lamp commands":payload.op==="library_save"||payload.op==="library_delete"?"Library updated — no lamp commands sent":payload.op==="recover"?(state.manual_result==="confirmed"?"Recovery resolved after state readback":"Recovery unconfirmed — inspect the lamp before making a new decision"):manual?(state.manual_result==="confirmed"?"Manual state readback confirmed (not optical confirmation)":"Manual outcome unconfirmed — inspect device before another command"):state.physical_output_enabled?"Engine command accepted · not optical confirmation":"Preview command confirmed";
+    } catch(error) {
+      if(epoch===this.epoch) {
+        this.status=payload.op==="scene_draft_ab_start"?explain(error)+" — inspect running shows before reviewing or starting again. No automatic retry.":explain(error);
+        // Preserve a potentially delivered start for an explicit identical retry.
+        // Known rejections did not create a session.
+        const code=typeof error==="object" && error!==null && "code" in error ? String(error.code) : "";
+        if(["device_conflict","stale_revision","stale_instance","invalid_selection","invalid_request","not_found"].includes(code)) {
+          if(payload.op==="start") this.pendingStart=undefined;
+          if(manual) this.pendingManual=undefined;
+        }
+      }
+    } finally {if(epoch===this.epoch) {this.busy=false; void this.refresh();}}
+  }
+  private start() {
+    if(this.pendingStart) {void this.send(this.pendingStart); return;}
+    if(!this.validWhite())return;
+    if(!this.zone.trim() || !this.chosen.length || !Number.isFinite(this.period) || this.period<=0 || !Number.isFinite(this.brightness) || this.brightness<0 || this.brightness>1) return;
+    if(this.effect==="layered"&&!this.validLayers()||this.effect==="timeline"&&!this.validTimeline())return;
+    const payload:Start={op:"start",request_id:requestId(),zone_id:this.zone.trim(),devices:[...this.chosen],effect:this.editorEffect()};
+    if(this.needsAudio()) {
+      if(!this.snapshot?.audio_sources?.some(s=>s.id===this.audioSource)) return;
+      payload.effect.audio_source=this.audioSource;
+    }
+    if(this.spatialPath){
+      if(this.loadedLibraryRevision!==this.snapshot?.library?.revision){this.status="Spatial library changed — reload the zone and path before starting";return;}
+      const path=this.snapshot?.library?.spatial_paths?.find(p=>p.floorplan_id+"/"+p.path_id===this.spatialPath);
+      if(!path?.positions||Object.keys(path.positions).length!==this.chosen.length||!this.chosen.every(d=>Object.prototype.hasOwnProperty.call(path.positions,d))){this.status="Spatial path does not match the selected lamps";return;}
+      payload.positions={...path.positions};
+    }
+    if(this.candidateMode) {payload.instance_id=this.snapshot?.instance_id;payload.stop_policy=this.stopPolicy;}
+    this.pendingStart=payload;
+    void this.send(payload);
+  }
+  private async nativeRequest(action:"list"|"inspect"|"import"|"project"|"compare"|"compareFull") {
+    if(this.catalog?.simulation_only||!this.hass||!this.entry||!this.online||this.busy||this.pendingStart||this.pendingManual)return;
+    const lib=this.snapshot?.library, state=this.snapshot;
+    if(!lib||!state)return;
+    const inspection=this.nativeInspection, fence=this.nativeFence;
+    if((action==="compare"||action==="compareFull")&&(!inspection||!fence||!this.nativeProjection?.complete||this.nativeProjection.revision!==lib.revision||this.nativeProjection.instance_id!==state.instance_id||this.nativeProjection.fingerprint!==inspection.fingerprint||!inspection.projection_targets?.some(t=>t.original.state===(action==="compareFull"?"off":"on"))||inspection.projection_targets.some(t=>this.nativeProjection?.targets[t.device_id]?.comparison_blocked||(action==="compareFull"&&t.original.state==="off"&&!this.nativeProjection?.targets[t.device_id]?.off_comparison_supported))||fence.revision!==lib.revision||fence.instance!==state.instance_id||!state.physical_output_enabled||lib.fault))return;
+    if(action==="project"&&(!inspection?.projection_targets?.length||!fence||fence.revision!==lib.revision||fence.instance!==state.instance_id||!state.physical_output_enabled||lib.fault))return;
+    if(action==="import"&&(!inspection?.importable||!fence||fence.revision!==lib.revision||fence.instance!==state.instance_id||!this.nativeName.trim()||lib.fault))return;
+    const epoch=++this.epoch;this.refreshing=false;this.busy=true;
+    try{
+      this.nativeProjection=undefined;
+      if(action==="list"){
+        this.nativeInspection=undefined;this.nativeFence=undefined;this.nativeSelected="";
+        const rows=await this.hass.callWS<NativeScene[]>({type:"lightcadence/ha_scenes",entry_id:this.entry});
+        if(epoch!==this.epoch)return;
+        this.nativeScenes=rows;this.status="HA scene list loaded — no activation";
+      }else if(action==="inspect"){
+        this.nativeInspection=undefined;this.nativeFence=undefined;
+        const item=await this.hass.callWS<NativeInspection>({type:"lightcadence/ha_scene_inspect",entry_id:this.entry,scene_id:this.nativeSelected});
+        if(epoch!==this.epoch)return;
+        this.nativeInspection=item;this.nativeName=item.name;this.nativeFence={revision:lib.revision,instance:state.instance_id};
+        this.status=item.importable?"Review saved scene targets before import":"Scene cannot be imported without changing its meaning";
+      }else if((action==="compare"||action==="compareFull")&&inspection&&fence){
+        const request=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");
+        const updated=await this.hass.callWS<Snapshot>({type:"lightcadence/ha_scene_compare",entry_id:this.entry,scene_id:inspection.scene_id,fingerprint:inspection.fingerprint,instance_id:fence.instance,revision:fence.revision,request_id:request,on_only:action==="compare"});
+        if(epoch!==this.epoch)return;
+        this.accept(updated);this.status=action==="compare"?"Scene A/B started — on targets only, transport not optical confirmation":"Scene A/B started — including OFF, transport not optical confirmation";
+      }else if(action==="project"&&inspection&&fence){
+        const projected=await this.hass.callWS<SceneProjection>({type:"lightcadence/ha_scene_project",entry_id:this.entry,scene_id:inspection.scene_id,fingerprint:inspection.fingerprint,instance_id:fence.instance,revision:fence.revision});
+        if(epoch!==this.epoch)return;
+        this.nativeProjection=projected;this.reviewSource="native";
+        this.status="Calibrated target proposal — no scene or lamp changed";
+      }else if(inspection&&fence){
+        // No retry after uncertain result. Reinspect and review the library.
+        this.nativeInspection=undefined;this.nativeFence=undefined;
+        const updated=await this.hass.callWS<Snapshot>({type:"lightcadence/ha_scene_import",entry_id:this.entry,scene_id:inspection.scene_id,fingerprint:inspection.fingerprint,name:this.nativeName,revision:fence.revision,instance_id:fence.instance});
+        if(epoch!==this.epoch)return;
+        this.accept(updated);
+        this.status="New local zone and scene imported — no HA scene or lamp changed";
+      }
+    }catch(error){if(epoch===this.epoch)this.status=explain(error);}
+    finally{if(epoch===this.epoch){this.busy=false;void this.refresh();}}
+  }
+  private renderNativeImport(locked:boolean) {
+    const item=this.nativeInspection,lib=this.snapshot?.library;
+    const stale=!!item&&(this.nativeFence?.revision!==lib?.revision||this.nativeFence?.instance!==this.snapshot?.instance_id);
+    const proposal=this.nativeProjection, current=!!item&&!!proposal&&!stale&&proposal.fingerprint===item.fingerprint&&proposal.revision===lib?.revision&&proposal.instance_id===this.snapshot?.instance_id;
+    const rows=item?.projection_targets??[];
+    return html`<details><summary>Import native HA scene</summary>
+      <p>Read the saved targets, not current light states. Only complete supported RGB-on scenes can be copied; no activation or changes to HA scenes.</p>
+      <button ?disabled=${locked} @click=${()=>this.nativeRequest("list")}>Load HA scenes</button>
+      <label>Native HA scene <select aria-label="Native HA scene" .value=${this.nativeSelected} ?disabled=${locked} @change=${(e:Event)=>{this.nativeSelected=(e.target as HTMLSelectElement).value;this.nativeInspection=undefined;this.nativeFence=undefined;this.nativeProjection=undefined;}}><option value="" .selected=${this.nativeSelected===""}>Select a scene</option>${this.nativeScenes.map(s=>html`<option value=${s.id} .selected=${s.id===this.nativeSelected} ?disabled=${!s.native}>${s.name} · ${s.entity_id}${s.native?"":" (external definition unavailable)"}</option>`)}</select></label>
+      <button ?disabled=${locked||!this.nativeSelected} @click=${()=>this.nativeRequest("inspect")}>Inspect saved targets</button>
+      ${item?html`<article><h3>${item.name}</h3><p>${item.importable?"All targets supported":"Import blocked — unsupported targets"}</p>
+        ${item.targets.map(t=>html`<div class="target"><span class="swatch" style=${"background:rgb("+t.rgb.join(",")+")"}></span><span>${this.name(t.device_id)} · ${Math.round(t.brightness/255*100)}%</span></div>`)}
+        ${item.problems.map(p=>html`<p>${p.entity_id}: ${p.reason}</p>`)}
+        ${stale?html`<p role="alert">Library changed — inspect again before import.</p>`:nothing}
+        ${this.snapshot?.physical_output_enabled?html`<p>Read-only comparison of RGB, explicit HS, explicit Kelvin and power-off targets. HS is converted to full-value sRGB8 with separate brightness before calibration; this does not prove native-mode equivalence. Treat inspected values as uncalibrated goals only if appropriate. Do not calibrate an already corrected scene again.</p><button ?disabled=${locked||stale||!rows.length} @click=${()=>this.nativeRequest("project")}>Preview calibrated HA targets</button>
+        ${current&&proposal?html`<h3>Original / calibrated target review</h3>${rows.map(t=>{const row=proposal.targets[t.device_id];return html`<article><h4>${this.name(t.device_id)}</h4><p>Original: ${JSON.stringify(t.original)}</p><p>Proposed: ${row?.ha?JSON.stringify(row.ha):"Blocked — "+(row?.reason??"Missing result")}</p><p>${row?.profile?`${row.profile.scope} profile: ${row.profile.name} (revision ${row.profile.revision})`:row?.status==="off_preserved"?"Power-off preserved":"No active correction profile"}</p></article>`;})}${proposal.problems.map(p=>html`<p>${p.entity_id}: ${p.reason}</p>`)}${rows.filter(t=>proposal.targets[t.device_id]?.comparison_blocked).map(t=>html`<p>${this.name(t.device_id)}: A/B blocked — ${proposal.targets[t.device_id].comparison_blocked}</p>`)}<p>Physical comparison affects only saved ON targets. ${rows.filter(t=>t.original.state==="off").length} saved OFF targets are left completely untouched (not forced off). Stop restores enrolled participants. This is not full scene activation.</p><button ?disabled=${locked||!proposal.complete||!rows.some(t=>t.original.state==="on")||rows.some(t=>!proposal.targets[t.device_id]?.ha||!!proposal.targets[t.device_id]?.comparison_blocked)} @click=${()=>this.nativeRequest("compare")}>Start A/B comparison — ON targets only</button>${rows.some(t=>t.original.state==="off")?html`<p>Including OFF explicitly switches those enrolled lamps off without a color command. Both variants keep them off; Stop attempts exact original-state restoration. An uncertain power change is not retried automatically.</p><button ?disabled=${locked||!proposal.complete||rows.some(t=>!proposal.targets[t.device_id]?.ha||!!proposal.targets[t.device_id]?.comparison_blocked||(t.original.state==="off"&&!proposal.targets[t.device_id]?.off_comparison_supported))} @click=${()=>this.nativeRequest("compareFull")}>Start A/B comparison — including OFF targets</button>`:nothing}${proposal.complete&&rows.every(t=>proposal.targets[t.device_id]?.ha)?html`<label>Proposed HA scene entities (JSON, also YAML-compatible)<textarea readonly aria-label="Calibrated HA scene targets" rows="8" style="width:100%;box-sizing:border-box" .value=${JSON.stringify(Object.fromEntries(rows.map(t=>[t.entity_id,proposal.targets[t.device_id].ha])),null,2)}></textarea></label>`:html`<p role="alert">Complete scene proposal blocked — resolve all unsupported targets. No partial scene export.</p>`}<p>Proposal only — verify HA integration color mode and hardware before use. Off targets preserve power only.</p>`:nothing}`:nothing}
+        <label>Imported scene name <input aria-label="Imported scene name" .value=${this.nativeName} ?disabled=${locked} @input=${(e:Event)=>this.nativeName=(e.target as HTMLInputElement).value}></label>
+        <button ?disabled=${locked||stale||!item.importable||!this.nativeName.trim()} @click=${()=>this.nativeRequest("import")}>Import new local scene</button>
+      </article>`:nothing}
+    </details>`;
+  }
+  private loadZone(id:string) {
+    const z=this.snapshot?.library?.zones.find(x=>x.id===id);
+    if(!z) return;
+    if(!z.devices.every(d=>this.controlLights.some(l=>l.id===d))) {this.status="Zone contains missing or related registry devices";return;}
+    this.loadedLibraryRevision=this.snapshot?.library?.revision??-1;this.spatialPath="";this.selectedZone=z.id;this.zone=z.name;this.chosen=[...z.devices];this.selectedScene="";
+  }
+  private reviewSavedScene(){const s=this.snapshot,lib=s?.library,scene=lib?.scenes.find(x=>x.id===this.selectedScene),zone=lib?.zones.find(z=>z.id===scene?.zone_id);if(!s||!this.candidateMode||!lib||lib.fault||!scene||!zone||this.loadedLibraryRevision!==lib.revision||!Number.isFinite(this.reviewElapsed)||this.reviewElapsed<0||this.pendingStart||this.pendingManual)return;
+    const audio=scene.effect.kind==="audio_spectrum"||scene.effect.layers?.some(l=>l.effect.kind==="audio_spectrum")||scene.effect.tracks?.some(t=>t.clips.some(c=>c.layer.effect.kind==="audio_spectrum"));
+    if(audio&&!this.audioSource)return;
+    const path=this.spatialPath?lib.spatial_paths?.find(p=>p.floorplan_id+"/"+p.path_id===this.spatialPath&&p.zone_id===zone.id&&p.positions):undefined;if(this.spatialPath&&!path)return;
+    void this.send({op:"scene_review",instance_id:s.instance_id,library_revision:lib.revision,scene_id:scene.id,devices:[...zone.devices],elapsed:this.reviewElapsed,...(audio?{audio_source:this.audioSource}:{}),...(path?{floorplan_id:path.floorplan_id,path_id:path.path_id}:{})});}
+  private renderSavedReview(locked:boolean){const r=this.currentSavedReview;return html`<p>Inspect a saved scene at one explicit time, using its saved zone and selected path. Uses saved definition, not unsaved editor changes. Audio uses the renderer fallback, not live audio. The sample is not a safety proof. A separate conservative whole-effect check covers declared native CT exclusions and native white compatibility.</p><label>Review sample (seconds)<input aria-label="Review sample seconds" type="number" min="0" step=".1" .value=${String(this.reviewElapsed)} @input=${(e:Event)=>this.reviewElapsed=(e.target as HTMLInputElement).valueAsNumber}></label><button ?disabled=${locked||this.loadedLibraryRevision!==this.snapshot?.library?.revision||!Number.isFinite(this.reviewElapsed)||this.reviewElapsed<0} @click=${()=>this.reviewSavedScene()}>Review saved scene sample</button>${r?html`<p role="status">${r.scene_name} · ${r.elapsed} s · ${r.sample_clear?"Sample not excluded":"Blocked sample"}${r.audio_fallback?" · Audio fallback":""}. ${r.path_id?"Saved spatial path":"Ordered lamps"}. Current-owner and recovery indicators are advisory at review time.</p>${r.compatibility?html`<h3>Whole-effect compatibility</h3><p role="status">${r.compatibility.clear?"Clear of declared CT exclusions for the whole effect":"Whole-effect admission blocked"}. Includes all elapsed times and allowed mixer gains. Not hardware qualification; unknown physical limits remain unknown.</p>${Object.entries(r.compatibility.devices).map(([id,row])=>html`<article><h4>${this.name(id)}</h4><p>${row.status==="clear_declared_limits"?"No declared conflict":row.reasons.join("; ")}</p>${row.ranges.map(range=>html`<p>${range.native_kelvin} K · ${range.positive_pct_min===null?"No positive CT command":range.positive_pct_min+"–"+range.positive_pct_max+"% conservative native range"}${range.start!==null?` · authored span ${range.start}–${range.end}`:""}${range.excluded_pct.length?" · intersects excluded levels: "+range.excluded_pct.join(", ")+"%":""}</p>`)}</article>`)}`:nothing}${Object.entries(r.targets).map(([id,row])=>html`<article><h4>${this.name(id)}</h4><p>Position ${Math.round(row.position*100)}% · ${row.transport?.kind??"Not enrolled"} · ${row.profile?.name??"No active correction profile"}</p><p>Original ${JSON.stringify(this.sampleAttributes(row.nominal))} · Corrected ${JSON.stringify(this.sampleAttributes(row.corrected)??null)}</p><p>${row.reason??"Sample not excluded"}${row.owner?" · Leased at review":""}${row.recovery_required?" · Recovery required":""}</p></article>`)}<p>Open the saved floor and choose Original/Calibrated scene targets to compare the sample spatially.</p>`:nothing}`;}
+  private loadScene(id:string) {
+    const s=this.snapshot?.library?.scenes.find(x=>x.id===id);
+    const z=this.snapshot?.library?.zones.find(x=>x.id===s?.zone_id);
+    if(!s||!z||!z.devices.every(d=>this.controlLights.some(l=>l.id===d))) {this.status="Scene contains missing or related registry devices";return;}
+    this.resetTimelineHistory();this.loadZone(z.id);this.selectedScene=s.id;this.sceneName=s.name;this.effect=s.effect.kind;this.layers=structuredClone(s.effect.layers??[]);this.tracks=structuredClone(s.effect.tracks??[]);this.timing={...(s.effect.tempo_map?{tempo_map:structuredClone(s.effect.tempo_map)}:{}),...(s.effect.markers?{markers:structuredClone(s.effect.markers)}:{})};this.timelineLoop=s.effect.loop??true;this.timelineAutoEnd=s.effect.auto_end??false;
+    this.effectColor=[...s.effect.color];this.effectKelvin=s.effect.kelvin??3000;this.effectWidth=s.effect.width;this.period=s.effect.period_seconds;this.brightness=s.effect.brightness;this.stopPolicy=s.stop_policy;this.audioSource="";
+  }
+  // One template serialization for preview, saving and actual start.
+  private editorEffect():PresetEffect{
+    return {kind:this.effect,period_seconds:this.period,brightness:this.brightness,color:this.effect==="white"?[1,1,1]:[...this.effectColor],width:this.effectWidth,...(this.effect==="white"?{kelvin:this.effectKelvin}:{}),...(this.effect==="layered"?{layers:structuredClone(this.layers)}:this.effect==="timeline"?{tracks:structuredClone(this.tracks),loop:this.timelineLoop,...structuredClone(this.timing),...(!this.timelineLoop&&this.timelineAutoEnd?{auto_end:true}:{})}:{})};
+  }
+  private get matchingZone(){const z=this.snapshot?.library?.zones.find(z=>z.id===this.selectedZone);return !!z&&z.devices.length===this.chosen.length&&z.devices.every((id,i)=>id===this.chosen[i]);}
+  private get effectTemplateRequest():EffectTemplateCommand|undefined{
+    const s=this.snapshot,lib=s?.library;
+    if(!this.online||!s||!lib||lib.fault||!this.chosen.length||!this.chosen.every(id=>this.controlLights.some(l=>l.id===id)))return undefined;
+    const effect=this.editorEffect(),sample=this.templateSample.trim();
+    if(sample&&(effect.kind!=="timeline"||this.spatialPath||!Number.isFinite(Number(sample))||Number(sample)<0))return undefined;
+    return {op:"effect_template_review",instance_id:s.instance_id,revision:lib.revision,devices:[...this.chosen],effect,...(sample?{sample_elapsed:Number(sample)}:{})};
+  }
+  private get currentEffectTemplateReview(){
+    const request=this.effectTemplateRequest,r=this.effectTemplateReview;
+    return request&&r&&r.instance_id===request.instance_id&&r.revision===request.revision&&JSON.stringify(request)===this.effectTemplateKey?r:undefined;
+  }
+  private reviewEffectTemplate(){const request=this.effectTemplateRequest;if(request&&!this.busy&&!this.pendingStart&&!this.pendingManual)void this.send(request);}
+  private async readLocalCandidates(e:Event){
+    const file=(e.target as HTMLInputElement).files?.[0],generation=++this.localFileGeneration;
+    this.localCandidates=undefined;this.localCandidateId="";this.localCandidateMessage="";
+    if(!file)return;
+    try{
+      const data=parseLocalCandidates(await file.text());
+      if(generation!==this.localFileGeneration)return;
+      this.localCandidates=data;
+      this.localCandidateMessage=data.shows.length+" inactive candidates loaded locally. Select one explicit participant list.";
+    }catch(error){if(generation===this.localFileGeneration)this.localCandidateMessage=error instanceof Error?error.message:"Invalid candidate file";}
+  }
+  private get boundLocalCandidate(){return this.localCandidates?bindLocalCandidate(this.localCandidates,this.localCandidateId,this.controlLights):undefined;}
+  private async prepareLocalTimeline(){
+    const candidate=this.boundLocalCandidate,s=this.snapshot,lib=s?.library;
+    if(!candidate?.ready||!s||!lib||lib.fault||!this.hass||!this.entry||!this.online||this.busy||this.pendingStart||this.pendingManual)return;
+    const generation=this.localFileGeneration,id=this.localCandidateId,epoch=++this.epoch;
+    const payload:EffectTemplateCommand={op:"effect_template_review",instance_id:s.instance_id,revision:lib.revision,devices:candidate.devices,effect:candidate.effect};
+    this.busy=true;this.refreshing=false;this.localCandidateMessage="Validating exact candidate with the engine…";
+    try{
+      const state=await this.hass.callWS<Snapshot>({type:this.commandRoute,entry_id:this.entry,payload});
+      if(epoch!==this.epoch)return;
+      const review=state.effect_template_review;
+      const current=this.boundLocalCandidate;
+      if(generation!==this.localFileGeneration||id!==this.localCandidateId||!current?.ready||
+         JSON.stringify(current.devices)!==JSON.stringify(candidate.devices)||
+         state.instance_id!==s.instance_id||state.library?.revision!==lib.revision||
+         review?.instance_id!==s.instance_id||review.revision!==lib.revision||!review.valid||
+         review.audio_selection_required||review.duration_seconds!==candidate.show.duration_s){
+        this.localCandidateMessage="Candidate rejected or changed; editor unchanged. "+(review?.reason??"Check binding and duration.");
+        return;
+      }
+      this.accept(state);
+      const e=candidate.effect,ids=candidate.devices;
+      const zones=lib.zones.filter(z=>z.devices.length===ids.length&&z.devices.every((v,i)=>v===ids[i]));
+      this.chosen=[...ids];this.selectedZone=zones.length===1?zones[0].id:"";this.zone=zones.length===1?zones[0].name:candidate.show.name;
+      this.selectedScene="";this.sceneName=candidate.show.name;this.loadedLibraryRevision=lib.revision;this.spatialPath="";this.effect="timeline";
+      this.period=e.period_seconds;this.brightness=e.brightness;this.effectColor=[...e.color];this.effectWidth=e.width;this.audioSource="";
+      this.layers=[];this.tracks=structuredClone(e.tracks);this.timing={...(e.tempo_map?{tempo_map:structuredClone(e.tempo_map)}:{}),...(e.markers?{markers:structuredClone(e.markers)}:{})};
+      this.timelineLoop=e.loop;this.timelineAutoEnd=e.auto_end??false;this.stopPolicy="restore";this.templateSample="";this.resetTimelineHistory();
+      this.effectTemplateReview=review;this.effectTemplateKey=JSON.stringify(this.effectTemplateRequest);
+      this.localCandidateMessage=review.compatibility?.clear===false?"Inactive timeline staged; declared compatibility blocks physical output.":"Inactive timeline staged — no start or save. Review the exact zone and save explicitly.";
+    }catch(error){if(epoch===this.epoch)this.localCandidateMessage="Candidate preparation failed — editor unchanged. "+explain(error);}
+    finally{if(epoch===this.epoch){this.busy=false;void this.refresh();}}
+  }
+  private renderLocalCandidates(locked:boolean){
+    const c=this.boundLocalCandidate,clock=c?candidateClockReview(c.show):undefined;
+    return html`<details><summary>Import local inactive timeline candidates</summary>
+      <p>Open a local review JSON. Choose one explicit participant list; exact registry matches are proposed, never filtered or automatically saved. Replace the editor only after engine validation.</p>
+      <label>Local timeline review JSON<input aria-label="Local timeline review JSON" type="file" accept=".json,application/json" ?disabled=${locked} @change=${(e:Event)=>void this.readLocalCandidates(e)}></label>
+      ${this.localCandidates?html`<label>Timeline candidate<select aria-label="Timeline candidate" .value=${this.localCandidateId} ?disabled=${locked} @change=${(e:Event)=>this.localCandidateId=(e.target as HTMLSelectElement).value}><option value="" .selected=${this.localCandidateId===""}>Select candidate explicitly</option>${this.localCandidates.shows.map(s=>html`<option value=${s.id} .selected=${s.id===this.localCandidateId}>${s.name} · ${s.devices.length} lights</option>`)}</select></label>`:nothing}
+      ${c?html`<p>${c.show.devices.length} lights · ${c.show.duration_s}s · ${c.show.effect.tracks.reduce((n,t)=>n+t.clips.length,0)} clips · ${c.show.loop?"Loop":"One-shot"} · Restore</p>
+        ${clock?html`<section aria-label="Source clock review"><h4>Source clock review — not scheduled</h4>
+          ${clock.valid?html`<p>Suggested start: ${clock.start}</p><p>Nominal end: ${clock.end}</p>
+          ${clock.cues.map(cue=>html`<p>${cue.elapsed}s · ${cue.name} · ${cue.at}</p>`)}
+          <p>Fixed source UTC offset only; verify local timezone and clock separately. No late-start tolerance, occurrence ID, automation or hardware admission selected.</p>`:html`<p role="alert">Clock suggestion blocked: ${clock.reason}</p>`}
+          <p>Original file markers only; editor changes require a new timing review. No start, save or clock binding.</p></section>`:nothing}
+        ${c.rows.map(r=>html`<p>${r.source.entity_id} → ${r.match?r.match.name+" · "+r.match.entity_id:"Unresolved or ambiguous — blocked"}</p>`)}
+        <button ?disabled=${locked||!c.ready} @click=${()=>void this.prepareLocalTimeline()}>Confirm exact matches and replace timeline editor</button>`:nothing}
+      ${this.localCandidateMessage?html`<p role="status">${this.localCandidateMessage}</p>`:nothing}
+    </details>`;
+  }
+  private sampleDescription(t:RGB){
+    return Math.round(t.brightness*100)+"% · "+(t.kelvin!==undefined?t.kelvin+" K":"linear RGB "+[t.red,t.green,t.blue].map(v=>v.toFixed(3)).join(", "));
+  }
+  private renderEffectTemplateReview(locked:boolean){
+    const r=this.currentEffectTemplateReview;
+    return html`<section aria-label="Prepared effect validation">
+      <h3>Validate prepared effect</h3><p>Checks the current unsaved effect definition, selected targets and declared compatibility for all authored time spans. No session or library change. Path placement, live audio and unknown physical limits require separate checks.</p>
+      ${this.effect==="timeline"?html`<label>Optional timeline sample (seconds) <input aria-label="Timeline sample seconds" type="number" min="0" step="any" .value=${this.templateSample} ?disabled=${locked} @input=${(e:Event)=>this.templateSample=(e.target as HTMLInputElement).value}></label><p>Leave empty for compatibility review only. Samples use ordered lamps, not a spatial path, and require a non-audio timeline. No live lamp feedback.</p>`:nothing}
+      <button ?disabled=${locked||!this.effectTemplateRequest} @click=${()=>this.reviewEffectTemplate()}>Validate whole prepared effect</button>
+      ${r?html`<p role="status">${!r.valid?"Invalid effect: "+r.reason:r.compatibility?.clear===false?"Prepared effect blocked by declared compatibility":r.compatibility?.clear?"Prepared effect clear of declared CT exclusions for all elapsed times":"Prepared effect structurally valid — no native compatibility profile"}.</p>
+      ${r.duration_seconds!=null?html`<p>Complete timeline duration: ${r.duration_seconds.toFixed(3)} s.</p>`:nothing}
+      ${r.audio_selection_required?html`<p>Live audio source must be selected separately.</p>`:nothing}
+      ${r.sample?html`<section aria-label="Prepared timeline sample"><h4>Timeline sample · ${r.sample.elapsed} s</h4>
+        ${Object.entries(r.sample.targets).map(([id,row])=>html`<article><h5>${this.name(id)}</h5>
+          <p>Nominal: ${this.sampleDescription(row.nominal)}</p>
+          ${row.corrected?html`<p>Calibrated: ${this.sampleDescription(row.corrected)}</p>`:nothing}
+          <p>${row.reason??row.status}</p></article>`)}
+        <p>Renderer targets only. Not a show, optical measurement or hardware admission.</p></section>`:nothing}
+      ${r.compatibility?Object.entries(r.compatibility.devices).map(([id,row])=>html`<article><h4>${this.name(id)}</h4><p>${row.reasons.join("; ")||"No declared conflict"}</p>${row.ranges.map(span=>html`<p>${span.native_kelvin} K ${span.start!=null?" · authored span "+span.start+"–"+span.end:""}${span.excluded_pct.length?" · excluded levels "+span.excluded_pct.join(", ")+"%":""}</p>`)}</article>`):nothing}
+      <p>Not hardware qualification or proof of optical behavior.</p>`:this.effectTemplateReview?html`<p>Prepared effect or library changed — validate again.</p>`:nothing}
+    </section>`;
+  }
+  private libraryWrite(kind:"zones"|"scenes",remove=false,create=false) {
+    const state=this.snapshot, lib=state?.library;
+    if(!state||!lib||lib.fault||this.pendingStart||this.pendingManual) return;
+    const id=create?null:(kind==="zones"?this.selectedZone:this.selectedScene)||null;
+    if(remove&&!id)return;
+    if(kind==="scenes"&&!remove&&!this.matchingZone){this.status="Selected lamps differ from the saved zone — reload or save the intended zone first.";return;}
+    if(kind==="scenes"&&!remove&&this.loadedLibraryRevision!==lib.revision){this.status="Library changed — reload the selected zone before saving";return;}
+    if(id&&this.loadedLibraryRevision!==lib.revision){this.status="Library changed — reload the selected item before editing";return;}
+    const value=remove?null:kind==="zones"?{name:this.zone,devices:[...this.chosen]}:
+      {name:this.sceneName,zone_id:this.selectedZone,effect:this.editorEffect(),stop_policy:this.stopPolicy};
+    void this.send({op:remove?"library_delete":"library_save",instance_id:state.instance_id,revision:id?this.loadedLibraryRevision:lib.revision,kind,id,value});
+  }
+  private needsAudio(){return this.effect==="audio_spectrum"||(this.effect==="layered"&&this.layers.some(l=>l.effect.kind==="audio_spectrum"))||(this.effect==="timeline"&&this.tracks.some(t=>t.clips.some(c=>c.layer.effect.kind==="audio_spectrum")));}
+  private validKelvin(k:number|undefined){return k!==undefined&&Number.isInteger(k)&&k>=1700&&k<=6500;}
+  private validWhite(){return this.effect!=="white"||this.validKelvin(this.effectKelvin);}
+  private validTimeline(){const duration=this.tracks.reduce((d,t)=>t.clips.reduce((n,c)=>Math.max(n,c.start+c.duration),d),0);return validTiming(this.timing,duration)&&this.validTargetMasks(this.chosen)&&this.tracks.some(t=>t.clips.length>0)&&this.tracks.every(t=>t.name.trim()&&t.clips.every(c=>(c.layer.effect.kind!=="white"||this.validKelvin(c.layer.effect.kelvin))&&[c.start,c.duration,c.fade_in,c.fade_out,c.layer.opacity,c.layer.effect.period_seconds,c.layer.effect.brightness,c.layer.effect.width].every(Number.isFinite)&&c.start>=0&&c.duration>0&&Number.isFinite(c.start+c.duration)&&c.start+c.duration>c.start&&c.fade_in>=0&&c.fade_out>=0&&c.fade_in+c.fade_out<=c.duration&&c.layer.opacity>=0&&c.layer.opacity<=1&&c.layer.effect.period_seconds>0&&c.layer.effect.brightness>=0&&c.layer.effect.brightness<=1&&c.layer.effect.width>0&&c.layer.effect.width<=1&&c.keyframes.every((k,i)=>Number.isFinite(k.time)&&Number.isFinite(k.value)&&k.time>=0&&k.time<=c.duration&&k.value>=0&&k.value<=1&&(i===0||k.time>c.keyframes[i-1].time))));}
+  private validLayers(){return this.validTargetMasks(this.chosen)&&this.layers.length>0&&this.layers.every(l=>(l.effect.kind!=="white"||this.validKelvin(l.effect.kelvin))&&Number.isFinite(l.opacity)&&l.opacity>=0&&l.opacity<=1&&Number.isFinite(l.effect.period_seconds)&&l.effect.period_seconds>0&&Number.isFinite(l.effect.brightness)&&l.effect.brightness>=0&&l.effect.brightness<=1&&Number.isFinite(l.effect.width)&&l.effect.width>0&&l.effect.width<=1);}
+  private validTargetMasks(devices:string[]){
+    const groups=this.effect==="layered"?this.layers:this.effect==="timeline"?this.tracks:[];
+    if(!groups.length)return true;
+    const covered=new Set<string>();
+    for(const g of groups){const mask=g.devices;
+      if(mask!==undefined&&(!mask.length||new Set(mask).size!==mask.length||mask.some(d=>!devices.includes(d))))return false;
+      if(!("clips" in g)||g.clips.length)for(const id of mask??devices)covered.add(id);
+    }
+    return devices.every(d=>covered.has(d));
+  }
+  private addLayer(){this.layers=[...this.layers,{effect:{kind:"static",period_seconds:4,brightness:.5,color:[1,1,1],width:.25},opacity:1,blend:"over"}];}
+  private setLayer(index:number,patch:Partial<Layer>){this.layers=this.layers.map((l,i)=>i===index?{...l,...patch}:l);}
+  private setLeaf(index:number,patch:Partial<LeafEffect>){const effect={...this.layers[index].effect,...patch};if(effect.kind==="white"){effect.color=[1,1,1];effect.kelvin??=3000;}else delete effect.kelvin;this.setLayer(index,{effect});}
+  private moveLayer(index:number,delta:number){const next=[...this.layers];const dest=index+delta;if(dest<0||dest>=next.length)return;[next[index],next[dest]]=[next[dest],next[index]];this.layers=next;}
+  private layerHex(rgb:number[]){return "#"+rgb.map(v=>Math.round(255*(v<=.0031308?12.92*v:1.055*Math.pow(v,1/2.4)-.055)).toString(16).padStart(2,"0")).join("");}
+  private fromHex(hex:string){return [1,3,5].map(i=>{const v=parseInt(hex.slice(i,i+2),16)/255;return v<=.04045?v/12.92:Math.pow((v+.055)/1.055,2.4);});}
+  private manual(off: boolean) {
+    if(this.pendingManual) {void this.send(this.pendingManual);return;}
+    if(!this.catalog || !this.candidateMode || !this.snapshot || !this.controlLights.some(l=>l.id===this.manualDevice)) return;
+    const common={instance_id:this.snapshot.instance_id,request_id:requestId(),device_id:this.manualDevice};
+    if(off) this.pendingManual={...common,op:"manual_off"};
+    else {
+      if(!Number.isInteger(this.manualBrightness) || this.manualBrightness<1 || this.manualBrightness>100) return;
+      const transport=this.catalog.lights.find(l=>l.id===this.manualDevice)?.transport;
+      if(transport?.white_kelvin!==undefined) {
+        if(!Number.isInteger(this.manualKelvin)||this.manualKelvin<(transport.ct_min_kelvin??1700)||this.manualKelvin>(transport.ct_max_kelvin??6500)) return;
+        this.pendingManual={...common,op:"manual_set",state:{power:true,kelvin:this.manualKelvin,brightness_pct:this.manualBrightness}};
+      } else {
+        if(!/^#[0-9a-f]{6}$/i.test(this.manualColor)) return;
+        const rgb=[1,3,5].map(i=>parseInt(this.manualColor.slice(i,i+2),16));
+        this.pendingManual={...common,op:"manual_set",state:{power:true,rgb,brightness_pct:this.manualBrightness}};
+      }
+    }
+    void this.send(this.pendingManual);
+  }
+  private toggle(id:string, checked:boolean) {
+    this.chosen=checked?[...this.chosen,id]:this.chosen.filter(d=>d!==id);
+  }
+  private name(id:string) {return this.catalog?.lights.find(l=>l.id===id)?.name ?? id;}
+  render() {
+    const white=this.catalog?.lights.find(l=>l.id===this.manualDevice)?.transport;
+    const physical=this.candidateMode;
+    const simulated=this.catalog?.simulation_only===true;
+    const enrollment=this.catalog?.enrollment;
+    const enrollmentIssues=enrollment?.filter(r=>r.status!=="registered"||r.shared_ha_device)??[];
+    const active=this.snapshot?.sessions.filter(s=>s.phase!=="stopped")??[];
+    const recovery=this.snapshot?.recovery_required??[];
+    const maintenance=this.snapshot?.maintenance_holds??[];
+    const unmatchedMaintenance=maintenance.some(r=>!r.binding_matches);
+    const maintenanceBlocked=new Set(unmatchedMaintenance?(this.snapshot?.enrolled_devices??[]):maintenance.map(r=>r.device_id));
+    const unmatchedRecovery=recovery.some(r=>!r.binding_matches);
+    const blocked=new Set([...(unmatchedRecovery?(this.snapshot?.enrolled_devices??[]):recovery.map(r=>r.device_id)),...maintenanceBlocked]);
+    const fault=this.snapshot?.recovery_journal_fault===true;
+    const locked=new Set(active.flatMap(s=>s.devices));
+    const formLocked=this.busy||!!this.pendingStart||fault;
+    const sources=this.snapshot?.audio_sources??[];
+    const lib=this.snapshot?.library;
+    const libraryLocked=formLocked||!this.online||!!this.pendingManual||!!lib?.fault;
+    const paths=lib?.spatial_paths?.filter(p=>p.zone_id===this.selectedZone)??[];
+    const validZone=!!this.zone.trim()&&this.chosen.length>0;
+    const validScene=this.matchingZone&&this.validWhite()&&this.validTargetMasks(lib?.zones.find(z=>z.id===this.selectedZone)?.devices??[])&&(this.effect!=="timeline"||this.validTimeline())&&(this.effect!=="layered"||this.validLayers())&&!!this.sceneName.trim()&&!!lib?.zones.some(z=>z.id===this.selectedZone)&&Number.isFinite(this.period)&&this.period>0&&Number.isFinite(this.brightness)&&this.brightness>=0&&this.brightness<=1;
+    return html`
+      <main>
+        <header><div><h1>LightCadence</h1><p>${simulated?(this.catalog?.native_simulation?"Isolated HA simulation":"Synthetic local workbench"):physical?"Hardware test workspace":"Live preview workspace"}</p></div><span class="badge" data-connected=${this.online?"yes":"no"}>${this.online?"Connected":"Disconnected"}</span></header>
+        <p class="notice">${simulated?"SIMULATION ONLY — no real device output, hardware measurements or optical feedback. All lamps, calibration values and transport timings are synthetic. Do not reuse this library in a real installation.":physical?"Hardware candidate — real lamp commands are enabled for enrolled devices only. Not hardware-qualified. Use explicit LightCadence HA actions for cooperating automations. Ordinary light services and Google Home are not intercepted. Colours are targets, not optical feedback.":"Preview only — no physical lamps are controlled. Colours below are engine targets, not device feedback."}</p>
+        <div class="toolbar"><p role="status" aria-live="polite">${this.status}</p><button @click=${()=>this.refresh(true)} ?disabled=${this.busy}>Refresh</button></div>
+        ${physical&&enrollment?html`<details><summary>Enrollment diagnostics · ${enrollment.length} enrolled · ${enrollmentIssues.length} need review</summary>
+          <p>Read-only HA registry and cached light state, as of the last full refresh. Refresh to inspect changes. No live LAN probe or optical confirmation. Shared HA devices may represent independent channels; verify their physical identity before enrollment.</p>
+          ${enrollment.map(r=>html`<article><h3>${r.name??"Missing enrolled registry ID"}</h3><p>${r.entity_id??r.id} · ${({registered:"Registered in HA",missing_registry:"Missing registry entry",not_light:"Not a light entity",disabled:"Disabled in HA",hidden:"Hidden in HA",unavailable:"Unavailable in HA"} as Record<string,string>)[r.status]??"Unknown registration status"}${r.shared_ha_device?" · Shares an HA device — verify mapping":""}</p><p>${observationLabel(r)}</p></article>`)}
+        </details>`:nothing}
+
+        ${physical&&!simulated&&this.snapshot?.communication_budgets&&Object.keys(this.snapshot.communication_budgets).length?html`<details><summary>Local communication budgets</summary><p>Rolling native TCP attempts include state reads and control writes by this engine. External clients are not measured; a configured reserve is not a shared HA quota guarantee. Restart loses process-local history.</p>${Object.entries(this.snapshot.communication_budgets).map(([id,b])=>html`<article><h3>${this.name(id)}</h3><p>${b.attempts}/${b.local_limit} local attempts per ${b.window_seconds} s · ${b.reserved} reserved · ${b.remaining} remaining · ${b.rejected} budget denials</p><p>Native device cap ${b.native_device_limit} · connection cap ${b.native_connection_limit} · external reserve ${b.external_reserve} · control headroom ${b.control_headroom} · continuous local ceiling ${b.continuous_limit}</p></article>`)}</details>`:nothing}
+        ${physical&&!simulated&&this.snapshot?.communication_budgets&&Object.keys(this.snapshot.communication_budgets).length?html`<details><summary>Yeelight quota maintenance</summary><p>Preventive uptime review using the already-loaded diagnostic-only Quota Guard. Automatic HA cache review does not poll lamps or restart them. Evidence is not hardware acceptance.</p>${this.online&&this.snapshot?.quota_monitor?html`<p role="status">Automatic cache review: ${this.snapshot.quota_monitor.status.replaceAll("_"," ")}${this.snapshot.quota_monitor.review_age_seconds!==undefined?" · "+Math.round(this.snapshot.quota_monitor.review_age_seconds)+" s since review":""}</p>${this.snapshot.quota_monitor.fleet_plan?this.renderFleetPlan(this.snapshot.quota_monitor.fleet_plan):nothing}`:nothing}<button ?disabled=${!this.online||this.busy||this.quotaPending} @click=${()=>this.reviewQuota()}>Review quota maintenance</button><p role="status">${this.quotaMessage}</p>${this.online&&this.quotaReview?.instance_id===this.snapshot.instance_id?html`<p>Historical manual evidence — not a current maintenance plan. Provider at review: ${this.quotaReview.provider_status.replaceAll("_"," ")}</p>${Object.entries(this.quotaReview.quota_maintenance_review.devices).map(([id,r])=>html`<article><h3>${this.name(id)}</h3><p>${r.uptime_status.replaceAll("_"," ")} · ${r.provider_status.replaceAll("_"," ")}</p><p>Reported uptime at review: ${r.reported_uptime_seconds===null?"unknown":(r.reported_uptime_seconds/86400).toFixed(2)+" days"} · observation age at review: ${r.sample_age_seconds===null?"unknown":Math.round(r.sample_age_seconds)+" s"}</p><p>Native quota rejections at review: ${r.native_quota_rejections} · admission hold: ${Math.ceil(r.native_quota_hold_seconds)} s</p><p>Restart blocked at review: ${r.maintenance_blockers.map(x=>x.replaceAll("_"," ")).join(" · ")}</p></article>`) }`:nothing}</details>`:nothing}
+        ${physical&&!simulated&&(maintenance.length||(this.snapshot?.maintenance_supported_devices?.length??0)>0)?html`<details ?open=${maintenance.length>0}><summary>Local maintenance reservation · ${maintenance.length} active</summary><p>Durable LightCadence exclusion only. No reboot is dispatched or authorized. Ordinary HA light services, OEM apps and the external Quota Guard are not locked. Do not execute an external restart using this reservation as permission.</p>${unmatchedMaintenance?html`<p role="alert">Maintenance binding changed — new LightCadence operations blocked until the original binding is reconciled.</p>`:nothing}${maintenance.map(r=>html`<article><h3>${this.name(r.device_id)}</h3><p>${r.phase==="reserved_no_dispatch"?"Reserved — no restart dispatched":"Restart outcome uncertain — keep reservation until verified"} · ${r.binding_matches?"Binding matches":"Binding unresolved"}</p>${r.phase!=="reserved_no_dispatch"?html`<p>Cancellation unavailable: independent reconciliation required.</p>`:this.maintenanceCancelId===r.record_id?html`<p>Confirm only if no restart or other external maintenance was attempted.</p><button ?disabled=${!this.online||this.busy||fault||!r.binding_matches} @click=${()=>this.send({op:"maintenance_cancel_unused",instance_id:this.snapshot!.instance_id,device_id:r.device_id,record_id:r.record_id,no_restart_attempted:true})}>Confirm unused reservation cancellation</button><button @click=${()=>this.maintenanceCancelId=undefined}>Keep reservation</button>`:html`<button ?disabled=${!this.online||this.busy||fault||!r.binding_matches} @click=${()=>this.maintenanceCancelId=r.record_id}>Cancel unused reservation</button>`}</article>`)}${!maintenance.length?this.controlLights.filter(l=>this.snapshot?.maintenance_supported_devices?.includes(l.id)).map(l=>html`<button ?disabled=${!this.online||this.busy||fault||!!this.pendingStart||!!this.pendingManual||!!active.length||!!recovery.length} @click=${()=>this.send({op:"maintenance_hold",instance_id:this.snapshot!.instance_id,device_id:l.id})}>Reserve ${l.name} for maintenance (no restart)</button>`):nothing}</details>`:nothing}
+        ${physical&&this.snapshot?.transport_metrics?html`<details><summary>Transport diagnostics</summary><p>Local transport submission timing, not optical latency. Recent bounded samples; errors and native duplicates are excluded from percentiles. Queue discards reset on lease release; other counters are process-local.</p>${Object.entries(this.snapshot.transport_metrics).map(([id,m])=>html`<article><h3>${this.name(id)}</h3><p>Samples ${m.sample_count??0}/${m.sample_capacity??256} · Submitted ${m.submitted} · Deduplicated ${m.deduplicated} · Safety blocked ${m.safety_blocked??0} · Local capacity deferrals ${m.capacity_deferred??0}</p>${(m.local_capacity_wait_seconds??0)>0?html`<p role="status">Local TCP budget: next possible capacity in ${Math.ceil(m.local_capacity_wait_seconds!)} s; no retry or reconnect queued. Newest targets only.</p>`:nothing}<p>Latency p50 / p95 / p99: ${[m.latency_p50_ms,m.latency_p95_ms,m.latency_p99_ms].map(v=>v==null?"—":v.toFixed(1)+" ms").join(" / ")}</p><p>Queue age p95: ${m.queue_age_p95_ms==null?"—":m.queue_age_p95_ms.toFixed(1)+" ms"} · Jitter p95: ${m.jitter_p95_ms==null?"—":m.jitter_p95_ms.toFixed(1)+" ms"}</p>${m.terminal_fenced?html`<p role="status">Transport stopped after failure — explicit stop or handover required; no automatic reconnect.</p>`:nothing}<p>Queued ${m.queued} · In flight ${m.in_flight} · Discarded ${m.discarded} · Errors ${m.errors+m.prepare_errors} · Unconfirmed stops ${m.stop_unconfirmed} · Cleanup errors ${m.cleanup_errors}</p></article>`)}</details>`:nothing}
+        ${lib?.floorplans?html`<button aria-expanded=${String(this.floorplanOpen)} @click=${()=>this.floorplanOpen=!this.floorplanOpen}>${this.floorplanOpen?"Hide floorplan editor":"Open floorplan editor"}</button>`:nothing}
+        ${lib?.floorplans?html`<section ?hidden=${!this.floorplanOpen} aria-labelledby="floorplan"><h2 id="floorplan">Floorplan editor</h2><lightcadence-floorplan .library=${lib} .lights=${this.catalog?.spatial_lights??this.catalog?.lights??[]} .instanceId=${this.snapshot?.instance_id??""} .disabled=${libraryLocked} .targetColors=${Object.fromEntries(Object.entries(this.snapshot?.targets??{}).map(([id,v])=>[id,color(v.target)]))} .coverage=${this.online?this.snapshot?.calibration_coverage:undefined} .sceneReview=${this.spatialReview} .calibrationDisabled=${libraryLocked||!physical} @floorplan-calibration=${(e:CustomEvent<{device:string;instance:string;revision:number}>)=>this.stageFloorCalibration(e)} .selectionDisabled=${formLocked||!this.online} @floorplan-selection=${(e:CustomEvent<{devices:string[];zone_id:string|null;name:string}>)=>this.selectFloor(e)} @floorplan-command=${(e:CustomEvent<LibraryCommand>)=>this.send(e.detail)}></lightcadence-floorplan></section>`:nothing}
+        ${physical&&lib?.calibrations&&this.snapshot?.calibration_bindings?html`<button aria-expanded=${String(this.calibrationOpen)} @click=${()=>this.calibrationOpen=!this.calibrationOpen}>${this.calibrationOpen?"Hide calibration":"Open calibration assistant"}</button><section ?hidden=${!this.calibrationOpen} aria-labelledby="calibration-title"><h2 id="calibration-title">Calibration assistant</h2><lightcadence-calibration .floorSelection=${this.floorSelection} .lights=${this.controlLights} .snapshot=${this.snapshot} .projection=${this.calibrationProjection} .disabled=${formLocked||!this.online||!!this.pendingManual} @calibration-command=${(e:CustomEvent<CalibrationCommand>)=>this.send(e.detail)} @calibration-selection-consumed=${(e:CustomEvent<CalibrationSelection>)=>{if(e.detail===this.floorSelection)this.floorSelection=undefined;}}></lightcadence-calibration></section>`:nothing}
+        <div class="workspace">
+          <section aria-labelledby="setup"><h2 id="setup">${physical?"New zone show":"New zone preview"}</h2>
+            <label>Zone name <input aria-label="Zone name" title="Label for this independent preview session" .value=${this.zone} ?disabled=${formLocked} @input=${(e:Event)=>this.zone=(e.target as HTMLInputElement).value}></label>
+            <label>Effect <select aria-label="Effect" .value=${this.effect} ?disabled=${formLocked} @change=${(e:Event)=>this.effect=(e.target as HTMLSelectElement).value}>${Object.entries(descriptions).map(([key,title])=>html`<option value=${key} .selected=${key===this.effect}>${title}</option>`)}</select></label>
+            ${this.needsAudio()?html`<label>Audio source <select aria-label="Audio source" .value=${this.audioSource} ?disabled=${formLocked} @change=${(e:Event)=>this.audioSource=(e.target as HTMLSelectElement).value}><option value="" .selected=${this.audioSource===""}>Select local PCM source</option>${sources.map(s=>html`<option value=${s.id} .selected=${s.id===this.audioSource}>${s.name} · ${s.status}</option>`)}</select></label><p>No audio is captured by this panel. ${simulated?(this.catalog?.native_simulation?"Use an authorized local PCM sender; no HA audio capture.":"Use the standalone workbench local-file player above."):"Start an authorized local PCM sender or PulseAudio/PipeWire adapter first."}</p>`:html`<label>Period (seconds) <input type="number" step="any" .value=${String(this.period)} ?disabled=${formLocked} @input=${(e:Event)=>this.period=(e.target as HTMLInputElement).valueAsNumber}></label>`}
+            ${this.effect==="white"?html`<label>White temperature (K) <input aria-label="White temperature (K)" type="number" min="1700" max="6500" step="1" .value=${String(this.effectKelvin)} ?disabled=${formLocked} @input=${(e:Event)=>this.effectKelvin=(e.target as HTMLInputElement).valueAsNumber}></label><p>Native Kelvin or measured RGB white projection; overlapping white and RGB targets on the same lamp are not supported.</p>`:nothing}
+            ${this.effect==="static"?html`<label>Static colour <input type="color" .value=${this.layerHex(this.effectColor)} ?disabled=${formLocked} @input=${(e:Event)=>{this.effectColor=this.fromHex((e.target as HTMLInputElement).value);this.requestUpdate();}}></label>`:nothing}
+            ${this.effect==="layered"?html`<section aria-label="Layer editor"><h3>Scene layers</h3><p>Bottom to top. One mixed light target per lamp. No changes until an explicit start or save.</p>
+              ${this.layers.map((l,i)=>html`<article><h3>Layer ${i+1}</h3>
+                <label>Layer ${i+1} effect <select aria-label=${"Layer "+(i+1)+" effect"} .value=${l.effect.kind} ?disabled=${formLocked} @change=${(e:Event)=>this.setLeaf(i,{kind:(e.target as HTMLSelectElement).value})}>${Object.entries(descriptions).filter(([k])=>k!=="layered"&&k!=="timeline").map(([k,v])=>html`<option value=${k} .selected=${k===l.effect.kind}>${v}</option>`)}</select></label>
+                ${l.effect.kind==="white"?html`<label>White temperature (K) <input aria-label=${"Layer "+(i+1)+" Kelvin"} type="number" min="1700" max="6500" step="1" .value=${String(l.effect.kelvin)} ?disabled=${formLocked} @input=${(e:Event)=>this.setLeaf(i,{kelvin:(e.target as HTMLInputElement).valueAsNumber})}></label>`:html`<label>Colour <input aria-label=${"Layer "+(i+1)+" colour"} type="color" .value=${this.layerHex(l.effect.color)} ?disabled=${formLocked} @input=${(e:Event)=>this.setLeaf(i,{color:this.fromHex((e.target as HTMLInputElement).value)})}></label>`}
+                <label>Period (s) <input aria-label=${"Layer "+(i+1)+" period"} type="number" step="any" .value=${String(l.effect.period_seconds)} ?disabled=${formLocked} @input=${(e:Event)=>this.setLeaf(i,{period_seconds:(e.target as HTMLInputElement).valueAsNumber})}></label>
+            <label>Brightness <input type="range" min="0" max="1" step=".01" .value=${String(l.effect.brightness)} ?disabled=${formLocked} @input=${(e:Event)=>this.setLeaf(i,{brightness:(e.target as HTMLInputElement).valueAsNumber})}> ${Math.round(l.effect.brightness*100)}%</label>
+                <label>Scanner width <input type="number" min=".01" max="1" step=".01" .value=${String(l.effect.width)} ?disabled=${formLocked} @input=${(e:Event)=>this.setLeaf(i,{width:(e.target as HTMLInputElement).valueAsNumber})}></label>
+                <label>Opacity <input type="range" min="0" max="1" step=".01" .value=${String(l.opacity)} ?disabled=${formLocked} @input=${(e:Event)=>this.setLayer(i,{opacity:(e.target as HTMLInputElement).valueAsNumber})}> ${Math.round(l.opacity*100)}%</label>
+                <label>Blend <select aria-label=${"Layer "+(i+1)+" blend"} .value=${l.blend} ?disabled=${formLocked} @change=${(e:Event)=>this.setLayer(i,{blend:(e.target as HTMLSelectElement).value as Layer["blend"]})}><option value="over">Over</option><option value="add">Add</option><option value="max">Maximum</option></select></label>
+                <p>Targets: ${l.devices===undefined?"All selected lamps":l.devices.length+" specific lamps"}</p>
+                <button ?disabled=${formLocked||(!this.chosen.length&&l.devices===undefined)} @click=${()=>{const next={...l};if(next.devices===undefined)next.devices=[...this.chosen];else delete next.devices;this.layers=this.layers.map((x,j)=>i===j?next:x);}}>${l.devices===undefined?"Choose layer lamps":"Use all layer lamps"}</button>
+                ${l.devices!==undefined?html`<div class="timeline-controls">${[...new Set([...this.chosen,...l.devices])].map(id=>html`<button aria-label=${"Layer "+(i+1)+" target "+this.name(id)} aria-pressed=${l.devices?.includes(id)===true} ?disabled=${formLocked} @click=${()=>this.setLayer(i,{devices:l.devices?.includes(id)?l.devices.filter(d=>d!==id):[...(l.devices??[]),id]})}>${this.name(id)}</button>`)}</div>`:nothing}
+                <button aria-label=${"Move layer "+(i+1)+" down"}  ?disabled=${formLocked||i===0} @click=${()=>this.moveLayer(i,-1)}>Move down</button> <button aria-label=${"Move layer "+(i+1)+" up"} ?disabled=${formLocked||i===this.layers.length-1} @click=${()=>this.moveLayer(i,1)}>Move up</button> <button aria-label=${"Remove layer "+(i+1)} ?disabled=${formLocked} @click=${()=>this.layers=this.layers.filter((_,j)=>i!==j)}>Remove</button>
+              </article>`)}
+              <button ?disabled=${formLocked} @click=${()=>this.addLayer()}>Add layer</button></section>`:nothing}
+            ${this.effect==="timeline"?html`<div><button ?disabled=${formLocked||!this.timelineUndo.length} @click=${()=>this.timelineHistory(false)}>Undo timeline edit</button> <button ?disabled=${formLocked||!this.timelineRedo.length} @click=${()=>this.timelineHistory(true)}>Redo timeline edit</button></div><lightcadence-timeline .documentRevision=${this.timelineDocumentRevision} .timing=${this.timing} @timing-change=${(e:CustomEvent<Timing>)=>this.editTimeline(()=>this.timing=e.detail)} .tracks=${this.tracks} .loop=${this.timelineLoop} .locked=${formLocked} .lamps=${this.chosen.map(id=>({id,name:this.name(id)}))} @timeline-change=${(e:CustomEvent<{tracks:Track[];loop:boolean}>)=>this.editTimeline(()=>{this.tracks=e.detail.tracks;this.timelineLoop=e.detail.loop;if(this.timelineLoop)this.timelineAutoEnd=false;})}></lightcadence-timeline>${!this.timelineLoop?html`<label>End action <select aria-label="Timeline end action" .value=${this.timelineAutoEnd?"stop":"wait"} ?disabled=${formLocked} @change=${(e:Event)=>this.editTimeline(()=>this.timelineAutoEnd=(e.target as HTMLSelectElement).value==="stop")}><option value="wait">End dark, wait for explicit Stop</option><option value="stop">Automatically apply stop behaviour</option></select></label><p>${this.timelineAutoEnd?"At natural end, release using the selected stop behaviour. Unconfirmed device restoration requires explicit retry.":"Lamps remain reserved until Stop."}</p>`:nothing}`:nothing}
+            <label>Brightness <input type="range" min="0" max="1" step="0.01" .value=${String(this.brightness)} ?disabled=${formLocked} @input=${(e:Event)=>this.brightness=(e.target as HTMLInputElement).valueAsNumber}> <output>${Math.round(this.brightness*100)}%</output></label>
+            ${physical?html`<label>Stop behaviour <select .value=${this.stopPolicy} ?disabled=${formLocked} @change=${(e:Event)=>this.stopPolicy=(e.target as HTMLSelectElement).value as StopPolicy}><option value="restore">Restore original state</option><option value="hold">Hold last state</option><option value="off">Turn off</option></select></label>`:nothing}
+            ${paths.length?html`<label>Spatial effect path <select aria-label="Spatial effect path" .value=${this.spatialPath} ?disabled=${formLocked} @change=${(e:Event)=>this.spatialPath=(e.target as HTMLSelectElement).value}><option value="" .selected=${this.spatialPath===""}>Ordered lamps</option>${paths.map(p=>html`<option value=${p.floorplan_id+"/"+p.path_id} .selected=${p.floorplan_id+"/"+p.path_id===this.spatialPath} ?disabled=${!p.positions}>${p.name}${p.positions?"":" · missing placements"}</option>`)}</select></label>`:nothing}
+            ${(this.effect==="timeline"||this.effect==="layered")&&!this.validTargetMasks(this.chosen)?html`<p role="alert">Every selected lamp must be targeted by a layer or nonempty track. Remove targets outside this selection.</p>`:nothing}
+            <h3>Lamps · ${this.chosen.length} selected</h3>
+            ${this.relatedLights.size?html`<p>Related light entities are represented with their primary device on the floor, not as separate show targets.</p>`:nothing}
+            ${this.controlLights.length?this.controlLights.map(l=>html`<label class="lamp"><input type="checkbox" .checked=${this.chosen.includes(l.id)} ?disabled=${formLocked||blocked.has(l.id)||(locked.has(l.id)&&!this.chosen.includes(l.id))} @change=${(e:Event)=>this.toggle(l.id,(e.target as HTMLInputElement).checked)}><span>${l.name}<small>${l.entity_id} · ${maintenanceBlocked.has(l.id)?"Maintenance reserved":blocked.has(l.id)?"Recovery required":locked.has(l.id)?(physical?"In show":"In preview"):l.available?"Available":"Unavailable in HA"}</small><small>${observationLabel(l)}</small>${l.transport?html`<small>${l.transport.kind==="tuya_v35"?"Tuya LAN 3.5":l.transport.kind==="yeelight_tcp"?"Normal Yeelight TCP":"Chroma V2 UDP"} · ${l.transport.interval_seconds}s cadence${l.transport.white_kelvin!==undefined?` · White only ${l.transport.white_kelvin} K`:""}</small>`:nothing}</span></label>`):html`<p>No registered lights available.</p>`}
+            ${lib?this.renderLocalCandidates(libraryLocked):nothing}
+            ${lib?this.renderEffectTemplateReview(libraryLocked):nothing}
+            <button class="primary" ?disabled=${!this.online||this.busy||fault||this.chosen.some(id=>blocked.has(id))||(!this.pendingStart&&(!this.zone.trim()||!this.chosen.length||this.chosen.some(id=>locked.has(id))||!(this.period>0)||!this.validWhite()||(this.needsAudio()&&!sources.some(s=>s.id===this.audioSource))||(this.effect==="layered"&&!this.validLayers())||(this.effect==="timeline"&&!this.validTimeline())))} @click=${()=>this.start()}>${this.pendingStart?"Retry same start":simulated?"Start simulated show":physical?"Start hardware test":"Start preview"}</button>
+            ${this.pendingStart&&!this.busy?html`<button @click=${()=>{this.pendingStart=undefined;this.status="Start retry cleared; refresh server state before a new start.";void this.refresh(true);this.requestUpdate();}}>Clear retry</button>`:nothing}
+          </section>
+          <div class="right-stack">
+          ${lib?html`<section aria-labelledby="library"><h2 id="library">Zones and scenes</h2>
+            <p>${lib.fault?"Storage fault — editing disabled":lib.persistent?"Stored locally on engine":"Temporary library — configure local storage for persistence"}. Loading only fills the show controls.</p>
+            <label>Saved zone <select aria-label="Saved zone" .value=${this.selectedZone} ?disabled=${libraryLocked} @change=${(e:Event)=>{const id=(e.target as HTMLSelectElement).value;if(id)this.loadZone(id);else this.selectedZone="";}}><option value="" .selected=${this.selectedZone===""}>Select zone</option>${lib.zones.map(z=>html`<option value=${z.id} .selected=${z.id===this.selectedZone}>${z.name} · ${z.devices.length} lamps</option>`)}</select></label>
+            <button ?disabled=${libraryLocked||!validZone} @click=${()=>this.libraryWrite("zones",false,true)}>Save new zone</button>
+            <button ?disabled=${libraryLocked||!validZone||!this.selectedZone} @click=${()=>this.libraryWrite("zones")}>Update zone</button>
+            <button ?disabled=${libraryLocked||!this.selectedZone||lib.scenes.some(s=>s.zone_id===this.selectedZone)} @click=${()=>this.libraryWrite("zones",true)}>Delete zone</button>
+            <label>Saved scene <select aria-label="Saved scene" .value=${this.selectedScene} ?disabled=${libraryLocked} @change=${(e:Event)=>{const id=(e.target as HTMLSelectElement).value;if(id)this.loadScene(id);else this.selectedScene="";}}><option value="" .selected=${this.selectedScene===""}>Select scene</option>${lib.scenes.map(s=>html`<option value=${s.id} .selected=${s.id===this.selectedScene}>${s.name}</option>`)}</select></label>
+            <label>Scene name <input aria-label="Scene name" .value=${this.sceneName} ?disabled=${libraryLocked} @input=${(e:Event)=>this.sceneName=(e.target as HTMLInputElement).value}></label>
+            <button ?disabled=${libraryLocked||!validScene} @click=${()=>this.libraryWrite("scenes",false,true)}>Save new scene</button>
+            <button ?disabled=${libraryLocked||!validScene||!this.selectedScene} @click=${()=>this.libraryWrite("scenes")}>Update scene</button>
+            <button ?disabled=${libraryLocked||!this.selectedScene} @click=${()=>this.libraryWrite("scenes",true)}>Delete scene</button>
+            ${lib.scenes.find(s=>s.id===this.selectedScene)?.ha_source?html`<p>Imported from a native HA scene — independent copy, not synchronized.</p>`:nothing}
+            ${simulated?html`<p>Native HA scene access is not available in simulation.</p>`:this.renderNativeImport(libraryLocked)}
+            ${lib.scene_drafts?html`<lightcadence-scene-drafts .library=${lib} .lights=${this.catalog?.spatial_lights??this.catalog?.lights??[]} .enrolled=${this.snapshot?.enrolled_devices??[]} .instanceId=${this.snapshot?.instance_id??""} .physical=${physical} .privateReference=${this.catalog?.private_reference===true} .disabled=${libraryLocked} @scene-draft-command=${(e:CustomEvent<SceneDraftCommand>)=>this.send(e.detail)} @scene-draft-spatial=${(e:CustomEvent<SceneReview|undefined>)=>{this.draftSpatialReview=e.detail;if(this.floorSelection?.sceneGoal)this.floorSelection=undefined;if(e.detail)this.reviewSource="draft";}} @scene-draft-seed=${(e:CustomEvent<DraftSeed>)=>this.stageDraftSeed(e)} @scene-draft-calibration=${(e:CustomEvent<CalibrationSelection>)=>this.stageFloorCalibration(e)}></lightcadence-scene-drafts>`:nothing}
+            ${physical&&this.selectedScene?this.renderSavedReview(libraryLocked):nothing}
+            ${this.selectedScene&&!simulated?html`<p>HA automation scene UUID: <code style="overflow-wrap:anywhere">${this.selectedScene}</code></p><p>Use LightCadence start_scene and stop_scene actions for saved-scene automation. Panel quick starts use the current editor settings.</p>`:nothing}
+          </section>`:nothing}
+          <section aria-labelledby="running"><h2 id="running">${physical?"Running shows":"Running previews"} · ${active.length}</h2>
+          ${active.length?active.map(s=>html`<article data-phase=${s.phase}><h3>${s.zone_id}</h3><p>${descriptions[s.effect.kind]??s.effect.kind} · ${s.phase} · ${s.devices.length} lamps</p>${s.effect.audio_source?html`<p>Audio: ${sources.find(a=>a.id===s.effect.audio_source)?.name??"Source disconnected"} · ${sources.find(a=>a.id===s.effect.audio_source)?.status??"ambient"}</p>`:nothing}
+            ${s.timeline?html`<p>Timeline · ${s.timeline.playhead.toFixed(2)} / ${s.timeline.duration.toFixed(2)} s · ${s.timeline.ending?"Automatic stop in progress":s.phase==="stopping"?"Stop pending — inspect or retry explicitly":s.timeline.paused?"Paused":s.timeline.ended?"Ended — stop to release lamps":s.timeline.loop?"Looping":"Playing"}</p><progress aria-label="Timeline playhead" max=${s.timeline.duration} .value=${s.timeline.playhead}></progress>${s.timeline.clock_locked?html`<p>Absolute-time timeline · pause and seek disabled; Stop and manual lamp control remain available.</p>`:nothing}${s.timeline.beat!==undefined?html`<p>Beat ${s.timeline.beat.toFixed(2)} / ${s.timeline.duration_beats?.toFixed(2)}</p>`:nothing}${s.timeline.markers?.length?html`<div class="timeline-controls">${s.timeline.markers.map(m=>html`<button ?disabled=${!this.online||this.busy||s.phase!=="running"||!!s.timeline?.clock_locked} @click=${()=>this.controlTimeline(s,"seek",m.seconds)}>Seek marker: ${m.name}</button>`)}</div>`:nothing}
+            <div class="timeline-controls"><button ?disabled=${!this.online||this.busy||s.phase!=="running"||!!s.timeline?.clock_locked} @click=${()=>this.controlTimeline(s,s.timeline?.paused?"resume":"pause")}>${s.timeline.paused?"Resume timeline":"Pause timeline"}</button>
+            <button ?disabled=${!this.online||this.busy||s.phase!=="running"||!!s.timeline?.clock_locked} @click=${()=>this.controlTimeline(s,"seek",0)}>Seek to start</button>
+            <form @submit=${(e:SubmitEvent)=>{e.preventDefault();const input=(e.currentTarget as HTMLFormElement).querySelector("input");if(input)this.controlTimeline(s,"seek",input.valueAsNumber);}}>
+            <label>Seek to seconds <input aria-label="Seek to seconds" type="number" required min="0" max=${s.timeline.duration} step="any" ?disabled=${!this.online||this.busy||s.phase!=="running"||!!s.timeline?.clock_locked}></label>
+            <button type="submit" ?disabled=${!this.online||this.busy||s.phase!=="running"||!!s.timeline?.clock_locked}>Seek timeline</button></form></div>`:nothing}
+            ${this.renderMixer(s)}
+            <div class="targets">${s.devices.map(id=>html`<div class="target"><span class="swatch" style=${"background:"+color(this.snapshot?.targets[id]?.target)}></span><span>${this.name(id)}${this.snapshot?.targets[id]?.target.kelvin!==undefined?` · ${this.snapshot.targets[id].target.kelvin} K`:""}${this.snapshot?.transport_status?.[id]?.outcome==="safety_blocked"?html`<strong role="status"> · Output blocked by CT exclusion; previous light state may remain</strong>`:nothing}</span><button title="Remove this lamp from this preview only; other sessions are unaffected" ?disabled=${!this.online||this.busy} @click=${()=>this.send({op:"detach",session_id:s.id,revision:s.revision,device_id:id})}>Detach</button></div>`)}</div>
+            ${s.comparison?.variant?html`<p role="status">Scene comparison ${s.comparison.variant} · ${s.devices.filter(id=>{const v=this.snapshot?.transport_status?.[id];return v?.session_id===s.id&&v.generation===s.generation&&(v.outcome==="submitted_unverified"||v.outcome==="deduplicated_unverified");}).length}/${s.devices.length} current transport submissions (not optical confirmation)</p><button ?disabled=${!this.online||this.busy||s.phase!=="running"||s.comparison.variant==="A"} @click=${()=>this.send({op:"calibration_scene_switch",instance_id:this.snapshot!.instance_id,session_id:s.id,revision:s.revision,variant:"A"})}>Apply A — original</button><button ?disabled=${!this.online||this.busy||s.phase!=="running"||s.comparison.variant==="B"} @click=${()=>this.send({op:"calibration_scene_switch",instance_id:this.snapshot!.instance_id,session_id:s.id,revision:s.revision,variant:"B"})}>Apply B — calibrated</button>`:nothing}
+            <button class="primary" ?disabled=${!this.online||this.busy||s.timeline?.ending===true} @click=${()=>this.send({op:"stop",session_id:s.id,revision:s.revision})} title="Stop only this preview session">${physical?"Stop show":"Stop preview"}</button>
+          </article>`):html`<p>${physical?"No active shows. Choose enrolled lamps and an effect to begin.":"No active previews. Choose lamps and an effect to begin."}</p>`}
+          </section>
+        ${sources.length||this.needsAudio()?html`<section aria-labelledby="audio"><h2 id="audio">Audio analysis</h2><p>Local PCM · playback synchronization unverified</p>${sources.length?sources.map(s=>html`<article><h3>${s.name}</h3><p>${s.status==="live"?"Live":s.status==="lost"?"Source lost — fading to ambient":"Waiting for PCM"} · BPM ${s.bpm??"—"} · ${s.beat_count} onsets</p><p>${s.kind==="pulse_monitor"?"Digital monitor":s.kind==="pulse_microphone"?"Microphone":"PCM input"} · ${s.clock_mapping==="local_read_monotonic"?"Local read clock":"Arrival clock only"}${s.read_to_engine_seconds!=null?html` · Read-to-engine ${Math.round(s.read_to_engine_seconds*1000)} ms`:nothing}${s.transport_jitter_seconds!=null?html` · Transport jitter ${Math.round(s.transport_jitter_seconds*1000)} ms`:nothing}</p>${s.bands?.map((v,i)=>html`<label>${["Bass","Mid","Treble"][i]} <meter min="0" max="1" .value=${v}>${Math.round(v*100)}%</meter></label>`)}</article>`):html`<p>No local audio source connected.</p>`}</section>`:nothing}
+        ${physical&&!simulated&&(fault||recovery.length)?html`<section aria-labelledby="recovery"><h2 id="recovery">Recovery required</h2><p>Interrupted shows are never restarted automatically. Check the actual lamp before choosing to keep its current state or explicitly restore its recorded original state. Restoring may overwrite changes made outside LightCadence.</p>${fault?html`<p role="alert">Journal unavailable. New starts and manual actions are blocked. Inspect local storage and restart safely.</p>`:nothing}${unmatchedRecovery?html`<p role="alert">Unresolved recovery binding — new starts and manual actions are blocked for all enrolled lamps. Restore the original enrollment identity before continuing.</p>`:nothing}${recovery.map(r=>html`<article><h3>${this.name(r.device_id)}</h3><p>Recorded: ${r.original.power?"On":"Off"} · ${Math.round(r.original.target.brightness*100)}%${r.original.kelvin!==undefined?` · ${r.original.kelvin} K`:""} · ${r.policy}</p><p>${r.binding_matches?"Identity will be rechecked":"Binding changed — recovery blocked"}</p>${(["keep","restore"] as const).map(decision=>html`<button ?disabled=${!this.online||this.busy||fault||!r.binding_matches||!this.catalog?.lights.some(l=>l.id===r.device_id)} @click=${()=>this.snapshot&&this.send({op:"recover",instance_id:this.snapshot.instance_id,device_id:r.device_id,record_id:r.record_id,decision})}>${decision==="keep"?"Keep current state":"Restore recorded state"}</button> `)}</article>`)}</section>`:nothing}
+        ${physical?html`<section class="manual" aria-labelledby="manual"><h2 id="manual">Manual lamp control</h2><p>Take the selected lamp out of any running show before changing it. Other lamps continue. No automatic retry after an uncertain result.</p>
+          <label>Manual lamp <select aria-label="Manual lamp" .value=${this.manualDevice} ?disabled=${this.busy||!!this.pendingManual} @change=${(e:Event)=>{this.manualDevice=(e.target as HTMLSelectElement).value;this.manualKelvin=this.catalog?.lights.find(l=>l.id===this.manualDevice)?.transport?.white_kelvin??4000;}}><option value="" .selected=${!this.manualDevice}>Select a lamp</option>${this.controlLights.map(l=>html`<option value=${l.id} .selected=${l.id===this.manualDevice}>${l.name}</option>`)}</select></label>
+          ${white?.white_kelvin!==undefined?html`<label>Manual temperature (K) <input aria-label="Manual temperature (K)" type="number" min=${white.ct_min_kelvin??1700} max=${white.ct_max_kelvin??6500} step="1" .value=${String(this.manualKelvin)} ?disabled=${this.busy||!!this.pendingManual} @input=${(e:Event)=>this.manualKelvin=(e.target as HTMLInputElement).valueAsNumber}></label>`:html`<label>Manual colour <input aria-label="Manual colour" type="color" .value=${this.manualColor} ?disabled=${this.busy||!!this.pendingManual} @input=${(e:Event)=>this.manualColor=(e.target as HTMLInputElement).value}></label>`}
+          <label>Manual brightness (%) <input aria-label="Manual brightness (%)" type="number" min="1" max="100" step="1" .value=${String(this.manualBrightness)} ?disabled=${this.busy||!!this.pendingManual} @input=${(e:Event)=>this.manualBrightness=(e.target as HTMLInputElement).valueAsNumber}></label>
+          ${this.pendingManual?html`<button ?disabled=${!this.online||this.busy} @click=${()=>this.manual(false)}>Check same manual request</button><button ?disabled=${this.busy} @click=${()=>{this.pendingManual=undefined;this.status="Manual outcome may be uncertain. Inspect the device before a new action.";}}>Clear pending request</button>`:html`<button ?disabled=${!this.online||this.busy||fault||blocked.has(this.manualDevice)||!this.manualDevice||!!this.pendingStart} @click=${()=>this.manual(false)}>${white?.white_kelvin!==undefined?"Apply temperature and turn on":"Apply colour and turn on"}</button> <button ?disabled=${!this.online||this.busy||fault||blocked.has(this.manualDevice)||!this.manualDevice||!!this.pendingStart} @click=${()=>this.manual(true)}>Turn off lamp</button>`}
+        </section>`:nothing}
+        </div>
+        </div>
+      </main>`;
+  }
+  static styles=workspaceStyles;
+}
+// The same production component, with immutable workspace selection per HA panel.
+// A disconnected simulation cannot fall through to the physical catalog.
+class LightCadenceHAPanel extends LightCadencePanel {protected override get workspaceScope(){return "primary" as const;}}
+class LightCadenceSimulationPanel extends LightCadencePanel {protected override get workspaceScope(){return "simulation" as const;}}
+customElements.define("lightcadence-panel",LightCadencePanel);
+customElements.define("lightcadence-ha-panel",LightCadenceHAPanel);
+customElements.define("lightcadence-simulation-panel",LightCadenceSimulationPanel);

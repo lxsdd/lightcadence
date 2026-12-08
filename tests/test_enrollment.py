@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 from dataclasses import replace
 
-from engine.lightcadence_engine.effects import Effect, EffectKind, LightTarget
+from engine.lightcadence_engine.effects import Effect, EffectKind, LightTarget, Clip, Layer, Track
 from engine.lightcadence_engine.chroma import ChromaError
 from engine.lightcadence_engine.enrollment import ChromaProfile, Observation, PhysicalSessions
 from engine.lightcadence_engine.sessions import Conflict, DeviceState, Phase, SessionError, StopPolicy
@@ -71,6 +71,71 @@ class EnrollmentTests(unittest.IsolatedAsyncioTestCase):
         self.peer.sendto(json.dumps({"id": msg["id"], "method": "udp_sess_token",
                                       "params": {"token": "a" * 32}}).encode(), address)
         return await pending
+
+    async def test_rate_trials_are_session_local_and_restore_profile(self):
+        at = [100.]
+        profile = replace(self.p, model="color4", interval=.1)
+        self.runtime = PhysicalSessions([profile], self.state, enabled=True, clock=lambda: at[0])
+        self.addCleanup(self.runtime._adapters["lamp"].transport.close)
+        effect = Effect(EffectKind.TIMELINE, tracks=(Track("trial", (Clip(0, 24, Layer(EFFECT)),)),),
+                        loop=False, auto_end=True)
+        base = self.runtime.output.devices["lamp"]
+        for fps in (10, 15, 20, 25):
+            request = f"trial-{fps}"
+            pending = asyncio.create_task(self.runtime.start(request, "zone", ["lamp"], effect,
+                                                              trial_fps=fps))
+            msg, address = await self.receive()
+            self.assertEqual(msg["method"], "udp_sess_new")
+            self.peer.sendto(json.dumps({"id":msg["id"], "method":"udp_sess_token",
+                "params":{"token":"a"*32}}).encode(), address)
+            session = await pending
+            self.assertEqual(self.runtime.output.devices["lamp"].interval, 1/fps)
+            self.assertEqual(self.runtime.trial_rates[session.id], fps)
+            self.assertEqual(self.runtime._adapters["lamp"].profile, profile)
+            replay = await self.runtime.start(request, "zone", ["lamp"], effect, trial_fps=fps)
+            self.assertEqual(replay.id, session.id)
+            with self.assertRaises(SessionError):
+                await self.runtime.start(request, "zone", ["lamp"], effect, trial_fps=15 if fps != 15 else 20)
+            self.runtime.tick()
+            await self.runtime.output.drain()
+            msg, _ = await self.receive()
+            self.assertEqual(msg["method"], "set_scene")
+            at[0] += .5 / fps
+            self.runtime.tick()
+            await self.runtime.output.drain()
+            self.assertEqual(self.runtime.output.metrics()["lamp"]["submitted"], (10,15,20,25).index(fps)+1)
+            self.state.states["lamp"] = CHANGED
+            self.assertEqual((await self.runtime.stop(session.id, session.revision)).phase, Phase.STOPPED)
+            self.assertIs(self.runtime.output.devices["lamp"], base)
+            self.assertEqual(self.runtime._trial_previous, {})
+            self.assertEqual(self.state.states["lamp"], ORIGINAL)
+            at[0] += 1.
+        self.assertEqual(self.state.writes, [("lamp", ORIGINAL)]*4)
+
+    async def test_rate_trial_invalid_or_failed_admission_never_changes_cadence(self):
+        effect = Effect(EffectKind.TIMELINE, tracks=(Track("trial", (Clip(0,24,Layer(EFFECT)),)),),
+                        loop=False, auto_end=True)
+        profile = replace(self.p, model="color4", interval=.1)
+        self.runtime = PhysicalSessions([profile], self.state, enabled=True)
+        self.addCleanup(self.runtime._adapters["lamp"].transport.close)
+        base = self.runtime.output.devices["lamp"]
+        for value in (True, 0, 26, 15., "20"):
+            with self.assertRaises(SessionError):
+                await self.runtime.start("trial","zone",["lamp"],effect,trial_fps=value)
+        with self.assertRaises(SessionError):
+            await self.runtime.start("trial","zone",["lamp"],EFFECT,trial_fps=20)
+        with self.assertRaises(SessionError):
+            await self.runtime.start("trial","zone",["lamp"],effect,StopPolicy.HOLD,trial_fps=20)
+        self.assertEqual(self.state.reads, [])
+        self.state.wrong_identity = True
+        with self.assertRaises(SessionError):
+            await self.runtime.start("trial","zone",["lamp"],effect,trial_fps=20)
+        self.assertIs(self.runtime.output.devices["lamp"],base)
+        self.assertEqual(self.runtime.trial_rates,{})
+        self.assertEqual(self.runtime.manager.snapshots(),())
+        with self.assertRaises(TimeoutError):
+            async with asyncio.timeout(.02):
+                await self.receive()
 
     async def test_profile_identity_opt_in_and_duplicate_endpoints(self):
         with self.assertRaises(ValueError):

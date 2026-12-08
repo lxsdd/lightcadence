@@ -652,6 +652,7 @@ class PhysicalRuntime(PreviewRuntime):
                       device_transports=self.device_transports, calibration_bindings=self.device_bindings,
                       calibration_coverage=self.calibration_coverage(),
                       transport_metrics=self.physical.output.metrics(),
+                      trial_frame_rates=dict(self.physical.trial_rates),
                       communication_budgets={d:budget for d,a in self.physical._adapters.items()
                           if callable(read_budget:=getattr(a.state_port,"budget_snapshot",None))
                           and (budget:=read_budget(a.profile)) is not None},
@@ -1124,7 +1125,12 @@ class PhysicalRuntime(PreviewRuntime):
             fields(body, ("op", "session_id", "revision", "action"), ("position",))
             if (body["action"] == "seek") != ("position" in body):
                 raise ValueError("position required only for seek")
-            self.manager.timeline_control(identity(body["session_id"]), body["revision"],
+            sid = identity(body["session_id"])
+            if sid in self.physical.trial_rates:
+                # A trial has a bounded, unpaused time window. Explicit stop
+                # always remains available, including failed restore recovery.
+                raise ValueError("rate trial timeline cannot pause or seek")
+            self.manager.timeline_control(sid, body["revision"],
                                           body["action"], body.get("position"))
             self.tick()
             return self.state()
@@ -1132,18 +1138,20 @@ class PhysicalRuntime(PreviewRuntime):
             self.library_command(body)
             return self.state()
         fields(body, ("op",), ("request_id", "zone_id", "devices", "effect", "positions",
-                               "session_id", "revision", "device_id", "stop_policy", "state", "record_id", "decision"))
+                               "session_id", "revision", "device_id", "stop_policy", "state", "record_id", "decision", "trial_fps"))
         op = body["op"]
         manual_result = None
         if op == "start":
             fields(body, ("op", "request_id", "zone_id", "devices", "effect"),
-                   ("positions", "stop_policy"))
+                   ("positions", "stop_policy", "trial_fps"))
             devices, effect, positions = parse_start(body)
             self.validate_primary_devices(devices)
             self.validate_audio(effect)
+            if "trial_fps" in body and type(body["trial_fps"]) is not int:
+                raise ValueError("explicit integer trial frame rate required")
             await self.physical.start(identity(body["request_id"]), identity(body["zone_id"]),
                                       devices, effect, StopPolicy(body.get("stop_policy", "restore")),
-                                      positions)
+                                      positions, trial_fps=body.get("trial_fps"))
         elif op == "detach":
             fields(body, ("op", "session_id", "revision", "device_id"))
             await self.physical.detach(identity(body["session_id"]), body["revision"],

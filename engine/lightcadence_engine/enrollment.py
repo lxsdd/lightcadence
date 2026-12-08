@@ -13,7 +13,7 @@ from time import monotonic
 from typing import Protocol
 
 from .chroma import ChromaV2Adapter
-from .effects import Effect, LightTarget, PowerOffTarget
+from .effects import Effect, EffectKind, LightTarget, PowerOffTarget
 from .output import DeviceOutput, OutputCoordinator
 from .sessions import Conflict, DeviceState, SessionError, SessionManager, StopPolicy, TimelineStart
 
@@ -243,6 +243,9 @@ class PhysicalSessions:
         self._reserved = set()
         self._pending = set()
         self._requests = {}
+        # Test-only effective output profiles, never persistent device bindings.
+        self._trial_previous = {}
+        self.trial_rates = {}
         self.white_preflight = None
         self.effect_preflight = None
         self.state_allowed = None
@@ -251,6 +254,9 @@ class PhysicalSessions:
         self._adapters[device].release()
         if self.journal is not None:
             self.journal.remove((device,))
+        previous = self._trial_previous.pop(device, None)
+        if previous is not None:
+            self.output.devices[device] = previous
 
     def _check_recovery(self, devices):
         if self.journal is not None:
@@ -300,7 +306,8 @@ class PhysicalSessions:
         return await reconcile_preventive(self,device,record_id,authority,local_clock)
 
     async def start(self, request_id, zone_id, devices, effect, policy=StopPolicy.RESTORE,
-                    positions=None, *, comparison=None, reference=None, comparison_alt=None, timeline_start=None):
+                    positions=None, *, comparison=None, reference=None, comparison_alt=None, timeline_start=None,
+                    trial_fps=None):
         if any(not isinstance(v, str) or not v.strip() for v in (request_id, zone_id)):
             raise SessionError("stable request and zone identity required")
         selected = tuple(devices)
@@ -311,6 +318,23 @@ class PhysicalSessions:
         if not isinstance(effect, Effect) or not isinstance(policy, StopPolicy):
             raise SessionError("invalid effect or stop policy")
         effect.validate_targets(selected)
+        # An explicit bounded Color4 trial, not a new default or a TCP override.
+        # Profiles enrolled at a slower cadence retain that restriction.
+        trial_outputs = {}
+        if trial_fps is not None:
+            if (type(trial_fps) is not int or trial_fps not in (10, 15, 20, 25)
+                    or effect.kind is not EffectKind.TIMELINE or not effect.auto_end
+                    or effect.loop or not 0 < effect.duration <= 60
+                    or policy is not StopPolicy.RESTORE or comparison is not None
+                    or timeline_start is not None or effect.audio_source is not None):
+                raise SessionError("invalid bounded Chroma rate trial")
+            for d in selected:
+                p = self._adapters[d].profile
+                out = self.output.devices[d]
+                if (p.model != "color4" or p.transport != "chroma_v2"
+                        or not 0 < p.interval <= .1 or out.maintenance_deadline is None):
+                    raise SessionError("rate trial requires explicitly enrolled Color4 Chroma")
+                trial_outputs[d] = replace(out, interval=1 / trial_fps)
         coordinates = None if positions is None else dict(positions)
         if coordinates is not None and (coordinates.keys() != set(selected)
                 or not all(type(v) in (int, float) and isfinite(v) and 0 <= v <= 1
@@ -326,7 +350,7 @@ class PhysicalSessions:
             raise SessionError("explicit power-only path required for both variants")
         if timeline_start is not None and (not isinstance(timeline_start, TimelineStart) or comparison is not None):
             raise SessionError("invalid timed launch")
-        fingerprint = (zone_id, selected, effect, policy, timeline_start,
+        fingerprint = (zone_id, selected, effect, policy, timeline_start, trial_fps,
                        None if coordinates is None else tuple(sorted(coordinates.items())), None if comparison is None else tuple(sorted(comparison.items())), reference,
                        None if comparison_alt is None else tuple(sorted(comparison_alt.items())))
         previous = self._requests.get(request_id)
@@ -384,6 +408,12 @@ class PhysicalSessions:
             if any(self._adapters[d].terminal_failure() for d in selected if d not in off):
                 raise SessionError("acquired transport unavailable at batch admission")
             session = self.manager.start(request_id, zone_id, originals, effect, policy, coordinates, comparison=comparison, reference=reference, comparison_alt=comparison_alt, timeline_start=timeline_start)
+            # No await between successful admission and installing the
+            # effective cadence. A rejected or cancelled start never changes it.
+            if trial_fps is not None:
+                self._trial_previous.update({d: self.output.devices[d] for d in selected})
+                self.output.devices.update(trial_outputs)
+                self.trial_rates[session.id] = trial_fps
             self._requests[request_id] = (fingerprint, session.id)
             return session
         except BaseException:

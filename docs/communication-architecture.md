@@ -189,3 +189,86 @@ state before stop after scene deletion, retaining its exact write count.
 No production logic, test exclusions, or CI gates changed in this repair.
 The new no-op/uncertain-ACK and orphaned-binding regressions remain intact.
 Actual receiving CI required; no physical latency or hardware claim.
+
+## Hot-path ownership checks and unchanged diagnostic snapshots
+
+The qualified baseline fd5344a71e30aea27249a417409fb16196859db9 (push
+48106661674, 222 engine and 28 browser tests, zero artifacts) built a full
+session snapshot per eligible device in pump and multiple times per send.
+For a steady successful synthetic three-tick fleet, the source-derived
+baseline is 12N full snapshots (4N per tick); the candidate asserts zero
+in the original pump/send path for 15/32/64/128 virtual participants.
+The manager exposes only the current running owner/generation, rechecked
+after asynchronous preparation and before consuming the latest frame;
+actual frame validation and stop/recovery locks are unchanged. Public
+session serialization is unchanged; stop still obtains complete snapshots.
+The terminal fence and preparation-without-frame behavior are retained.
+No transport rate, renewal schedule, quotas or physical limits are changed.
+
+Percentiles from the existing 256-sample window are cached only until the
+next successful submission. Lifetime counters and mailbox observations
+remain current; returned mappings cannot mutate the cache. An instrumented
+regression expects 3 sorts rather than 63 for the first + 20 unchanged-window
+snapshots, and 3 more after a new successful submission. These are exact
+synthetic work counts, not measured CPU, physical throughput or optical
+latency. CI and independent second review pending; hardware acceptance
+OPEN. LC-QUOTA-FRESHNESS-01 remains covered by the existing original HA
+899+1/899+2 test and live plan projection; no duplicate implementation.
+
+## Rolling local TCP capacity deferral
+
+Baseline 607d35367828221537f73368efef4f4c0b3949a5, exact CI
+48107970749 all 16 steps passed, 225 engine and 28 browser tests, zero artifacts.
+The normal TCP adapter previously raised a generic error on every eligible
+frame while its known rolling command window was full. A typed local-only
+refusal now carries the earliest expiry of committed attempts, not of
+unresolved reservations. The existing output coordinator defers further
+worker creation until that monotonic deadline. It consumes the refused frame,
+keeps only the latest mailbox, and checks original limits again when capacity
+becomes possible. No scheduled retry, reconnect, quota evasion, changed
+native limits or extra wire request. Unknown reservation contention, actual
+peer rejection, uncertain I/O and terminal transport failure keep their
+existing paths. Explicit stop/restore is independent of the deferral.
+The diagnostics separate local capacity wait from wire errors. Original
+loopback tests exercise both aggregate and per-connection windows, 59
+eligible ticks with no capacity, a fresh frame at expiry, same connection and
+explicit release. Expected one local deferral instead of 59 failed send
+attempts in this fixture; 0 wire attempts in both versions during the wait.
+No device-wide or firmware lockup diagnosis; physical performance
+NOT_MEASURED. Independent second review and hardware acceptance OPEN.
+
+## Independent Chroma maintenance deadline
+
+Baseline 53edbb98175d0de49ad847ccc67a68c1014fcd9c, exact CI
+48109646624 (16/16, 227 engine tests, 28 browser tests, zero artifacts).
+Previously the coordinator gated Chroma renewal by the frame interval;
+a slower configured cadence could exceed the conservative session window.
+The original transport now exposes its existing renewal deadline as a
+read-only scheduling hint, including through the enrolled wrapper. The
+same coordinator worker may maintain a running owned session when color
+output is not yet due or no frame is queued. Maintenance cannot advance
+the color cadence or submit a frame early. The actual send still checks
+generation, mailbox and safety. Stop/handover drain the same worker;
+expiry and failed renewal remain terminal without reconnect or replay.
+No independent daemon, new wire protocol, changed expiry, or quota
+policy. Loopback regressions cover 20-second color cadence, 8-second
+renewal boundaries, empty mailbox, retained newest frame, stop and
+confirmed restoration through the enrolled path. Synthetic timing only;
+actual firmware behavior, optical timing and hardware acceptance OPEN.
+
+## All-participant admission fence and multi-peer Chroma regression
+
+Baseline 1611d44bdea60192affca48eb1ccb7424099eb0e, exact CI
+48113031702 all 16 steps passed, 229 engine and 28 browser tests, zero artifacts.
+After concurrent acquisitions settle, the existing explicit terminal hooks
+receive a final synchronous check before publishing a session. A successful
+individual acquisition is not proof of readiness at group publication. If any
+member is terminal, existing rollback closes all acquisitions and clears the
+unused original-state journal. No extra network probe, automatic reacquisition
+or partial start. Power-only members have no acquired transport and are excluded.
+Native loopback regressions cover staggered acquisition expiry and explicit
+retry, and 15 independent localhost UDP sockets with a single renewal refusal,
+14 surviving newest-frame outputs, all 15 synthetic state restores and journal
+cleanup. Expected counts: 1 submitted frame on failed member, 3 on each healthy
+member. Actual CI pending. No real lamp, optical or network-loss measurement;
+performance NOT_MEASURED. Independent second review and hardware acceptance OPEN.

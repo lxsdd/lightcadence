@@ -401,7 +401,7 @@ class PreviewRuntime:
 
     def review_effect_template(self, body):
         """Review the exact unsaved editor template, without acquiring any lease."""
-        fields(body,("op","revision","devices","effect"))
+        fields(body,("op","revision","devices","effect"),("sample_elapsed",))
         from .sessions import StaleRevision
         if type(body["revision"]) is not int or body["revision"]!=self.library.data["revision"]:
             raise StaleRevision("refresh effect library")
@@ -422,11 +422,27 @@ class PreviewRuntime:
             if duration is not None and (not isfinite(duration) or duration<=0):
                 raise ValueError("finite positive timeline duration required")
             compatibility=self.effect_compatibility(effect,devices) if hasattr(self,"physical") else None
+            sample = None
+            if "sample_elapsed" in body:
+                elapsed = body["sample_elapsed"]
+                if (duration is None or type(elapsed) not in (int,float) or not isfinite(elapsed)
+                        or not 0 <= elapsed <= duration or effect.audio_source is not None):
+                    raise ValueError("sample requires a non-audio timeline and elapsed time within its duration")
+                coords = ordered_positions(devices)
+                if hasattr(self,"physical"):
+                    rows = self.sample_effect_rows(effect,devices,coords,elapsed)
+                else:
+                    rows = {d: {"nominal":asdict(effect.render(elapsed,coords[d],None,d)),
+                                "position":coords[d],"status":"preview_only"} for d in devices}
+                sample = {"elapsed":elapsed,"positions":"ordered_devices","targets":rows,
+                          "hardware_qualified":False}
         except (ValueError,TypeError,OverflowError) as exc:
             report["reason"]=str(exc)
         else:
             report.update(valid=True,duration_seconds=duration,compatibility=compatibility,
                           audio_selection_required=effect.audio_source is not None)
+            if sample is not None:
+                report["sample"] = sample
         return {**self.state(),"effect_template_review":report}
 
     def command(self, body):
@@ -754,6 +770,14 @@ class PhysicalRuntime(PreviewRuntime):
         self.validate_audio(effect)
         coords=positions if positions is not None else ordered_positions(devices)
         compatibility=self.effect_compatibility(effect,devices)
+        rows=self.sample_effect_rows(effect,devices,coords,elapsed)
+        return {**self.state(),"saved_scene_review":{"instance_id":self.instance_id,**origin,
+            "elapsed":elapsed,"audio_fallback":effect.audio_source is not None,
+            "compatibility":compatibility,
+            "sample_clear":all(row["status"]=="sample_not_excluded" for row in rows.values()),"targets":rows}}
+
+    def sample_effect_rows(self, effect, devices, coords, elapsed):
+        """Shared nominal/calibrated sample for saved and unsaved review; no device I/O."""
         rows={}
         for d in devices:
             nominal=effect.render(elapsed,coords[d],None,d)
@@ -774,10 +798,7 @@ class PhysicalRuntime(PreviewRuntime):
             else:
                 row.update(status="sample_not_excluded")
             rows[d]=row
-        return {**self.state(),"saved_scene_review":{"instance_id":self.instance_id,**origin,
-            "elapsed":elapsed,"audio_fallback":effect.audio_source is not None,
-            "compatibility":compatibility,
-            "sample_clear":all(row["status"]=="sample_not_excluded" for row in rows.values()),"targets":rows}}
+        return rows
 
     def validate_scene_comparison(self, targets):
         from .chroma import scene_parameters

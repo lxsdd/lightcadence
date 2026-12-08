@@ -174,10 +174,17 @@ class ProfiledChroma:
         check=getattr(self.transport,"terminal_failure",None)
         return callable(check) and check() is True
 
+    def maintenance_deadline(self):
+        if self._off_original is not None:
+            return None
+        return self.transport.maintenance_deadline()
+
     def output_profile(self, release=None):
+        deadline = getattr(self.transport, "maintenance_deadline", None)
         return DeviceOutput(self, self.profile.interval,
                             prepare=self.maintain, release=release or self.release,
-                            terminal=self.terminal_failure)
+                            terminal=self.terminal_failure,
+                            maintenance_deadline=self.maintenance_deadline if callable(deadline) else None)
 
 
 class PhysicalSessions:
@@ -336,6 +343,10 @@ class PhysicalSessions:
             for d in off:
                 self._adapters[d].prepare_off(originals[d])
             await self._settle([self._adapters[d].transport.acquire() for d in selected if d not in off])
+            # Individual acquisitions may expire while their peers settle.
+            # No await or hidden reacquisition before session publication.
+            if any(self._adapters[d].terminal_failure() for d in selected if d not in off):
+                raise SessionError("acquired transport unavailable at batch admission")
             session = self.manager.start(request_id, zone_id, originals, effect, policy, coordinates, comparison=comparison, reference=reference, comparison_alt=comparison_alt, timeline_start=timeline_start)
             self._requests[request_id] = (fingerprint, session.id)
             return session

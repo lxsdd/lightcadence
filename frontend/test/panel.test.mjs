@@ -1332,7 +1332,7 @@ try {
       panel.hass={callWS:async msg=>{
         if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["entry"],physical_output_enabled:false,lights};
         const p=msg.payload;if(p){window.localCalls.push(structuredClone(p));
-          if(p.op==="effect_template_review")return {...state,effect_template_review:{instance_id:state.instance_id,revision:0,valid:true,duration_seconds:900,hardware_qualified:false}};
+          if(p.op==="effect_template_review")return {...state,effect_template_review:{instance_id:state.instance_id,revision:0,valid:true,duration_seconds:900,hardware_qualified:false,...(p.sample_elapsed===undefined?{}:{sample:{elapsed:p.sample_elapsed,positions:"ordered_devices",hardware_qualified:false,targets:{a:{nominal:{red:1,green:.5,blue:.1,brightness:.6},status:"preview_only"}}}})}};
         }
         return structuredClone(state);
       }};
@@ -1340,16 +1340,43 @@ try {
     const leaf={kind:"static",period_seconds:4,brightness:1,color:[1,.5,.1],width:.25};
     const track=k=>({name:k,devices:[k],clips:[{start:0,duration:900,fade_in:0,fade_out:0,layer:{effect:leaf,opacity:1,blend:"add"},keyframes:[{time:0,value:.2,curve:"linear"},{time:300,value:.6,curve:"linear"},{time:360,value:.4,curve:"linear"},{time:900,value:.2,curve:"linear"}]}]});
     const show=(id,devices)=>({id,name:id,duration_s:900,loop:false,stop_policy:"restore",physical_admission:false,devices,effect:{kind:"timeline",period_seconds:4,brightness:1,color:[1,1,1],width:.25,loop:false,auto_end:true,markers:[{time:300,name:"Cue"}],tracks:devices.map(track)}});
+    const timed=show("timed",["one","two"]);
+    timed.art_direction={clock_binding:null,suggested_wall_clock_start:"2030-01-02T03:00:00+01:00"};
+    timed.effect.markers=[{time:300,name:"03:05 · Cue"},{time:360,name:"03:06 · End cue"}];
+    const mismatch=structuredClone(timed);mismatch.id="wrong-cue";mismatch.effect.markers[0].name="03:04 · Cue";
+    const badDate=structuredClone(timed);badDate.id="bad-date";badDate.art_direction.suggested_wall_clock_start="2030-02-30T03:00:00+01:00";
+    const looped=structuredClone(timed);looped.id="looped";looped.loop=true;looped.effect.loop=true;
+    const beats=structuredClone(timed);beats.id="beat-clock";beats.effect.tempo_map=[{beat:0,bpm:120}];
+    const rollover=structuredClone(timed);rollover.id="date-rollover";rollover.art_direction.suggested_wall_clock_start="2030-01-02T23:55:00+01:00";rollover.effect.markers=[{time:300,name:"00:00 · Cue"},{time:360,name:"00:01 · End cue"}];
     const file={schema:"lightcadence.local-effects-review.v1",status:"UNBOUND_REVIEW_ONLY_DO_NOT_SAVE_OR_START",
       device_keys:{one:{entity_id:"light.a",registry_id:null},two:{entity_id:"light.b",registry_id:"b"},three:{entity_id:"light.c",registry_id:null}},
-      shows:[show("missing",["one","two","three"]),show("explicit",["one","two"])]};
+      shows:[show("missing",["one","two","three"]),show("explicit",["one","two"]),timed,mismatch,badDate,looped,beats,rollover]};
     await page.getByText("Connected",{exact:true}).waitFor();
     await page.getByText("Import local inactive timeline candidates",{exact:true}).click();
     await page.getByLabel("Local timeline review JSON",{exact:true}).setInputFiles({name:"synthetic.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(file))});
     await page.getByLabel("Timeline candidate",{exact:true}).selectOption("missing");
     assert.equal(await page.getByRole("button",{name:"Confirm exact matches and replace timeline editor",exact:true}).isDisabled(),true);
     assert.deepEqual(await page.evaluate(()=>window.localCalls),[]);
-    await page.getByLabel("Timeline candidate",{exact:true}).selectOption("explicit");
+    const choice=page.getByLabel("Timeline candidate",{exact:true});
+    await choice.selectOption("timed");
+    const clock=page.getByRole("region",{name:"Source clock review"});
+    await clock.getByText("Suggested start: 2030-01-02T03:00:00+01:00",{exact:true}).waitFor();
+    await clock.getByText("Nominal end: 2030-01-02T03:15:00+01:00",{exact:true}).waitFor();
+    await clock.getByText("300s · 03:05 · Cue · 2030-01-02T03:05:00+01:00",{exact:true}).waitFor();
+    await choice.selectOption("wrong-cue");
+    await clock.getByText("Clock suggestion blocked: Clock-labelled marker disagrees with source start",{exact:true}).waitFor();
+    await choice.selectOption("bad-date");
+    await clock.getByText("Clock suggestion blocked: Invalid calendar date or clock time",{exact:true}).waitFor();
+    await choice.selectOption("looped");
+    await clock.getByText("Clock suggestion blocked: Clock review requires a one-shot auto-end restore timeline",{exact:true}).waitFor();
+    await choice.selectOption("beat-clock");
+    await clock.getByText("Clock suggestion blocked: Beat-based markers require native tempo conversion before clock review",{exact:true}).waitFor();
+    await choice.selectOption("date-rollover");
+    await clock.getByText("300s · 00:00 · Cue · 2030-01-03T00:00:00+01:00",{exact:true}).waitFor();
+    await clock.getByText("Nominal end: 2030-01-03T00:10:00+01:00",{exact:true}).waitFor();
+    assert.deepEqual(await page.evaluate(()=>window.localCalls),[]);
+    await choice.selectOption("explicit");
+    assert.equal(await clock.count(),0);
     await page.getByRole("button",{name:"Confirm exact matches and replace timeline editor",exact:true}).click();
     await page.getByText("Inactive timeline staged — no start or save. Review the exact zone and save explicitly.",{exact:true}).waitFor();
     const calls=await page.evaluate(()=>window.localCalls);
@@ -1357,6 +1384,15 @@ try {
     assert.deepEqual(calls[0].devices,["a","b"]);
     assert.deepEqual(calls[0].effect.tracks.map(t=>t.devices),[["a"],["b"]]);
     assert.deepEqual(calls[0].effect.markers,[{time:300,name:"Cue"}]);assert.equal(calls[0].effect.auto_end,true);
+    const sample=page.getByLabel("Timeline sample seconds",{exact:true});
+    await sample.fill("300");
+    await page.getByRole("button",{name:"Validate whole prepared effect",exact:true}).click();
+    const result=page.getByRole("region",{name:"Prepared timeline sample"});
+    await result.getByText("Timeline sample · 300 s",{exact:true}).waitFor();
+    await result.getByText("Nominal: 60% · linear RGB 1.000, 0.500, 0.100",{exact:true}).waitFor();
+    await sample.fill("360");assert.equal(await result.count(),0);
+    await sample.fill("-1");assert.equal(await page.getByRole("button",{name:"Validate whole prepared effect",exact:true}).isDisabled(),true);
+    assert.deepEqual(await page.evaluate(()=>window.localCalls.map(p=>[p.op,p.sample_elapsed??null])),[["effect_template_review",null],["effect_template_review",300]]);
     await page.close();
   });
   await test("native HA simulation uses only isolated command route",async()=>{

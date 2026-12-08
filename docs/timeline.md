@@ -51,4 +51,64 @@ Preview only releases virtual leases. No new hardware evidence.
 
 The existing panel opens an explicitly inactive candidate JSON in browser memory. A selected candidate must have a complete unique participant list, exact current primary registry identities, complete explicit track masks, restore policy and physical_admission=false. No partial filtering or implicit variant selection. The original effect-template review validates the remapped complete definition and exact duration before replacing the existing editor; no start, save, HA scene write or scheduler. Review the zone and save explicitly using the original library actions. Registry ID takes precedence over an old entity name; an unresolved stable ID never falls back to another entity. The original compatibility/preflight, lease, manual handover and stop contracts remain authoritative. Private file content never enters repository fixtures. The existing scene draft preparation also accepts already prepared unbound original/target matrices with unchanged original evidence.
 
-Receiver transfer includes the exact qualified local candidate parser and document-replacement/selection fixes. Native simulation-specific 104-clip persistence and restart regressions remain on the donor until the separate simulation transfer. No owner composition or physical admission; performance NOT_MEASURED.
+Receiver transfer includes the exact qualified local candidate parser and document-replacement/selection fixes. The native simulation-specific 104-clip persistence and restart paths were subsequently reconciled; both current routes retain the shared simulation implementation and regression suite. No owner composition or physical admission; performance NOT_MEASURED.
+
+## Inactive source clock review
+
+When a local candidate provides `art_direction.suggested_wall_clock_start`,
+the import dialog derives each original marker and nominal end at the explicit
+source offset, checking real calendar dates, strict marker order, bounds,
+clock-labelled marker agreement and one-shot auto-end RESTORE. A missing
+suggestion is not guessed; invalid or already-bound suggestions are marked
+blocked. This is purely browser-local source arithmetic, not an engine clock
+check or an installed schedule. The candidate effect alone follows the original
+engine review path; art metadata is not sent. Editing the staged timeline does
+not change the original source clock report. No tolerance or occurrence ID is
+chosen, and no physical admission or optical timing is implied. Fixed offset
+arithmetic does not model timezone transitions; validate the actual local clock
+and zone before separately authorized use. Original browser regression covers
+positive marker and end arithmetic, disagreement, impossible date, looping
+candidate, selection changes and zero network commands during clock review.
+
+## Unsaved timeline frame rehearsal
+
+An optional elapsed-seconds sample on the existing effect-template review
+renders the exact unsaved definition with the original engine. It shares the
+saved-scene nominal/calibrated row projection, with ordered device positions
+only; spatial paths and audio timelines need separate review. Invalid or
+out-of-duration samples are refused. No session, transport read/write,
+occurrence receipt or library change. One explicit sample per request, no
+polling or automatic playback. The UI invalidates the report on edits,
+selection, sample time or library/engine change. Review of a single frame is
+not a whole-show optical, safety or transport qualification. Original tests
+exercise pre-cue, cue boundaries, end, invalid values and zero device I/O.
+
+## Owner-local full candidate render audit
+
+The existing native decoder and renderer can review all variants of an inactive
+local JSON or explicit ZIP member without constructing a runtime, transport or
+library. From an independently verified source checkout or sealed engine image
+with its existing dependencies, use:
+
+```sh
+python -B -m engine.lightcadence_engine.timeline_review /absolute/local/candidates.json --sha256 FULL_INPUT_SHA256
+```
+
+Optional `--member` selects a ZIP member, never extracts files. Optional
+`--reference /absolute/local/reference.zip --reference-member EXACT_MEMBER --reference-sha256 FULL_REFERENCE_SHA256`
+uses the existing verified synthetic reference reader; all three options must
+be supplied together. Unresolved or stable real registry IDs are not rebound
+by name; related aliases are not participants. Without a reference the audit
+checks source keys only. It samples each device at its clip/fade/keyframe and
+marker boundaries, neighboring points and interval midpoints, converting beat
+positions using the native tempo map. It prints only variant ordinals, counts,
+nominal aggregate brightness, digests and pass/block status. A failed variant
+is never omitted or silently reduced. No files written, no physical output,
+no optical evidence, no calibration or live audio, no exhaustive continuous-time
+safety guarantee. The browser source-clock review now refuses beat-based
+markers rather than confusing beats with elapsed seconds. Synthetic tests only;
+actual private candidate bytes remain owner-local. Performance NOT_MEASURED.
+
+## Qualified source transfer, 8 December 2026
+
+Donor CHAT 5ba807a5db5ea5d952b3a2130a1bd77145e09dd8: exact push 48115103825, all 16 engine-core steps passed, 231 engine and 28 browser tests, zero artifacts. Receiver AGENT parent e45ab87585ca3cc897e662a166254e0bb50a16c3: exact push 48099066541 passed. Transfer 17 explicit compatible donor blobs; each existing receiver file matches the previously reconciled CHAT baseline e22b67acfadddf59f6c6c53a21ad09f87e247682, and both added files were absent on both baseline and receiver. Keep receiver-specific calibration, HA action, deployment and quota documentation and native HA runtime assertions unchanged; retain receiver timeline provenance and append three qualified review sections. Receiver exact CI still required; no physical acceptance, private input, new task, release or installation. Independent second review and physical performance remain OPEN / NOT_MEASURED.

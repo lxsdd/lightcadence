@@ -1,6 +1,7 @@
 """Original coordinator and SessionManager regressions; no device or network I/O."""
 import asyncio
 import unittest
+from unittest.mock import patch
 
 from engine.lightcadence_engine.effects import Effect, EffectKind, LightTarget
 from engine.lightcadence_engine.output import DeviceOutput, OutputCoordinator, TransportMetrics
@@ -69,6 +70,49 @@ class OutputTests(unittest.IsolatedAsyncioTestCase):
         await self.output.drain()
         self.assertEqual([f.target_time for f in self.a.frames], [101, 104])
         self.assertEqual(self.output.status["a"].outcome, "submitted_unverified")
+
+    async def test_scaled_fleet_hot_path_avoids_full_session_snapshots(self):
+        for n in (15,32,64,128):
+            with self.subTest(devices=n):
+                self.manager = SessionManager(lambda:self.at)
+                ids = [f"virtual-{i}" for i in range(n)]
+                adapters = {d:RecordingAdapter() for d in ids}
+                self.output = OutputCoordinator(self.manager,{
+                    d:DeviceOutput(adapter,0) for d,adapter in adapters.items()},lambda:self.at)
+                session = self.start("fleet",ids,StopPolicy.HOLD)
+                # Instrument the actual public snapshot function, without
+                # replacing the real manager, renderer or coordinator.
+                with patch.object(self.manager,"snapshot",wraps=self.manager.snapshot) as snapshots:
+                    for tick in range(3):
+                        self.tick(session,self.at+1)
+                        await self.output.drain()
+                    self.assertEqual(snapshots.call_count,0)
+                for d in ids:
+                    self.assertEqual(len(adapters[d].frames),3)
+                    self.assertEqual(self.output.metrics()[d]["submitted"],3)
+                current = await self.output.stop(session.id,session.revision)
+                self.assertEqual(current.phase,Phase.STOPPED)
+                self.assertTrue(all(self.manager.running_output_epoch(d) is None for d in ids))
+                self.assertTrue(all(self.manager.owner(d) is None for d in ids))
+
+    async def test_preparation_generation_change_never_submits_stale_frame(self):
+        entered,release = asyncio.Event(),asyncio.Event()
+        async def prepare():
+            entered.set()
+            await release.wait()
+        self.output.devices["a"] = DeviceOutput(self.a,0,prepare=prepare)
+        session = self.start("show",["a"],StopPolicy.HOLD)
+        self.tick(session,101)
+        await entered.wait()
+        stopped = asyncio.create_task(self.output.stop(session.id,session.revision))
+        await asyncio.sleep(0)
+        self.assertIsNone(self.manager.running_output_epoch("a"))
+        release.set()
+        self.assertEqual((await stopped).phase,Phase.STOPPED)
+        await self.output.drain()
+        self.assertEqual(self.a.frames,[])
+        self.assertIsNone(self.manager.owner("a"))
+        self.assertIsNone(self.manager.peek_latest("a"))
 
     async def test_preparation_does_not_shorten_actual_submission_interval(self):
         async def prepare():
@@ -399,6 +443,29 @@ class TransportWindowTests(unittest.TestCase):
         self.assertEqual(s['jitter_p99_ms'],0)
         self.assertNotIn('_samples',s)
         json.dumps(s, allow_nan=False)
+
+    def test_percentile_cache_only_invalidates_on_submission(self):
+        import builtins
+        m=TransportMetrics()
+        with patch("engine.lightcadence_engine.output.sorted",wraps=builtins.sorted,create=True) as sort:
+            for i in range(256):
+                m.record_submission(i/1000,0.)
+            first=m.snapshot()
+            self.assertEqual(sort.call_count,3)
+            first["latency_p95_ms"]=-1
+            for _ in range(20):
+                m.errors+=1
+                current=m.snapshot()
+                self.assertNotEqual(current["latency_p95_ms"],-1)
+            self.assertEqual(sort.call_count,3)
+            self.assertEqual(current["errors"],20)
+            m.record_submission(1.,.5)
+            latest=m.snapshot()
+            self.assertEqual(sort.call_count,6)
+            self.assertEqual(latest["sample_count"],256)
+            self.assertEqual(latest["submitted"],257)
+            self.assertEqual(latest["max_latency_ms"],1000.)
+            self.assertNotIn("_percentiles",latest)
 
     def test_percentile_rank_not_lifetime_max(self):
         m=TransportMetrics()

@@ -15,6 +15,19 @@ from typing import Awaitable, Callable, Protocol
 from .sessions import Frame, Phase, SessionManager, SessionSnapshot, StaleRevision, StopIntent
 
 
+class CapacityDeferred(OSError):
+    """Known local time-based refusal before any wire attempt.
+
+    Not a peer failure, reconnect request or permission to replay a frame.
+    Only adapters with a definite local capacity deadline may raise this.
+    """
+    def __init__(self, message, not_before):
+        if type(not_before) not in (int,float) or not isfinite(not_before):
+            raise ValueError("finite local capacity deadline required")
+        super().__init__(message)
+        self.not_before = not_before
+
+
 class Adapter(Protocol):
     async def send_frame(self, frame: Frame) -> bool | None:
         """False for native duplicate suppression; True/None for submission.
@@ -37,6 +50,9 @@ class DeviceOutput:
     # True only when this acquired transport can no longer submit without
     # explicit re-admission; a temporary capacity denial is not terminal.
     terminal: Callable[[], bool] | None = None
+    # Optional independent monotonic session-maintenance deadline. No I/O
+    # in this hook; actual maintenance remains under the output worker lock.
+    maintenance_deadline: Callable[[], float | None] | None = None
 
     def __post_init__(self):
         if (isinstance(self.interval, bool) or
@@ -49,6 +65,8 @@ class DeviceOutput:
             raise ValueError("invalid output release hook")
         if self.terminal is not None and not callable(self.terminal):
             raise ValueError("invalid terminal transport hook")
+        if self.maintenance_deadline is not None and (not callable(self.maintenance_deadline) or self.prepare is None):
+            raise ValueError("maintenance deadline requires a preparation hook")
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +82,7 @@ class TransportMetrics:
     submitted: int = 0
     deduplicated: int = 0
     safety_blocked: int = 0
+    capacity_deferred: int = 0
     errors: int = 0
     prepare_errors: int = 0
     stop_unconfirmed: int = 0
@@ -73,15 +92,21 @@ class TransportMetrics:
     last_jitter_ms: float | None = None
     last_queue_age_ms: float | None = None
     _samples: deque = field(default_factory=lambda: deque(maxlen=256), repr=False)
+    _percentiles: dict | None = field(default=None, init=False, repr=False)
 
     def snapshot(self):
         result = {f.name: getattr(self, f.name) for f in fields(self) if not f.name.startswith("_")}
         result["sample_count"] = len(self._samples)
         result["sample_capacity"] = self._samples.maxlen
-        for name, index in (("latency", 0), ("queue_age", 1), ("jitter", 2)):
-            values = sorted(row[index] for row in self._samples if row[index] is not None)
-            for percentile in (50, 95, 99):
-                result[f"{name}_p{percentile}_ms"] = values[ceil(len(values) * percentile / 100) - 1] if values else None
+        if self._percentiles is None:
+            self._percentiles = {}
+            for name, index in (("latency", 0), ("queue_age", 1), ("jitter", 2)):
+                values = sorted(row[index] for row in self._samples if row[index] is not None)
+                for percentile in (50, 95, 99):
+                    self._percentiles[f"{name}_p{percentile}_ms"] = values[ceil(len(values) * percentile / 100) - 1] if values else None
+        # Return a fresh public mapping. Only the sample-derived percentiles
+        # are cached; errors, counters and mailbox state are always current.
+        result.update(self._percentiles)
         return result
 
     def record_submission(self, elapsed, age):
@@ -92,6 +117,7 @@ class TransportMetrics:
         self.max_latency_ms = max(latency, self.max_latency_ms or 0.)
         self.last_queue_age_ms = age * 1000
         self._samples.append((latency, self.last_queue_age_ms, self.last_jitter_ms))
+        self._percentiles = None
         self.submitted += 1
 
 
@@ -112,6 +138,7 @@ class OutputCoordinator:
         self._locks = {device: asyncio.Lock() for device in self.devices}
         self._workers: dict[str, asyncio.Task] = {}
         self._next_due: dict[str, float] = {}
+        self._capacity_until: dict[str, float] = {}
         self._handover: set[str] = set()
         self._release_failed: set[str] = set()
         self._terminal_owners: dict[str,str] = {}
@@ -121,7 +148,9 @@ class OutputCoordinator:
 
     def metrics(self):
         """Bounded process-local transport counters, not optical feedback."""
+        now = self.clock()
         return {device: {**metrics.snapshot(), **self.manager.mailbox_metrics(device),
+                         "local_capacity_wait_seconds": max(0., self._capacity_until.get(device,now)-now),
                          "in_flight": int(device in self._workers),
                          "terminal_fenced": (device in self._terminal_owners and
                              self._terminal_owners[device]==self.manager.owner(device))}
@@ -131,19 +160,27 @@ class OutputCoordinator:
         """Schedule eligible outputs without waiting for any slow adapter."""
         now = self.clock()
         for device in self.devices:
-            owner = self.manager.owner(device)
-            if (owner is None or self.manager.snapshot(owner).phase is not Phase.RUNNING
-                    or device in self._handover or device in self._release_failed
+            if (device in self._handover or device in self._release_failed
                     or device in self._workers or self._locks[device].locked()):
                 continue
+            epoch = self.manager.running_output_epoch(device)
+            if epoch is None:
+                continue
+            owner, _generation = epoch
             if self._terminal_owners.get(device)==owner:
                 # The same failed acquisition cannot be recovered by render
                 # ticks, seek, new generation, or a fresh mailbox value.
                 self.manager.discard_latest(device)
                 continue
-            if now < self._next_due.get(device, float("-inf")):
-                continue
-            if self.devices[device].prepare is None and self.manager.peek_latest(device) is None:
+            profile = self.devices[device]
+            frame_due = now >= self._next_due.get(device, float("-inf"))
+            has_frame = self.manager.peek_latest(device) is not None
+            if profile.maintenance_deadline is not None:
+                deadline = profile.maintenance_deadline()
+                maintenance_due = deadline is not None and now >= deadline
+                if not maintenance_due and not (frame_due and has_frame):
+                    continue
+            elif not frame_due or (profile.prepare is None and not has_frame):
                 continue
             task = asyncio.create_task(self._send(device))
             self._workers[device] = task
@@ -166,50 +203,60 @@ class OutputCoordinator:
         async with self._locks[device]:
             if device in self._handover or device in self._release_failed:
                 return
-            owner = self.manager.owner(device)
-            if owner is None:
+            before = self.manager.running_output_epoch(device)
+            if before is None:
                 return
-            before = self.manager.snapshot(owner)
-            if before.phase is not Phase.RUNNING:
-                return
+            owner, generation = before
             profile = self.devices[device]
-            self._next_due[device] = self.clock() + profile.interval
+            frame_deadline = self._next_due.get(device, float("-inf"))
+            # A maintenance-only operation does not move the color cadence.
+            if profile.maintenance_deadline is None:
+                self._next_due[device] = self.clock() + profile.interval
             if profile.prepare is not None:
                 try:
                     await profile.prepare()
                 except Exception:
                     self._metrics[device].prepare_errors += 1
                     self._fence_terminal(device,owner,profile)
-                    if self.manager.owner(device) == owner:
-                        current = self.manager.snapshot(owner)
-                        if current.phase is Phase.RUNNING and current.generation == before.generation:
-                            # A failed handshake cannot authorize replay of its waiting frame.
-                            self.manager.discard_latest(device)
-                            self.status[device] = OutputStatus(
-                                owner, before.generation, "transport_error")
+                    if self.manager.running_output_epoch(device) == before:
+                        # A failed handshake cannot authorize replay of its waiting frame.
+                        self.manager.discard_latest(device)
+                        self.status[device] = OutputStatus(
+                            owner, generation, "transport_error")
                     return
             # Preparation may await network I/O. Revalidate ownership, phase
             # and handover before consuming the newest frame, never replay
             # a frame captured before the handshake.
-            if device in self._handover or self.manager.owner(device) != owner:
+            if device in self._handover or self.manager.running_output_epoch(device) != before:
                 return
-            current = self.manager.snapshot(owner)
-            if current.phase is not Phase.RUNNING or current.generation != before.generation:
+            if profile.maintenance_deadline is not None and self.clock() < frame_deadline:
                 return
             frame = self.manager.take_latest(device)
             if frame is None or not self.manager.frame_is_current(frame):
                 return
+            if profile.maintenance_deadline is not None:
+                self._next_due[device] = self.clock() + profile.interval
             if self.frame_allowed is not None and not self.frame_allowed(device, frame.target):
                 self._metrics[device].safety_blocked += 1
                 self.status[device] = OutputStatus(frame.session_id, frame.generation,
                                                    "safety_blocked", frame.sequence)
                 return
+            self._capacity_until.pop(device,None)
             started = self.clock()
             # Preparation may have consumed the entire interval (e.g. UDP
             # renewal). Pace from the actual submission, not the preflight.
             self._next_due[device] = started + profile.interval
             try:
                 submitted = await profile.adapter.send_frame(frame)
+            except CapacityDeferred as exc:
+                # The attempted frame was consumed but no wire write occurred.
+                # No sleeping worker, retry queue, or automatic reconnect.
+                # Subsequent renders may replace the mailbox until capacity
+                # is next possible. All original budget checks run again.
+                self._metrics[device].capacity_deferred += 1
+                self._capacity_until[device] = exc.not_before
+                self._next_due[device] = max(self._next_due[device],exc.not_before)
+                outcome = "capacity_deferred"
             except Exception:
                 self._metrics[device].errors += 1
                 self._fence_terminal(device,owner,profile)
@@ -223,11 +270,9 @@ class OutputCoordinator:
                         max(0., self.clock() - started), max(0., started - frame.target_time))
                     outcome = "submitted_unverified"
             # An old completed send must not become current-session telemetry.
-            if self.manager.owner(device) == frame.session_id:
-                snapshot = self.manager.snapshot(frame.session_id)
-                if snapshot.generation == frame.generation:
-                    self.status[device] = OutputStatus(
-                        frame.session_id, frame.generation, outcome, frame.sequence)
+            if self.manager.running_output_epoch(device) == (frame.session_id, frame.generation):
+                self.status[device] = OutputStatus(
+                    frame.session_id, frame.generation, outcome, frame.sequence)
 
     async def drain(self) -> None:
         """Wait for currently scheduled work, without cancelling device I/O."""
@@ -298,6 +343,7 @@ class OutputCoordinator:
         self._release_failed.discard(device)
         self._terminal_owners.pop(device,None)
         self._next_due.pop(device, None)
+        self._capacity_until.pop(device,None)
         return True
 
     async def _stop_device(self, session_id, device, intent):

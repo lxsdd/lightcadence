@@ -142,6 +142,47 @@ class ChromaTests(unittest.IsolatedAsyncioTestCase):
                                    lambda: self.at)
         return manager, session, output
 
+    async def test_renewal_deadline_independent_of_color_interval_and_empty_mailbox(self):
+        await self.acquire()
+        manager, session, output = self.coordinated()
+        output.devices["lamp"] = self.adapter.output_profile(20.)
+        manager.render(session.id)
+        output.pump()
+        await output.drain()
+        first, _ = await self.receive()
+        self.assertEqual(first["method"], "set_scene")
+        # No render and no mailbox: renewal is still due at second eight.
+        for at in (108.,116.):
+            self.at = at
+            output.pump()
+            keep, addr = await self.receive()
+            self.assertEqual(keep["method"],"udp_sess_keep_alive")
+            manager.render(session.id)
+            self.reply(addr, {"id":keep["id"],"token":TOKEN})
+            await output.drain()
+            self.assertTrue(self.adapter.ready)
+            self.assertEqual(output.metrics()["lamp"]["submitted"],1)
+            self.assertEqual(output.metrics()["lamp"]["queued"],1)
+            with self.assertRaises(TimeoutError):
+                async with asyncio.timeout(.02):
+                    await self.receive()
+        self.at = 120.
+        manager.render(session.id)
+        output.pump()
+        await output.drain()
+        final,_ = await self.receive()
+        self.assertEqual(final["method"],"set_scene")
+        self.assertEqual(final["params"],scene_parameters(session.effect.render(20.,0)))
+        self.assertEqual(output.status["lamp"].sequence,4)
+        self.assertEqual(output.metrics()["lamp"]["submitted"],2)
+        self.assertEqual((await output.stop(session.id,session.revision)).phase,Phase.STOPPED)
+        self.at = 124.
+        output.pump()
+        await output.drain()
+        with self.assertRaises(TimeoutError):
+            async with asyncio.timeout(.02):
+                await self.receive()
+
     async def test_automatic_renewal_uses_latest_frame_after_handshake(self):
         await self.acquire()
         manager, session, output = self.coordinated()

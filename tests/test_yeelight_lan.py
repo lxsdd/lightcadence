@@ -6,7 +6,7 @@ import unittest
 from engine.lightcadence_engine.enrollment import ChromaProfile
 from engine.lightcadence_engine.yeelight_lan import (
     LanBinding, LanStateError, YeelightLanStatePort, compose_lan_candidate,
-    _decode, YeelightTcpOutput, NativeCommandBudget, NativeQuotaError,
+    _decode, YeelightTcpOutput, NativeCommandBudget, NativeQuotaError, LocalQuotaDeferred,
 )
 
 
@@ -503,14 +503,73 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIs(await adapter.send_frame(frame), False)
             self.assertEqual(len(self.commands), 60)
             now[0] = 59.
-            with self.assertRaises(LanStateError):
+            with self.assertRaises(LocalQuotaDeferred) as caught:
                 await adapter.send_frame(a)
+            self.assertEqual(caught.exception.not_before,60.)
             self.assertEqual(len(self.commands), 60)
             now[0] = 60.
             await adapter.send_frame(a)
             self.assertEqual(len(self.commands), 61)
         finally:
             adapter.close()
+
+    async def test_rolling_capacity_defers_coordinator_without_replay_or_reconnect(self):
+        from dataclasses import replace
+        from types import SimpleNamespace
+        from engine.lightcadence_engine.effects import Effect, EffectKind, LightTarget
+        from engine.lightcadence_engine.sessions import SessionManager, DeviceState, StopPolicy, Phase
+        from engine.lightcadence_engine.output import OutputCoordinator, DeviceOutput
+        for reserve,count in ((80,59),(0,60)):
+            with self.subTest(reserve=reserve):
+                binding=replace(self.tcp_binding(),external_reserve_per_minute=reserve)
+                now=[0.]
+                authority=YeelightLanStatePort([binding],timeout=.5,clock=lambda:now[0])
+                adapter=YeelightTcpOutput(binding.profile,authority,lambda:now[0])
+                device=binding.profile.device_id
+                colors=[(1,0,0),(0,0,1)]
+                before=len(self.commands)
+                try:
+                    await adapter.acquire()
+                    connection=adapter.connection
+                    for i in range(count):
+                        self.assertTrue(await adapter.send_frame(SimpleNamespace(
+                            device_id=device,target=LightTarget(*colors[i%2],.5))))
+                    self.assertEqual(len(self.commands)-before,count)
+                    manager=SessionManager(lambda:now[0])
+                    output=OutputCoordinator(manager,{device:DeviceOutput(
+                        adapter,1.,prepare=adapter.maintain,release=adapter.close,
+                        terminal=adapter.terminal_failure)},lambda:now[0])
+                    session=manager.start("test","zone",{device:DeviceState(True,LightTarget(1,0,0,.5))},
+                        Effect(EffectKind.STATIC,color=colors[count%2],brightness=.5),StopPolicy.HOLD)
+                    def tick(at):
+                        now[0]=at
+                        manager.render(session.id,at)
+                        output.pump()
+                    tick(1.)
+                    await output.drain()
+                    self.assertEqual(output.status[device].outcome,"capacity_deferred")
+                    self.assertEqual(output.metrics()[device]["local_capacity_wait_seconds"],59.)
+                    for i in range(2,60):
+                        tick(float(i))
+                        await output.drain()
+                    self.assertEqual(len(self.commands)-before,count)
+                    self.assertEqual(output.metrics()[device]["capacity_deferred"],1)
+                    self.assertEqual(output.metrics()[device]["errors"],0)
+                    self.assertEqual(output.metrics()[device]["in_flight"],0)
+                    self.assertIs(adapter.connection,connection)
+                    # Latest new frame, not the rejected frame from second 1.
+                    tick(60.)
+                    latest=manager.peek_latest(device).sequence
+                    await output.drain()
+                    self.assertEqual(len(self.commands)-before,count+1)
+                    self.assertEqual(output.status[device].sequence,latest)
+                    self.assertEqual(output.status[device].outcome,"submitted_unverified")
+                    self.assertEqual(output.metrics()[device]["local_capacity_wait_seconds"],0.)
+                    self.assertIs(adapter.connection,connection)
+                    self.assertEqual((await output.stop(session.id,session.revision)).phase,Phase.STOPPED)
+                    self.assertIsNone(adapter.connection)
+                finally:
+                    adapter.close()
 
     async def test_shared_budget_counts_reads_frames_and_reserves_whole_transactions(self):
         from dataclasses import replace
@@ -527,8 +586,9 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
             for i in range(59):
                 self.assertTrue(await adapter.send_frame(frames[i%2]))
                 self.assertFalse(await adapter.send_frame(frames[i%2]))
-            with self.assertRaisesRegex(LanStateError,"aggregate"):
+            with self.assertRaisesRegex(LocalQuotaDeferred,"aggregate") as caught:
                 await adapter.send_frame(frames[1])
+            self.assertEqual(caught.exception.not_before,60.)
             self.assertFalse(adapter.connection.writer.is_closing())
             self.assertEqual(len(self.commands),59)
             for _ in range(3): await authority.read(binding.profile)
@@ -780,6 +840,25 @@ class RollingBudgetTests(unittest.TestCase):
         self.assertGreater(denials,0)
         self.assertEqual(budget.reserved,0)
         self.assertEqual(budget.rejected,denials)
+
+    def test_capacity_deadline_only_uses_committed_attempts(self):
+        now=[0.]
+        budget=NativeCommandBudget(80,lambda:now[0])
+        with budget.reserve(58) as consume:
+            for _ in range(58):
+                consume()
+        with budget.reserve(1):
+            with self.assertRaises(LanStateError) as caught:
+                budget.require(1,continuous=True)
+            self.assertNotIsInstance(caught.exception,LocalQuotaDeferred)
+        budget.require(1,continuous=True)
+        with budget.reserve(1,continuous=True) as consume:
+            consume()
+        with self.assertRaises(LocalQuotaDeferred) as caught:
+            budget.require(1,continuous=True)
+        self.assertEqual(caught.exception.not_before,60.)
+        now[0]=60.
+        budget.require(1,continuous=True)
 
     def test_reservation_releases_only_unused_capacity(self):
         budget=NativeCommandBudget(139,lambda:0.)

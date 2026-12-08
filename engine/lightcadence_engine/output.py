@@ -50,6 +50,9 @@ class DeviceOutput:
     # True only when this acquired transport can no longer submit without
     # explicit re-admission; a temporary capacity denial is not terminal.
     terminal: Callable[[], bool] | None = None
+    # Optional independent monotonic session-maintenance deadline. No I/O
+    # in this hook; actual maintenance remains under the output worker lock.
+    maintenance_deadline: Callable[[], float | None] | None = None
 
     def __post_init__(self):
         if (isinstance(self.interval, bool) or
@@ -62,6 +65,8 @@ class DeviceOutput:
             raise ValueError("invalid output release hook")
         if self.terminal is not None and not callable(self.terminal):
             raise ValueError("invalid terminal transport hook")
+        if self.maintenance_deadline is not None and (not callable(self.maintenance_deadline) or self.prepare is None):
+            raise ValueError("maintenance deadline requires a preparation hook")
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,9 +172,15 @@ class OutputCoordinator:
                 # ticks, seek, new generation, or a fresh mailbox value.
                 self.manager.discard_latest(device)
                 continue
-            if now < self._next_due.get(device, float("-inf")):
-                continue
-            if self.devices[device].prepare is None and self.manager.peek_latest(device) is None:
+            profile = self.devices[device]
+            frame_due = now >= self._next_due.get(device, float("-inf"))
+            has_frame = self.manager.peek_latest(device) is not None
+            if profile.maintenance_deadline is not None:
+                deadline = profile.maintenance_deadline()
+                maintenance_due = deadline is not None and now >= deadline
+                if not maintenance_due and not (frame_due and has_frame):
+                    continue
+            elif not frame_due or (profile.prepare is None and not has_frame):
                 continue
             task = asyncio.create_task(self._send(device))
             self._workers[device] = task
@@ -197,7 +208,10 @@ class OutputCoordinator:
                 return
             owner, generation = before
             profile = self.devices[device]
-            self._next_due[device] = self.clock() + profile.interval
+            frame_deadline = self._next_due.get(device, float("-inf"))
+            # A maintenance-only operation does not move the color cadence.
+            if profile.maintenance_deadline is None:
+                self._next_due[device] = self.clock() + profile.interval
             if profile.prepare is not None:
                 try:
                     await profile.prepare()
@@ -215,9 +229,13 @@ class OutputCoordinator:
             # a frame captured before the handshake.
             if device in self._handover or self.manager.running_output_epoch(device) != before:
                 return
+            if profile.maintenance_deadline is not None and self.clock() < frame_deadline:
+                return
             frame = self.manager.take_latest(device)
             if frame is None or not self.manager.frame_is_current(frame):
                 return
+            if profile.maintenance_deadline is not None:
+                self._next_due[device] = self.clock() + profile.interval
             if self.frame_allowed is not None and not self.frame_allowed(device, frame.target):
                 self._metrics[device].safety_blocked += 1
                 self.status[device] = OutputStatus(frame.session_id, frame.generation,

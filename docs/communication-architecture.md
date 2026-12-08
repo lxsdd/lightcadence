@@ -236,3 +236,22 @@ explicit release. Expected one local deferral instead of 59 failed send
 attempts in this fixture; 0 wire attempts in both versions during the wait.
 No device-wide or firmware lockup diagnosis; physical performance
 NOT_MEASURED. Independent second review and hardware acceptance OPEN.
+
+## Independent Chroma maintenance deadline
+
+Baseline 53edbb98175d0de49ad847ccc67a68c1014fcd9c, exact CI
+48109646624 (16/16, 227 engine tests, 28 browser tests, zero artifacts).
+Previously the coordinator gated Chroma renewal by the frame interval;
+a slower configured cadence could exceed the conservative session window.
+The original transport now exposes its existing renewal deadline as a
+read-only scheduling hint, including through the enrolled wrapper. The
+same coordinator worker may maintain a running owned session when color
+output is not yet due or no frame is queued. Maintenance cannot advance
+the color cadence or submit a frame early. The actual send still checks
+generation, mailbox and safety. Stop/handover drain the same worker;
+expiry and failed renewal remain terminal without reconnect or replay.
+No independent daemon, new wire protocol, changed expiry, or quota
+policy. Loopback regressions cover 20-second color cadence, 8-second
+renewal boundaries, empty mailbox, retained newest frame, stop and
+confirmed restoration through the enrolled path. Synthetic timing only;
+actual firmware behavior, optical timing and hardware acceptance OPEN.

@@ -174,10 +174,17 @@ class ProfiledChroma:
         check=getattr(self.transport,"terminal_failure",None)
         return callable(check) and check() is True
 
+    def maintenance_deadline(self):
+        if self._off_original is not None:
+            return None
+        return self.transport.maintenance_deadline()
+
     def output_profile(self, release=None):
+        deadline = getattr(self.transport, "maintenance_deadline", None)
         return DeviceOutput(self, self.profile.interval,
                             prepare=self.maintain, release=release or self.release,
-                            terminal=self.terminal_failure)
+                            terminal=self.terminal_failure,
+                            maintenance_deadline=self.maintenance_deadline if callable(deadline) else None)
 
 
 class PhysicalSessions:

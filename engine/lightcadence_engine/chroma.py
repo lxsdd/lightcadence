@@ -209,6 +209,15 @@ class ChromaV2Adapter:
         finally:
             self._busy = False
 
+    def maintenance_deadline(self):
+        """Read-only renewal deadline, independent of the authored frame rate."""
+        if self._busy:
+            return None
+        if not self.ready:
+            # Let the original maintenance path close and fence expiry.
+            return self.clock()
+        return self._expires - max(2.0, self.timeout)
+
     async def maintain(self):
         """Renew an already acquired session before its conservative expiry.
 
@@ -219,13 +228,14 @@ class ChromaV2Adapter:
         if not self.ready:
             self.close()
             raise ChromaError("session unavailable; explicit acquisition required")
-        if self.clock() >= self._expires - max(2.0, self.timeout):
+        if self.clock() >= self.maintenance_deadline():
             await self.renew()
 
     def output_profile(self, interval):
         """Bind the maintenance hook to the original output coordinator."""
         from .output import DeviceOutput
-        return DeviceOutput(self, interval, prepare=self.maintain, release=self.close, terminal=self.terminal_failure)
+        return DeviceOutput(self, interval, prepare=self.maintain, release=self.close,
+                            terminal=self.terminal_failure, maintenance_deadline=self.maintenance_deadline)
 
     async def send_frame(self, frame: Frame):
         if frame.device_id != self.device_id:

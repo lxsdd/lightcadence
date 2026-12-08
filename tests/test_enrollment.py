@@ -82,6 +82,44 @@ class EnrollmentTests(unittest.IsolatedAsyncioTestCase):
                              self.state, enabled=True)
         self.assertEqual(self.state.reads, [])
 
+    async def test_profiled_renewal_preserves_slow_color_cadence_and_restore(self):
+        at=[100.]
+        self.runtime=PhysicalSessions([replace(self.p,interval=20.)],self.state,
+                                      enabled=True,clock=lambda:at[0])
+        self.addCleanup(self.runtime._adapters["lamp"].transport.close)
+        session=await self.start()
+        self.runtime.tick()
+        await self.runtime.output.drain()
+        msg,_=await self.receive()
+        self.assertEqual(msg["method"],"set_scene")
+        for now in (108.,116.):
+            at[0]=now
+            self.runtime.tick()
+            keep,addr=await self.receive()
+            self.assertEqual(keep["method"],"udp_sess_keep_alive")
+            self.peer.sendto(json.dumps({"id":keep["id"],"token":"a"*32}).encode(),addr)
+            await self.runtime.output.drain()
+            self.assertEqual(self.runtime.output.metrics()["lamp"]["submitted"],1)
+            with self.assertRaises(TimeoutError):
+                async with asyncio.timeout(.02):
+                    await self.receive()
+        at[0]=120.
+        self.runtime.tick()
+        await self.runtime.output.drain()
+        msg,_=await self.receive()
+        self.assertEqual(msg["method"],"set_scene")
+        self.assertEqual(self.runtime.output.metrics()["lamp"]["submitted"],2)
+        self.state.states["lamp"]=CHANGED
+        self.assertEqual((await self.runtime.stop(session.id,session.revision)).phase,Phase.STOPPED)
+        self.assertEqual(self.state.writes,[("lamp",ORIGINAL)])
+        self.assertFalse(self.runtime._adapters["lamp"].transport.ready)
+        at[0]=124.
+        self.runtime.tick()
+        await self.runtime.output.drain()
+        with self.assertRaises(TimeoutError):
+            async with asyncio.timeout(.02):
+                await self.receive()
+
     async def test_capture_then_real_udp_and_confirmed_restore(self):
         session = await self.start()
         self.assertEqual(self.state.reads, ["lamp"])

@@ -126,6 +126,15 @@ def prepare_scene_draft(document, title):
     become an editable inactive draft. No invented measurements or identity
     binding. Original evidence and unrelated sections stay in the source.
     """
+    # Already prepared owner-local matrices reuse the exact inactive decoder.
+    # Do not accept pre-bound identities or authored scenes as import evidence.
+    if isinstance(document,dict) and set(document)==set(DRAFT_FIELDS):
+        value=deepcopy(document)
+        decode_scene_draft(value)
+        if value["source_schema"] not in SOURCE_SCHEMAS or any(r["binding"] is not None for r in value["devices"]):
+            raise ValueError("unbound imported scene evidence required")
+        value["name"]=string(title)
+        return value
     exact(document,("schema","status","devices","native_scenes","scene_matrix"))
     if (document["schema"] not in SOURCE_SCHEMAS or
             document["status"]!="LOCAL_PRIVATE_REVIEW_ONLY_NOT_LIBRARY_IMPORT"):

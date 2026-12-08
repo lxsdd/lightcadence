@@ -1,4 +1,4 @@
-import {LitElement, html, css} from "lit";
+import {LitElement, html, css, type PropertyValues} from "lit";
 
 type Leaf={kind:string;period_seconds:number;brightness:number;color:number[];width:number;kelvin?:number};
 type Key={time:number;value:number;curve:"linear"|"hold"|"smooth"};
@@ -13,7 +13,8 @@ export function validTiming(timing:Timing,duration:number){
 export type Track={name:string;clips:Clip[];devices?:string[]};
 
 class TimelineEditor extends LitElement {
-  static properties={tracks:{attribute:false},loop:{type:Boolean},locked:{type:Boolean},lamps:{attribute:false},timing:{attribute:false},selected:{state:true}};
+  static properties={documentRevision:{type:Number},tracks:{attribute:false},loop:{type:Boolean},locked:{type:Boolean},lamps:{attribute:false},timing:{attribute:false},selected:{state:true}};
+  declare documentRevision:number;
   declare tracks:Track[];
   declare timing:Timing;
   declare loop:boolean;
@@ -21,7 +22,16 @@ class TimelineEditor extends LitElement {
   declare selected:string;
   declare lamps:{id:string;name:string}[];
   private drag?:{pointer:number;bar:HTMLElement;tracks:Track[];i:number;j:number;x:number;start:number;duration:number;total:number;width:number;next:number};
-  constructor(){super();this.tracks=[];this.timing={};this.loop=true;this.locked=false;this.lamps=[];this.selected="";}
+  constructor(){super();this.documentRevision=0;this.tracks=[];this.timing={};this.loop=true;this.locked=false;this.lamps=[];this.selected="";}
+  protected willUpdate(changed:PropertyValues<this>){
+    if(changed.has("documentRevision")){
+      // A loaded scene or staged import is a different editing document, even
+      // when the same track/clip indices exist. Never carry the old inspector.
+      this.selected="";
+      const d=this.drag;this.drag=undefined;
+      if(d){d.bar.style.transform="";if(d.bar.hasPointerCapture(d.pointer))d.bar.releasePointerCapture(d.pointer);}
+    }
+  }
   private change(tracks:Track[],loop=this.loop){
     if(this.locked)return;
     this.dispatchEvent(new CustomEvent("timeline-change",{detail:{tracks,loop},bubbles:true,composed:true}));
@@ -75,6 +85,8 @@ class TimelineEditor extends LitElement {
     const unit=this.timing.tempo_map?"beat":"s";
     const hasTimingContent=this.tracks.some(t=>t.clips.length>0)||!!this.timing.markers?.length;
     const [i,j]=this.selected.split("/").map(Number),clip=this.selected?this.tracks[i]?.clips[j]:undefined;
+    // Dynamic options are inserted after the select value binding on first render.
+    // Bind option.selected too, so opening a saved non-default clip reflects its model.
     return html`<section aria-label="Timeline editor"><h3>Timeline Studio</h3><p>Tracks and clips mix bottom to top in list order. No output until explicit start. Drag within the ruler (0.1 ${unit} snap); numeric editing can extend the timeline. Effect periods remain in seconds.</p>
     <label>Timebase <select aria-label="Timeline timebase" .value=${this.timing.tempo_map?"beats":"seconds"} ?disabled=${this.locked||hasTimingContent} @change=${(e:Event)=>this.changeTiming((e.target as HTMLSelectElement).value==="beats"?{tempo_map:[{beat:0,bpm:120}]}:{})}><option value="seconds">Seconds</option><option value="beats">Musical beats</option></select></label>
     ${hasTimingContent?html`<p>Timebase is fixed while clips or markers exist to avoid reinterpreting authored timing.</p>`:""}
@@ -100,16 +112,16 @@ class TimelineEditor extends LitElement {
         <button aria-label=${"Remove track "+(ti+1)} ?disabled=${this.locked} @click=${()=>{this.edit(ts=>ts.splice(ti,1));this.selected="";}}>Remove track</button></div></article>`)}
     <button ?disabled=${this.locked} @click=${()=>this.edit(t=>t.push({name:"Track "+(t.length+1),clips:[]}))}>Add track</button>
     ${clip?html`<article><h3>Clip inspector · ${i+1}/${j+1}</h3>
-      <label>Clip effect <select aria-label="Clip effect" .value=${clip.layer.effect.kind} ?disabled=${this.locked} @change=${(e:Event)=>this.setClip(i,j,c=>{const leaf=c.layer.effect;leaf.kind=(e.target as HTMLSelectElement).value;if(leaf.kind==="white"){leaf.color=[1,1,1];leaf.kelvin=3000;}else delete leaf.kelvin;})}>${["static","white","rainbow","scanner","pulse","audio_spectrum"].map(k=>html`<option value=${k}>${k}</option>`)}</select></label>
+      <label>Clip effect <select aria-label="Clip effect" .value=${clip.layer.effect.kind} ?disabled=${this.locked} @change=${(e:Event)=>this.setClip(i,j,c=>{const leaf=c.layer.effect;leaf.kind=(e.target as HTMLSelectElement).value;if(leaf.kind==="white"){leaf.color=[1,1,1];leaf.kelvin=3000;}else delete leaf.kelvin;})}>${["static","white","rainbow","scanner","pulse","audio_spectrum"].map(k=>html`<option value=${k} .selected=${k===clip.layer.effect.kind}>${k}</option>`)}</select></label>
       ${(["start","duration","fade_in","fade_out"] as const).map(k=>html`<label>${k} (${unit}) <input aria-label=${"Clip "+k} type="number" step="any" min="0" .value=${String(clip[k])} ?disabled=${this.locked} @change=${(e:Event)=>this.setClip(i,j,c=>c[k]=(e.target as HTMLInputElement).valueAsNumber)}></label>`)}
       ${(["period_seconds","brightness","width"] as const).map(k=>html`<label>${k} <input aria-label=${"Clip "+k} type="number" step="any" .value=${String(clip.layer.effect[k])} ?disabled=${this.locked} @change=${(e:Event)=>this.setClip(i,j,c=>c.layer.effect[k]=(e.target as HTMLInputElement).valueAsNumber)}></label>`)}
       ${clip.layer.effect.kind==="white"?html`<label>White temperature (K) <input aria-label="Clip Kelvin" type="number" min="1700" max="6500" step="1" .value=${String(clip.layer.effect.kelvin)} ?disabled=${this.locked} @input=${(e:Event)=>this.setClip(i,j,c=>c.layer.effect.kelvin=(e.target as HTMLInputElement).valueAsNumber)}></label>`:html`<label>Colour <input aria-label="Clip colour" type="color" .value=${this.hex(clip.layer.effect.color)} ?disabled=${this.locked} @input=${(e:Event)=>this.setClip(i,j,c=>c.layer.effect.color=this.rgb((e.target as HTMLInputElement).value))}></label>`}
       <label>Opacity <input aria-label="Clip opacity" type="number" min="0" max="1" step="any" .value=${String(clip.layer.opacity)} ?disabled=${this.locked} @change=${(e:Event)=>this.setClip(i,j,c=>c.layer.opacity=(e.target as HTMLInputElement).valueAsNumber)}></label>
-      <label>Blend <select aria-label="Clip blend" .value=${clip.layer.blend} ?disabled=${this.locked} @change=${(e:Event)=>this.setClip(i,j,c=>c.layer.blend=(e.target as HTMLSelectElement).value as Clip["layer"]["blend"])}>${["over","add","max"].map(k=>html`<option value=${k}>${k}</option>`)}</select></label>
+      <label>Blend <select aria-label="Clip blend" .value=${clip.layer.blend} ?disabled=${this.locked} @change=${(e:Event)=>this.setClip(i,j,c=>c.layer.blend=(e.target as HTMLSelectElement).value as Clip["layer"]["blend"])}>${["over","add","max"].map(k=>html`<option value=${k} .selected=${k===clip.layer.blend}>${k}</option>`)}</select></label>
       <h3>Opacity keyframes</h3><p>Clip-local ${unit}; increasing times, outgoing curve.</p>
       ${clip.keyframes.map((k,ki)=>html`<div class="key"><label>Time <input aria-label=${"Key "+(ki+1)+" time"} type="number" min="0" step="any" .value=${String(k.time)} ?disabled=${this.locked} @change=${(e:Event)=>this.setClip(i,j,c=>c.keyframes[ki].time=(e.target as HTMLInputElement).valueAsNumber)}></label>
         <label>Value <input aria-label=${"Key "+(ki+1)+" value"} type="number" min="0" max="1" step="any" .value=${String(k.value)} ?disabled=${this.locked} @change=${(e:Event)=>this.setClip(i,j,c=>c.keyframes[ki].value=(e.target as HTMLInputElement).valueAsNumber)}></label>
-        <label>Curve <select aria-label=${"Key "+(ki+1)+" curve"} .value=${k.curve} ?disabled=${this.locked} @change=${(e:Event)=>this.setClip(i,j,c=>c.keyframes[ki].curve=(e.target as HTMLSelectElement).value as Key["curve"])}>${["linear","hold","smooth"].map(v=>html`<option value=${v}>${v}</option>`)}</select></label>
+        <label>Curve <select aria-label=${"Key "+(ki+1)+" curve"} .value=${k.curve} ?disabled=${this.locked} @change=${(e:Event)=>this.setClip(i,j,c=>c.keyframes[ki].curve=(e.target as HTMLSelectElement).value as Key["curve"])}>${["linear","hold","smooth"].map(v=>html`<option value=${v} .selected=${v===k.curve}>${v}</option>`)}</select></label>
         <button aria-label=${"Remove key "+(ki+1)} ?disabled=${this.locked} @click=${()=>this.setClip(i,j,c=>c.keyframes.splice(ki,1))}>Remove</button></div>`)}
       <div class="actions"><button ?disabled=${this.locked||(clip.keyframes.at(-1)?.time??-1)>=clip.duration} @click=${()=>this.setClip(i,j,c=>{const last=c.keyframes.at(-1)?.time;c.keyframes.push({time:last===undefined?0:Math.min(c.duration,last+1),value:1,curve:"linear"});})}>Add keyframe</button>
       <button ?disabled=${this.locked} @click=${()=>this.edit(ts=>{const c=structuredClone(ts[i].clips[j]);c.start+=c.duration;ts[i].clips.splice(j+1,0,c);this.selected=i+"/"+(j+1);})}>Duplicate clip after original</button>

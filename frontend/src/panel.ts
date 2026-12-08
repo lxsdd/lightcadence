@@ -8,6 +8,8 @@ import type {DraftValue,DraftRow,DraftReview,DraftSeed,SceneDraftCommand,LightCa
 import type {CalibrationCommand, CalibrationRow, CalibrationDraft, Projection, Coverage, CalibrationSelection} from "./calibration";
 import {validCalibrationGoal} from "./calibration";
 import {validTiming} from "./timeline";
+import {parseLocalCandidates,bindLocalCandidate} from "./local-candidates";
+import type {CandidateFile} from "./local-candidates";
 import type {Track,Timing} from "./timeline";
 import type {Plan,SpatialPath,SceneReview} from "./floorplan";
 
@@ -81,13 +83,17 @@ class LightCadencePanel extends LitElement {
   static properties = {
     hass:{attribute:false}, catalog:{state:true}, snapshot:{state:true}, chosen:{state:true},quotaReview:{state:true},quotaMessage:{state:true},maintenanceCancelId:{state:true},
     zone:{state:true}, effect:{state:true},effectKelvin:{state:true},layers:{state:true}, tracks:{state:true},timing:{state:true},timelineLoop:{state:true},timelineAutoEnd:{state:true}, audioSource:{state:true}, selectedZone:{state:true},spatialPath:{state:true},floorplanOpen:{state:true},selectedScene:{state:true},sceneName:{state:true}, period:{state:true}, brightness:{state:true},
-    effectTemplateReview:{state:true},draftSpatialReview:{state:true},savedReview:{state:true},reviewSource:{state:true},reviewElapsed:{state:true},floorSelection:{state:true}, calibrationOpen:{state:true}, calibrationProjection:{state:true}, nativeProjection:{state:true}, busy:{state:true}, status:{state:true}, online:{state:true}, stopPolicy:{state:true},
+    localCandidates:{state:true},localCandidateId:{state:true},localCandidateMessage:{state:true},effectTemplateReview:{state:true},draftSpatialReview:{state:true},savedReview:{state:true},reviewSource:{state:true},reviewElapsed:{state:true},floorSelection:{state:true}, calibrationOpen:{state:true}, calibrationProjection:{state:true}, nativeProjection:{state:true}, busy:{state:true}, status:{state:true}, online:{state:true}, stopPolicy:{state:true},
     nativeScenes:{state:true},nativeSelected:{state:true},nativeInspection:{state:true},nativeName:{state:true},manualDevice:{state:true}, manualColor:{state:true}, manualBrightness:{state:true}, manualKelvin:{state:true}, pendingManual:{state:true},
   };
   declare maintenanceCancelId?:string;
   declare quotaReview?:QuotaReview;
   declare quotaMessage:string;
   private quotaPending=false;
+  declare localCandidates?:CandidateFile;
+  declare localCandidateId:string;
+  declare localCandidateMessage:string;
+  private localFileGeneration=0;
   declare effectTemplateReview?:EffectTemplateReview;
   private effectTemplateKey="";
   declare savedReview?:SavedReview;
@@ -118,7 +124,8 @@ class LightCadencePanel extends LitElement {
   private timelineUndo:{tracks:Track[];timing:Timing;loop:boolean;autoEnd:boolean}[]=[];
   private timelineRedo:typeof this.timelineUndo=[];
   private timelineSnapshot(){return structuredClone({tracks:this.tracks,timing:this.timing,loop:this.timelineLoop,autoEnd:this.timelineAutoEnd});}
-  private resetTimelineHistory(){this.timelineUndo=[];this.timelineRedo=[];}
+  private timelineDocumentRevision=0;
+  private resetTimelineHistory(){this.timelineUndo=[];this.timelineRedo=[];this.timelineDocumentRevision++;}
   private editTimeline(fn:()=>void){const before=this.timelineSnapshot();fn();if(JSON.stringify(before)!==JSON.stringify(this.timelineSnapshot())){this.timelineUndo.push(before);if(this.timelineUndo.length>40)this.timelineUndo.shift();this.timelineRedo=[];this.requestUpdate();}}
   private timelineHistory(redo:boolean){if(this.busy||this.pendingStart||this.snapshot?.recovery_journal_fault)return;const from=redo?this.timelineRedo:this.timelineUndo,to=redo?this.timelineUndo:this.timelineRedo;const entry=from.pop();if(!entry)return;to.push(this.timelineSnapshot());this.tracks=entry.tracks;this.timing=entry.timing;this.timelineLoop=entry.loop;this.timelineAutoEnd=entry.autoEnd;this.requestUpdate();}
   declare audioSource:string;
@@ -178,7 +185,7 @@ class LightCadencePanel extends LitElement {
     this.selectedZone=zone?.id??"";this.loadedLibraryRevision=this.snapshot?.library?.revision??-1;
   }
   constructor() {
-    super(); this.quotaMessage="";this.reviewSource="native";this.reviewElapsed=0;this.calibrationOpen=false; this.nativeScenes=[];this.nativeSelected="";this.nativeName="";this.chosen=[]; this.zone=""; this.effect="rainbow"; this.effectKelvin=3000; this.layers=[];this.tracks=[];this.timing={};this.timelineLoop=true;this.timelineAutoEnd=false; this.audioSource=""; this.selectedZone="";this.spatialPath="";this.floorplanOpen=false;this.selectedScene="";this.sceneName=""; this.period=4;
+    super(); this.localCandidateId="";this.localCandidateMessage="";this.quotaMessage="";this.reviewSource="native";this.reviewElapsed=0;this.calibrationOpen=false; this.nativeScenes=[];this.nativeSelected="";this.nativeName="";this.chosen=[]; this.zone=""; this.effect="rainbow"; this.effectKelvin=3000; this.layers=[];this.tracks=[];this.timing={};this.timelineLoop=true;this.timelineAutoEnd=false; this.audioSource=""; this.selectedZone="";this.spatialPath="";this.floorplanOpen=false;this.selectedScene="";this.sceneName=""; this.period=4;
     this.brightness=1; this.stopPolicy="restore"; this.manualDevice=""; this.manualColor="#ffffff"; this.manualBrightness=50; this.manualKelvin=4000; this.busy=false; this.status="Connecting to local engine…"; this.online=false;
   }
   connectedCallback() {
@@ -385,7 +392,7 @@ class LightCadencePanel extends LitElement {
     return html`<details><summary>Import native HA scene</summary>
       <p>Read the saved targets, not current light states. Only complete supported RGB-on scenes can be copied; no activation or changes to HA scenes.</p>
       <button ?disabled=${locked} @click=${()=>this.nativeRequest("list")}>Load HA scenes</button>
-      <label>Native HA scene <select aria-label="Native HA scene" .value=${this.nativeSelected} ?disabled=${locked} @change=${(e:Event)=>{this.nativeSelected=(e.target as HTMLSelectElement).value;this.nativeInspection=undefined;this.nativeFence=undefined;this.nativeProjection=undefined;}}><option value="">Select a scene</option>${this.nativeScenes.map(s=>html`<option value=${s.id} ?disabled=${!s.native}>${s.name} · ${s.entity_id}${s.native?"":" (external definition unavailable)"}</option>`)}</select></label>
+      <label>Native HA scene <select aria-label="Native HA scene" .value=${this.nativeSelected} ?disabled=${locked} @change=${(e:Event)=>{this.nativeSelected=(e.target as HTMLSelectElement).value;this.nativeInspection=undefined;this.nativeFence=undefined;this.nativeProjection=undefined;}}><option value="" .selected=${this.nativeSelected===""}>Select a scene</option>${this.nativeScenes.map(s=>html`<option value=${s.id} .selected=${s.id===this.nativeSelected} ?disabled=${!s.native}>${s.name} · ${s.entity_id}${s.native?"":" (external definition unavailable)"}</option>`)}</select></label>
       <button ?disabled=${locked||!this.nativeSelected} @click=${()=>this.nativeRequest("inspect")}>Inspect saved targets</button>
       ${item?html`<article><h3>${item.name}</h3><p>${item.importable?"All targets supported":"Import blocked — unsupported targets"}</p>
         ${item.targets.map(t=>html`<div class="target"><span class="swatch" style=${"background:rgb("+t.rgb.join(",")+")"}></span><span>${this.name(t.device_id)} · ${Math.round(t.brightness/255*100)}%</span></div>`)}
@@ -432,6 +439,63 @@ class LightCadencePanel extends LitElement {
     return request&&r&&r.instance_id===request.instance_id&&r.revision===request.revision&&JSON.stringify(request)===this.effectTemplateKey?r:undefined;
   }
   private reviewEffectTemplate(){const request=this.effectTemplateRequest;if(request&&!this.busy&&!this.pendingStart&&!this.pendingManual)void this.send(request);}
+  private async readLocalCandidates(e:Event){
+    const file=(e.target as HTMLInputElement).files?.[0],generation=++this.localFileGeneration;
+    this.localCandidates=undefined;this.localCandidateId="";this.localCandidateMessage="";
+    if(!file)return;
+    try{
+      const data=parseLocalCandidates(await file.text());
+      if(generation!==this.localFileGeneration)return;
+      this.localCandidates=data;
+      this.localCandidateMessage=data.shows.length+" inactive candidates loaded locally. Select one explicit participant list.";
+    }catch(error){if(generation===this.localFileGeneration)this.localCandidateMessage=error instanceof Error?error.message:"Invalid candidate file";}
+  }
+  private get boundLocalCandidate(){return this.localCandidates?bindLocalCandidate(this.localCandidates,this.localCandidateId,this.controlLights):undefined;}
+  private async prepareLocalTimeline(){
+    const candidate=this.boundLocalCandidate,s=this.snapshot,lib=s?.library;
+    if(!candidate?.ready||!s||!lib||lib.fault||!this.hass||!this.entry||!this.online||this.busy||this.pendingStart||this.pendingManual)return;
+    const generation=this.localFileGeneration,id=this.localCandidateId,epoch=++this.epoch;
+    const payload:EffectTemplateCommand={op:"effect_template_review",instance_id:s.instance_id,revision:lib.revision,devices:candidate.devices,effect:candidate.effect};
+    this.busy=true;this.refreshing=false;this.localCandidateMessage="Validating exact candidate with the engine…";
+    try{
+      const physical=this.catalog?.physical_output_enabled===true;
+      const state=await this.hass.callWS<Snapshot>({type:physical?"lightcadence/physical":"lightcadence/preview",entry_id:this.entry,payload});
+      if(epoch!==this.epoch)return;
+      const review=state.effect_template_review;
+      const current=this.boundLocalCandidate;
+      if(generation!==this.localFileGeneration||id!==this.localCandidateId||!current?.ready||
+         JSON.stringify(current.devices)!==JSON.stringify(candidate.devices)||
+         state.instance_id!==s.instance_id||state.library?.revision!==lib.revision||
+         review?.instance_id!==s.instance_id||review.revision!==lib.revision||!review.valid||
+         review.audio_selection_required||review.duration_seconds!==candidate.show.duration_s){
+        this.localCandidateMessage="Candidate rejected or changed; editor unchanged. "+(review?.reason??"Check binding and duration.");
+        return;
+      }
+      this.accept(state);
+      const e=candidate.effect,ids=candidate.devices;
+      const zones=lib.zones.filter(z=>z.devices.length===ids.length&&z.devices.every((v,i)=>v===ids[i]));
+      this.chosen=[...ids];this.selectedZone=zones.length===1?zones[0].id:"";this.zone=zones.length===1?zones[0].name:candidate.show.name;
+      this.selectedScene="";this.sceneName=candidate.show.name;this.loadedLibraryRevision=lib.revision;this.spatialPath="";this.effect="timeline";
+      this.period=e.period_seconds;this.brightness=e.brightness;this.effectColor=[...e.color];this.effectWidth=e.width;this.audioSource="";
+      this.layers=[];this.tracks=structuredClone(e.tracks);this.timing={...(e.tempo_map?{tempo_map:structuredClone(e.tempo_map)}:{}),...(e.markers?{markers:structuredClone(e.markers)}:{})};
+      this.timelineLoop=e.loop;this.timelineAutoEnd=e.auto_end??false;this.stopPolicy="restore";this.resetTimelineHistory();
+      this.effectTemplateReview=review;this.effectTemplateKey=JSON.stringify(this.effectTemplateRequest);
+      this.localCandidateMessage=review.compatibility?.clear===false?"Inactive timeline staged; declared compatibility blocks physical output.":"Inactive timeline staged — no start or save. Review the exact zone and save explicitly.";
+    }catch(error){if(epoch===this.epoch)this.localCandidateMessage="Candidate preparation failed — editor unchanged. "+explain(error);}
+    finally{if(epoch===this.epoch){this.busy=false;void this.refresh();}}
+  }
+  private renderLocalCandidates(locked:boolean){
+    const c=this.boundLocalCandidate;
+    return html`<details><summary>Import local inactive timeline candidates</summary>
+      <p>Open a local review JSON. Choose one explicit participant list; exact registry matches are proposed, never filtered or automatically saved. Replace the editor only after engine validation.</p>
+      <label>Local timeline review JSON<input aria-label="Local timeline review JSON" type="file" accept=".json,application/json" ?disabled=${locked} @change=${(e:Event)=>void this.readLocalCandidates(e)}></label>
+      ${this.localCandidates?html`<label>Timeline candidate<select aria-label="Timeline candidate" .value=${this.localCandidateId} ?disabled=${locked} @change=${(e:Event)=>this.localCandidateId=(e.target as HTMLSelectElement).value}><option value="" .selected=${this.localCandidateId===""}>Select candidate explicitly</option>${this.localCandidates.shows.map(s=>html`<option value=${s.id} .selected=${s.id===this.localCandidateId}>${s.name} · ${s.devices.length} lights</option>`)}</select></label>`:nothing}
+      ${c?html`<p>${c.show.devices.length} lights · ${c.show.duration_s}s · ${c.show.effect.tracks.reduce((n,t)=>n+t.clips.length,0)} clips · ${c.show.loop?"Loop":"One-shot"} · Restore</p>
+        ${c.rows.map(r=>html`<p>${r.source.entity_id} → ${r.match?r.match.name+" · "+r.match.entity_id:"Unresolved or ambiguous — blocked"}</p>`)}
+        <button ?disabled=${locked||!c.ready} @click=${()=>void this.prepareLocalTimeline()}>Confirm exact matches and replace timeline editor</button>`:nothing}
+      ${this.localCandidateMessage?html`<p role="status">${this.localCandidateMessage}</p>`:nothing}
+    </details>`;
+  }
   private renderEffectTemplateReview(locked:boolean){
     const r=this.currentEffectTemplateReview;
     return html`<section aria-label="Prepared effect validation">
@@ -542,13 +606,13 @@ class LightCadencePanel extends LitElement {
         <div class="workspace">
           <section aria-labelledby="setup"><h2 id="setup">${physical?"New zone show":"New zone preview"}</h2>
             <label>Zone name <input aria-label="Zone name" title="Label for this independent preview session" .value=${this.zone} ?disabled=${formLocked} @input=${(e:Event)=>this.zone=(e.target as HTMLInputElement).value}></label>
-            <label>Effect <select aria-label="Effect" .value=${this.effect} ?disabled=${formLocked} @change=${(e:Event)=>this.effect=(e.target as HTMLSelectElement).value}>${Object.entries(descriptions).map(([key,title])=>html`<option value=${key}>${title}</option>`)}</select></label>
-            ${this.needsAudio()?html`<label>Audio source <select aria-label="Audio source" .value=${this.audioSource} ?disabled=${formLocked} @change=${(e:Event)=>this.audioSource=(e.target as HTMLSelectElement).value}><option value="">Select local PCM source</option>${sources.map(s=>html`<option value=${s.id}>${s.name} · ${s.status}</option>`)}</select></label><p>No audio is captured by this panel. ${simulated?"Use the standalone workbench local-file player above.":"Start an authorized local PCM sender or PulseAudio/PipeWire adapter first."}</p>`:html`<label>Period (seconds) <input type="number" step="any" .value=${String(this.period)} ?disabled=${formLocked} @input=${(e:Event)=>this.period=(e.target as HTMLInputElement).valueAsNumber}></label>`}
+            <label>Effect <select aria-label="Effect" .value=${this.effect} ?disabled=${formLocked} @change=${(e:Event)=>this.effect=(e.target as HTMLSelectElement).value}>${Object.entries(descriptions).map(([key,title])=>html`<option value=${key} .selected=${key===this.effect}>${title}</option>`)}</select></label>
+            ${this.needsAudio()?html`<label>Audio source <select aria-label="Audio source" .value=${this.audioSource} ?disabled=${formLocked} @change=${(e:Event)=>this.audioSource=(e.target as HTMLSelectElement).value}><option value="" .selected=${this.audioSource===""}>Select local PCM source</option>${sources.map(s=>html`<option value=${s.id} .selected=${s.id===this.audioSource}>${s.name} · ${s.status}</option>`)}</select></label><p>No audio is captured by this panel. ${simulated?"Use the standalone workbench local-file player above.":"Start an authorized local PCM sender or PulseAudio/PipeWire adapter first."}</p>`:html`<label>Period (seconds) <input type="number" step="any" .value=${String(this.period)} ?disabled=${formLocked} @input=${(e:Event)=>this.period=(e.target as HTMLInputElement).valueAsNumber}></label>`}
             ${this.effect==="white"?html`<label>White temperature (K) <input aria-label="White temperature (K)" type="number" min="1700" max="6500" step="1" .value=${String(this.effectKelvin)} ?disabled=${formLocked} @input=${(e:Event)=>this.effectKelvin=(e.target as HTMLInputElement).valueAsNumber}></label><p>Native Kelvin or measured RGB white projection; overlapping white and RGB targets on the same lamp are not supported.</p>`:nothing}
             ${this.effect==="static"?html`<label>Static colour <input type="color" .value=${this.layerHex(this.effectColor)} ?disabled=${formLocked} @input=${(e:Event)=>{this.effectColor=this.fromHex((e.target as HTMLInputElement).value);this.requestUpdate();}}></label>`:nothing}
             ${this.effect==="layered"?html`<section aria-label="Layer editor"><h3>Scene layers</h3><p>Bottom to top. One mixed light target per lamp. No changes until an explicit start or save.</p>
               ${this.layers.map((l,i)=>html`<article><h3>Layer ${i+1}</h3>
-                <label>Layer ${i+1} effect <select aria-label=${"Layer "+(i+1)+" effect"} .value=${l.effect.kind} ?disabled=${formLocked} @change=${(e:Event)=>this.setLeaf(i,{kind:(e.target as HTMLSelectElement).value})}>${Object.entries(descriptions).filter(([k])=>k!=="layered"&&k!=="timeline").map(([k,v])=>html`<option value=${k}>${v}</option>`)}</select></label>
+                <label>Layer ${i+1} effect <select aria-label=${"Layer "+(i+1)+" effect"} .value=${l.effect.kind} ?disabled=${formLocked} @change=${(e:Event)=>this.setLeaf(i,{kind:(e.target as HTMLSelectElement).value})}>${Object.entries(descriptions).filter(([k])=>k!=="layered"&&k!=="timeline").map(([k,v])=>html`<option value=${k} .selected=${k===l.effect.kind}>${v}</option>`)}</select></label>
                 ${l.effect.kind==="white"?html`<label>White temperature (K) <input aria-label=${"Layer "+(i+1)+" Kelvin"} type="number" min="1700" max="6500" step="1" .value=${String(l.effect.kelvin)} ?disabled=${formLocked} @input=${(e:Event)=>this.setLeaf(i,{kelvin:(e.target as HTMLInputElement).valueAsNumber})}></label>`:html`<label>Colour <input aria-label=${"Layer "+(i+1)+" colour"} type="color" .value=${this.layerHex(l.effect.color)} ?disabled=${formLocked} @input=${(e:Event)=>this.setLeaf(i,{color:this.fromHex((e.target as HTMLInputElement).value)})}></label>`}
                 <label>Period (s) <input aria-label=${"Layer "+(i+1)+" period"} type="number" step="any" .value=${String(l.effect.period_seconds)} ?disabled=${formLocked} @input=${(e:Event)=>this.setLeaf(i,{period_seconds:(e.target as HTMLInputElement).valueAsNumber})}></label>
             <label>Brightness <input type="range" min="0" max="1" step=".01" .value=${String(l.effect.brightness)} ?disabled=${formLocked} @input=${(e:Event)=>this.setLeaf(i,{brightness:(e.target as HTMLInputElement).valueAsNumber})}> ${Math.round(l.effect.brightness*100)}%</label>
@@ -561,14 +625,15 @@ class LightCadencePanel extends LitElement {
                 <button aria-label=${"Move layer "+(i+1)+" down"}  ?disabled=${formLocked||i===0} @click=${()=>this.moveLayer(i,-1)}>Move down</button> <button aria-label=${"Move layer "+(i+1)+" up"} ?disabled=${formLocked||i===this.layers.length-1} @click=${()=>this.moveLayer(i,1)}>Move up</button> <button aria-label=${"Remove layer "+(i+1)} ?disabled=${formLocked} @click=${()=>this.layers=this.layers.filter((_,j)=>i!==j)}>Remove</button>
               </article>`)}
               <button ?disabled=${formLocked} @click=${()=>this.addLayer()}>Add layer</button></section>`:nothing}
-            ${this.effect==="timeline"?html`<div><button ?disabled=${formLocked||!this.timelineUndo.length} @click=${()=>this.timelineHistory(false)}>Undo timeline edit</button> <button ?disabled=${formLocked||!this.timelineRedo.length} @click=${()=>this.timelineHistory(true)}>Redo timeline edit</button></div><lightcadence-timeline .timing=${this.timing} @timing-change=${(e:CustomEvent<Timing>)=>this.editTimeline(()=>this.timing=e.detail)} .tracks=${this.tracks} .loop=${this.timelineLoop} .locked=${formLocked} .lamps=${this.chosen.map(id=>({id,name:this.name(id)}))} @timeline-change=${(e:CustomEvent<{tracks:Track[];loop:boolean}>)=>this.editTimeline(()=>{this.tracks=e.detail.tracks;this.timelineLoop=e.detail.loop;if(this.timelineLoop)this.timelineAutoEnd=false;})}></lightcadence-timeline>${!this.timelineLoop?html`<label>End action <select aria-label="Timeline end action" .value=${this.timelineAutoEnd?"stop":"wait"} ?disabled=${formLocked} @change=${(e:Event)=>this.editTimeline(()=>this.timelineAutoEnd=(e.target as HTMLSelectElement).value==="stop")}><option value="wait">End dark, wait for explicit Stop</option><option value="stop">Automatically apply stop behaviour</option></select></label><p>${this.timelineAutoEnd?"At natural end, release using the selected stop behaviour. Unconfirmed device restoration requires explicit retry.":"Lamps remain reserved until Stop."}</p>`:nothing}`:nothing}
+            ${this.effect==="timeline"?html`<div><button ?disabled=${formLocked||!this.timelineUndo.length} @click=${()=>this.timelineHistory(false)}>Undo timeline edit</button> <button ?disabled=${formLocked||!this.timelineRedo.length} @click=${()=>this.timelineHistory(true)}>Redo timeline edit</button></div><lightcadence-timeline .documentRevision=${this.timelineDocumentRevision} .timing=${this.timing} @timing-change=${(e:CustomEvent<Timing>)=>this.editTimeline(()=>this.timing=e.detail)} .tracks=${this.tracks} .loop=${this.timelineLoop} .locked=${formLocked} .lamps=${this.chosen.map(id=>({id,name:this.name(id)}))} @timeline-change=${(e:CustomEvent<{tracks:Track[];loop:boolean}>)=>this.editTimeline(()=>{this.tracks=e.detail.tracks;this.timelineLoop=e.detail.loop;if(this.timelineLoop)this.timelineAutoEnd=false;})}></lightcadence-timeline>${!this.timelineLoop?html`<label>End action <select aria-label="Timeline end action" .value=${this.timelineAutoEnd?"stop":"wait"} ?disabled=${formLocked} @change=${(e:Event)=>this.editTimeline(()=>this.timelineAutoEnd=(e.target as HTMLSelectElement).value==="stop")}><option value="wait">End dark, wait for explicit Stop</option><option value="stop">Automatically apply stop behaviour</option></select></label><p>${this.timelineAutoEnd?"At natural end, release using the selected stop behaviour. Unconfirmed device restoration requires explicit retry.":"Lamps remain reserved until Stop."}</p>`:nothing}`:nothing}
             <label>Brightness <input type="range" min="0" max="1" step="0.01" .value=${String(this.brightness)} ?disabled=${formLocked} @input=${(e:Event)=>this.brightness=(e.target as HTMLInputElement).valueAsNumber}> <output>${Math.round(this.brightness*100)}%</output></label>
             ${physical?html`<label>Stop behaviour <select .value=${this.stopPolicy} ?disabled=${formLocked} @change=${(e:Event)=>this.stopPolicy=(e.target as HTMLSelectElement).value as StopPolicy}><option value="restore">Restore original state</option><option value="hold">Hold last state</option><option value="off">Turn off</option></select></label>`:nothing}
-            ${paths.length?html`<label>Spatial effect path <select aria-label="Spatial effect path" .value=${this.spatialPath} ?disabled=${formLocked} @change=${(e:Event)=>this.spatialPath=(e.target as HTMLSelectElement).value}><option value="">Ordered lamps</option>${paths.map(p=>html`<option value=${p.floorplan_id+"/"+p.path_id} ?disabled=${!p.positions}>${p.name}${p.positions?"":" · missing placements"}</option>`)}</select></label>`:nothing}
+            ${paths.length?html`<label>Spatial effect path <select aria-label="Spatial effect path" .value=${this.spatialPath} ?disabled=${formLocked} @change=${(e:Event)=>this.spatialPath=(e.target as HTMLSelectElement).value}><option value="" .selected=${this.spatialPath===""}>Ordered lamps</option>${paths.map(p=>html`<option value=${p.floorplan_id+"/"+p.path_id} .selected=${p.floorplan_id+"/"+p.path_id===this.spatialPath} ?disabled=${!p.positions}>${p.name}${p.positions?"":" · missing placements"}</option>`)}</select></label>`:nothing}
             ${(this.effect==="timeline"||this.effect==="layered")&&!this.validTargetMasks(this.chosen)?html`<p role="alert">Every selected lamp must be targeted by a layer or nonempty track. Remove targets outside this selection.</p>`:nothing}
             <h3>Lamps · ${this.chosen.length} selected</h3>
             ${this.relatedLights.size?html`<p>Related light entities are represented with their primary device on the floor, not as separate show targets.</p>`:nothing}
             ${this.controlLights.length?this.controlLights.map(l=>html`<label class="lamp"><input type="checkbox" .checked=${this.chosen.includes(l.id)} ?disabled=${formLocked||blocked.has(l.id)||(locked.has(l.id)&&!this.chosen.includes(l.id))} @change=${(e:Event)=>this.toggle(l.id,(e.target as HTMLInputElement).checked)}><span>${l.name}<small>${l.entity_id} · ${maintenanceBlocked.has(l.id)?"Maintenance reserved":blocked.has(l.id)?"Recovery required":locked.has(l.id)?(physical?"In show":"In preview"):l.available?"Available":"Unavailable in HA"}</small><small>${observationLabel(l)}</small>${l.transport?html`<small>${l.transport.kind==="tuya_v35"?"Tuya LAN 3.5":l.transport.kind==="yeelight_tcp"?"Normal Yeelight TCP":"Chroma V2 UDP"} · ${l.transport.interval_seconds}s cadence${l.transport.white_kelvin!==undefined?` · White only ${l.transport.white_kelvin} K`:""}</small>`:nothing}</span></label>`):html`<p>No registered lights available.</p>`}
+            ${lib?this.renderLocalCandidates(libraryLocked):nothing}
             ${lib?this.renderEffectTemplateReview(libraryLocked):nothing}
             <button class="primary" ?disabled=${!this.online||this.busy||fault||this.chosen.some(id=>blocked.has(id))||(!this.pendingStart&&(!this.zone.trim()||!this.chosen.length||this.chosen.some(id=>locked.has(id))||!(this.period>0)||!this.validWhite()||(this.needsAudio()&&!sources.some(s=>s.id===this.audioSource))||(this.effect==="layered"&&!this.validLayers())||(this.effect==="timeline"&&!this.validTimeline())))} @click=${()=>this.start()}>${this.pendingStart?"Retry same start":simulated?"Start simulated show":physical?"Start hardware test":"Start preview"}</button>
             ${this.pendingStart&&!this.busy?html`<button @click=${()=>{this.pendingStart=undefined;this.status="Start retry cleared; refresh server state before a new start.";void this.refresh(true);this.requestUpdate();}}>Clear retry</button>`:nothing}
@@ -576,11 +641,11 @@ class LightCadencePanel extends LitElement {
           <div class="right-stack">
           ${lib?html`<section aria-labelledby="library"><h2 id="library">Zones and scenes</h2>
             <p>${lib.fault?"Storage fault — editing disabled":lib.persistent?"Stored locally on engine":"Temporary library — configure local storage for persistence"}. Loading only fills the show controls.</p>
-            <label>Saved zone <select aria-label="Saved zone" .value=${this.selectedZone} ?disabled=${libraryLocked} @change=${(e:Event)=>{const id=(e.target as HTMLSelectElement).value;if(id)this.loadZone(id);else this.selectedZone="";}}><option value="">Select zone</option>${lib.zones.map(z=>html`<option value=${z.id}>${z.name} · ${z.devices.length} lamps</option>`)}</select></label>
+            <label>Saved zone <select aria-label="Saved zone" .value=${this.selectedZone} ?disabled=${libraryLocked} @change=${(e:Event)=>{const id=(e.target as HTMLSelectElement).value;if(id)this.loadZone(id);else this.selectedZone="";}}><option value="" .selected=${this.selectedZone===""}>Select zone</option>${lib.zones.map(z=>html`<option value=${z.id} .selected=${z.id===this.selectedZone}>${z.name} · ${z.devices.length} lamps</option>`)}</select></label>
             <button ?disabled=${libraryLocked||!validZone} @click=${()=>this.libraryWrite("zones",false,true)}>Save new zone</button>
             <button ?disabled=${libraryLocked||!validZone||!this.selectedZone} @click=${()=>this.libraryWrite("zones")}>Update zone</button>
             <button ?disabled=${libraryLocked||!this.selectedZone||lib.scenes.some(s=>s.zone_id===this.selectedZone)} @click=${()=>this.libraryWrite("zones",true)}>Delete zone</button>
-            <label>Saved scene <select aria-label="Saved scene" .value=${this.selectedScene} ?disabled=${libraryLocked} @change=${(e:Event)=>{const id=(e.target as HTMLSelectElement).value;if(id)this.loadScene(id);else this.selectedScene="";}}><option value="">Select scene</option>${lib.scenes.map(s=>html`<option value=${s.id}>${s.name}</option>`)}</select></label>
+            <label>Saved scene <select aria-label="Saved scene" .value=${this.selectedScene} ?disabled=${libraryLocked} @change=${(e:Event)=>{const id=(e.target as HTMLSelectElement).value;if(id)this.loadScene(id);else this.selectedScene="";}}><option value="" .selected=${this.selectedScene===""}>Select scene</option>${lib.scenes.map(s=>html`<option value=${s.id} .selected=${s.id===this.selectedScene}>${s.name}</option>`)}</select></label>
             <label>Scene name <input aria-label="Scene name" .value=${this.sceneName} ?disabled=${libraryLocked} @input=${(e:Event)=>this.sceneName=(e.target as HTMLInputElement).value}></label>
             <button ?disabled=${libraryLocked||!validScene} @click=${()=>this.libraryWrite("scenes",false,true)}>Save new scene</button>
             <button ?disabled=${libraryLocked||!validScene||!this.selectedScene} @click=${()=>this.libraryWrite("scenes")}>Update scene</button>
@@ -608,7 +673,7 @@ class LightCadencePanel extends LitElement {
         ${sources.length||this.needsAudio()?html`<section aria-labelledby="audio"><h2 id="audio">Audio analysis</h2><p>Local PCM · playback synchronization unverified</p>${sources.length?sources.map(s=>html`<article><h3>${s.name}</h3><p>${s.status==="live"?"Live":s.status==="lost"?"Source lost — fading to ambient":"Waiting for PCM"} · BPM ${s.bpm??"—"} · ${s.beat_count} onsets</p><p>${s.kind==="pulse_monitor"?"Digital monitor":s.kind==="pulse_microphone"?"Microphone":"PCM input"} · ${s.clock_mapping==="local_read_monotonic"?"Local read clock":"Arrival clock only"}${s.read_to_engine_seconds!=null?html` · Read-to-engine ${Math.round(s.read_to_engine_seconds*1000)} ms`:nothing}${s.transport_jitter_seconds!=null?html` · Transport jitter ${Math.round(s.transport_jitter_seconds*1000)} ms`:nothing}</p>${s.bands?.map((v,i)=>html`<label>${["Bass","Mid","Treble"][i]} <meter min="0" max="1" .value=${v}>${Math.round(v*100)}%</meter></label>`)}</article>`):html`<p>No local audio source connected.</p>`}</section>`:nothing}
         ${physical&&(fault||recovery.length)?html`<section aria-labelledby="recovery"><h2 id="recovery">Recovery required</h2><p>Interrupted shows are never restarted automatically. Check the actual lamp before choosing to keep its current state or explicitly restore its recorded original state. Restoring may overwrite changes made outside LightCadence.</p>${fault?html`<p role="alert">Journal unavailable. New starts and manual actions are blocked. Inspect local storage and restart safely.</p>`:nothing}${unmatchedRecovery?html`<p role="alert">Unresolved recovery binding — new starts and manual actions are blocked for all enrolled lamps. Restore the original enrollment identity before continuing.</p>`:nothing}${recovery.map(r=>html`<article><h3>${this.name(r.device_id)}</h3><p>Recorded: ${r.original.power?"On":"Off"} · ${Math.round(r.original.target.brightness*100)}%${r.original.kelvin!==undefined?` · ${r.original.kelvin} K`:""} · ${r.policy}</p><p>${r.binding_matches?"Identity will be rechecked":"Binding changed — recovery blocked"}</p>${(["keep","restore"] as const).map(decision=>html`<button ?disabled=${!this.online||this.busy||fault||!r.binding_matches||!this.catalog?.lights.some(l=>l.id===r.device_id)} @click=${()=>this.snapshot&&this.send({op:"recover",instance_id:this.snapshot.instance_id,device_id:r.device_id,record_id:r.record_id,decision})}>${decision==="keep"?"Keep current state":"Restore recorded state"}</button> `)}</article>`)}</section>`:nothing}
         ${physical?html`<section class="manual" aria-labelledby="manual"><h2 id="manual">Manual lamp control</h2><p>Take the selected lamp out of any running show before changing it. Other lamps continue. No automatic retry after an uncertain result.</p>
-          <label>Manual lamp <select aria-label="Manual lamp" .value=${this.manualDevice} ?disabled=${this.busy||!!this.pendingManual} @change=${(e:Event)=>{this.manualDevice=(e.target as HTMLSelectElement).value;this.manualKelvin=this.catalog?.lights.find(l=>l.id===this.manualDevice)?.transport?.white_kelvin??4000;}}><option value="">Select a lamp</option>${this.controlLights.map(l=>html`<option value=${l.id}>${l.name}</option>`)}</select></label>
+          <label>Manual lamp <select aria-label="Manual lamp" .value=${this.manualDevice} ?disabled=${this.busy||!!this.pendingManual} @change=${(e:Event)=>{this.manualDevice=(e.target as HTMLSelectElement).value;this.manualKelvin=this.catalog?.lights.find(l=>l.id===this.manualDevice)?.transport?.white_kelvin??4000;}}><option value="" .selected=${!this.manualDevice}>Select a lamp</option>${this.controlLights.map(l=>html`<option value=${l.id} .selected=${l.id===this.manualDevice}>${l.name}</option>`)}</select></label>
           ${white?.white_kelvin!==undefined?html`<label>Manual temperature (K) <input aria-label="Manual temperature (K)" type="number" min=${white.ct_min_kelvin??1700} max=${white.ct_max_kelvin??6500} step="1" .value=${String(this.manualKelvin)} ?disabled=${this.busy||!!this.pendingManual} @input=${(e:Event)=>this.manualKelvin=(e.target as HTMLInputElement).valueAsNumber}></label>`:html`<label>Manual colour <input aria-label="Manual colour" type="color" .value=${this.manualColor} ?disabled=${this.busy||!!this.pendingManual} @input=${(e:Event)=>this.manualColor=(e.target as HTMLInputElement).value}></label>`}
           <label>Manual brightness (%) <input aria-label="Manual brightness (%)" type="number" min="1" max="100" step="1" .value=${String(this.manualBrightness)} ?disabled=${this.busy||!!this.pendingManual} @input=${(e:Event)=>this.manualBrightness=(e.target as HTMLInputElement).valueAsNumber}></label>
           ${this.pendingManual?html`<button ?disabled=${!this.online||this.busy} @click=${()=>this.manual(false)}>Check same manual request</button><button ?disabled=${this.busy} @click=${()=>{this.pendingManual=undefined;this.status="Manual outcome may be uncertain. Inspect the device before a new action.";}}>Clear pending request</button>`:html`<button ?disabled=${!this.online||this.busy||fault||blocked.has(this.manualDevice)||!this.manualDevice||!!this.pendingStart} @click=${()=>this.manual(false)}>${white?.white_kelvin!==undefined?"Apply temperature and turn on":"Apply colour and turn on"}</button> <button ?disabled=${!this.online||this.busy||fault||blocked.has(this.manualDevice)||!this.manualDevice||!!this.pendingStart} @click=${()=>this.manual(true)}>Turn off lamp</button>`}

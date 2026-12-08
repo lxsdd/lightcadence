@@ -46,3 +46,9 @@ RESTORE/OFF require the original confirmed stop/readback path; an uncertain
 stop remains STOPPING and can only be retried explicitly. Already submitted
 frames and external LAN/HA clients are not fenced by the local engine.
 Preview only releases virtual leases. No new hardware evidence.
+
+## Local review candidate files
+
+The existing panel opens an explicitly inactive candidate JSON in browser memory. A selected candidate must have a complete unique participant list, exact current primary registry identities, complete explicit track masks, restore policy and physical_admission=false. No partial filtering or implicit variant selection. The original effect-template review validates the remapped complete definition and exact duration before replacing the existing editor; no start, save, HA scene write or scheduler. Review the zone and save explicitly using the original library actions. Registry ID takes precedence over an old entity name; an unresolved stable ID never falls back to another entity. The original compatibility/preflight, lease, manual handover and stop contracts remain authoritative. Private file content never enters repository fixtures. The existing scene draft preparation also accepts already prepared unbound original/target matrices with unchanged original evidence.
+
+Receiver transfer includes the exact qualified local candidate parser and document-replacement/selection fixes. Native simulation-specific 104-clip persistence and restart regressions remain on the donor until the separate simulation transfer. No owner composition or physical admission; performance NOT_MEASURED.

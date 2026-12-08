@@ -1312,4 +1312,43 @@ try {
     }
     await page.close();
   });
+  await test("local candidate import exact participant list and original validation before staging",async()=>{
+    const page=await browser.newPage({viewport:{width:390,height:844}});
+    await page.goto(origin);
+    await page.evaluate(async()=>{
+      await customElements.whenDefined("lightcadence-panel");
+      const panel=document.querySelector("lightcadence-panel");window.localCalls=[];
+      const lights=["a","b"].map(id=>({id,entity_id:"light."+id,name:id,available:true,area_id:null}));
+      const state={schema_version:1,instance_id:"local-import",output_mode:"preview",physical_output_enabled:false,sessions:[],targets:{},
+        library:{revision:0,zones:[],scenes:[],scene_drafts:[],persistent:true,fault:false}};
+      panel.hass={callWS:async msg=>{
+        if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["entry"],physical_output_enabled:false,lights};
+        const p=msg.payload;if(p){window.localCalls.push(structuredClone(p));
+          if(p.op==="effect_template_review")return {...state,effect_template_review:{instance_id:state.instance_id,revision:0,valid:true,duration_seconds:900,hardware_qualified:false}};
+        }
+        return structuredClone(state);
+      }};
+    });
+    const leaf={kind:"static",period_seconds:4,brightness:1,color:[1,.5,.1],width:.25};
+    const track=k=>({name:k,devices:[k],clips:[{start:0,duration:900,fade_in:0,fade_out:0,layer:{effect:leaf,opacity:1,blend:"add"},keyframes:[{time:0,value:.2,curve:"linear"},{time:300,value:.6,curve:"linear"},{time:360,value:.4,curve:"linear"},{time:900,value:.2,curve:"linear"}]}]});
+    const show=(id,devices)=>({id,name:id,duration_s:900,loop:false,stop_policy:"restore",physical_admission:false,devices,effect:{kind:"timeline",period_seconds:4,brightness:1,color:[1,1,1],width:.25,loop:false,auto_end:true,markers:[{time:300,name:"Cue"}],tracks:devices.map(track)}});
+    const file={schema:"lightcadence.local-effects-review.v1",status:"UNBOUND_REVIEW_ONLY_DO_NOT_SAVE_OR_START",
+      device_keys:{one:{entity_id:"light.a",registry_id:null},two:{entity_id:"light.b",registry_id:"b"},three:{entity_id:"light.c",registry_id:null}},
+      shows:[show("missing",["one","two","three"]),show("explicit",["one","two"])]};
+    await page.getByText("Connected",{exact:true}).waitFor();
+    await page.getByText("Import local inactive timeline candidates",{exact:true}).click();
+    await page.getByLabel("Local timeline review JSON",{exact:true}).setInputFiles({name:"synthetic.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(file))});
+    await page.getByLabel("Timeline candidate",{exact:true}).selectOption("missing");
+    assert.equal(await page.getByRole("button",{name:"Confirm exact matches and replace timeline editor",exact:true}).isDisabled(),true);
+    assert.deepEqual(await page.evaluate(()=>window.localCalls),[]);
+    await page.getByLabel("Timeline candidate",{exact:true}).selectOption("explicit");
+    await page.getByRole("button",{name:"Confirm exact matches and replace timeline editor",exact:true}).click();
+    await page.getByText("Inactive timeline staged — no start or save. Review the exact zone and save explicitly.",{exact:true}).waitFor();
+    const calls=await page.evaluate(()=>window.localCalls);
+    assert.equal(calls.length,1);assert.equal(calls[0].op,"effect_template_review");
+    assert.deepEqual(calls[0].devices,["a","b"]);
+    assert.deepEqual(calls[0].effect.tracks.map(t=>t.devices),[["a"],["b"]]);
+    assert.deepEqual(calls[0].effect.markers,[{time:300,name:"Cue"}]);assert.equal(calls[0].effect.auto_end,true);
+    await page.close();
+  });
 } finally {await browser.close();await new Promise(resolve=>server.close(resolve));}

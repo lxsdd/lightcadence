@@ -20,6 +20,7 @@ from .calibration import native_ct_command
 from .effects import LightTarget, linear_channel
 from .enrollment import ChromaProfile, Observation
 from .runtime import PhysicalRuntime
+from .output import CapacityDeferred
 from .sessions import DeviceState
 
 _SEARCH = b'M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1982\r\nMAN: "ssdp:discover"\r\nST: wifi_bulb\r\n\r\n'
@@ -38,6 +39,10 @@ class LanStateError(OSError):
 
 class NativeQuotaError(LanStateError):
     """Correlated native quota rejection, not a local capacity denial."""
+
+
+class LocalQuotaDeferred(LanStateError, CapacityDeferred):
+    """Local rolling-window refusal, distinct from a native quota response."""
 
 
 class NativeCommandBudget:
@@ -91,6 +96,13 @@ class NativeCommandBudget:
         limit = self.limit-(CONTROL_HEADROOM if continuous else 0)
         if len(self.attempts)+self.reserved+count > limit:
             self.rejected += 1
+            # Only committed attempts have a known expiry. Do not infer a
+            # deadline from in-flight reservations, or delay explicit state
+            # transactions. The continuous caller must check again at expiry.
+            needed = len(self.attempts)+count-limit
+            if continuous and 0 < needed <= len(self.attempts):
+                raise LocalQuotaDeferred("local aggregate TCP command budget exhausted",
+                                         self.attempts[needed-1]+60.)
             raise LanStateError("local aggregate TCP command budget exhausted")
 
     @contextmanager
@@ -482,7 +494,7 @@ class YeelightTcpOutput:
         while self.attempts and now - self.attempts[0] >= 60.0:
             self.attempts.popleft()
         if len(self.attempts) >= CONNECTION_TCP_LIMIT:
-            raise LanStateError("normal TCP local command quota reached")
+            raise LocalQuotaDeferred("normal TCP local command quota reached",self.attempts[0]+60.)
         # A local quota denial is not a failed wire write and does not close
         # the persistent connection. An attempted wire write is never refunded.
         with self.authority.budget(p).reserve(1,continuous=True) as consume:

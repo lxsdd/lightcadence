@@ -214,3 +214,25 @@ synthetic work counts, not measured CPU, physical throughput or optical
 latency. CI and independent second review pending; hardware acceptance
 OPEN. LC-QUOTA-FRESHNESS-01 remains covered by the existing original HA
 899+1/899+2 test and live plan projection; no duplicate implementation.
+
+## Rolling local TCP capacity deferral
+
+Baseline 607d35367828221537f73368efef4f4c0b3949a5, exact CI
+48107970749 all 16 steps passed, 225 engine and 28 browser tests, zero artifacts.
+The normal TCP adapter previously raised a generic error on every eligible
+frame while its known rolling command window was full. A typed local-only
+refusal now carries the earliest expiry of committed attempts, not of
+unresolved reservations. The existing output coordinator defers further
+worker creation until that monotonic deadline. It consumes the refused frame,
+keeps only the latest mailbox, and checks original limits again when capacity
+becomes possible. No scheduled retry, reconnect, quota evasion, changed
+native limits or extra wire request. Unknown reservation contention, actual
+peer rejection, uncertain I/O and terminal transport failure keep their
+existing paths. Explicit stop/restore is independent of the deferral.
+The diagnostics separate local capacity wait from wire errors. Original
+loopback tests exercise both aggregate and per-connection windows, 59
+eligible ticks with no capacity, a fresh frame at expiry, same connection and
+explicit release. Expected one local deferral instead of 59 failed send
+attempts in this fixture; 0 wire attempts in both versions during the wait.
+No device-wide or firmware lockup diagnosis; physical performance
+NOT_MEASURED. Independent second review and hardware acceptance OPEN.

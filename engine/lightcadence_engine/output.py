@@ -15,6 +15,19 @@ from typing import Awaitable, Callable, Protocol
 from .sessions import Frame, Phase, SessionManager, SessionSnapshot, StaleRevision, StopIntent
 
 
+class CapacityDeferred(OSError):
+    """Known local time-based refusal before any wire attempt.
+
+    Not a peer failure, reconnect request or permission to replay a frame.
+    Only adapters with a definite local capacity deadline may raise this.
+    """
+    def __init__(self, message, not_before):
+        if type(not_before) not in (int,float) or not isfinite(not_before):
+            raise ValueError("finite local capacity deadline required")
+        super().__init__(message)
+        self.not_before = not_before
+
+
 class Adapter(Protocol):
     async def send_frame(self, frame: Frame) -> bool | None:
         """False for native duplicate suppression; True/None for submission.
@@ -64,6 +77,7 @@ class TransportMetrics:
     submitted: int = 0
     deduplicated: int = 0
     safety_blocked: int = 0
+    capacity_deferred: int = 0
     errors: int = 0
     prepare_errors: int = 0
     stop_unconfirmed: int = 0
@@ -119,6 +133,7 @@ class OutputCoordinator:
         self._locks = {device: asyncio.Lock() for device in self.devices}
         self._workers: dict[str, asyncio.Task] = {}
         self._next_due: dict[str, float] = {}
+        self._capacity_until: dict[str, float] = {}
         self._handover: set[str] = set()
         self._release_failed: set[str] = set()
         self._terminal_owners: dict[str,str] = {}
@@ -128,7 +143,9 @@ class OutputCoordinator:
 
     def metrics(self):
         """Bounded process-local transport counters, not optical feedback."""
+        now = self.clock()
         return {device: {**metrics.snapshot(), **self.manager.mailbox_metrics(device),
+                         "local_capacity_wait_seconds": max(0., self._capacity_until.get(device,now)-now),
                          "in_flight": int(device in self._workers),
                          "terminal_fenced": (device in self._terminal_owners and
                              self._terminal_owners[device]==self.manager.owner(device))}
@@ -206,12 +223,22 @@ class OutputCoordinator:
                 self.status[device] = OutputStatus(frame.session_id, frame.generation,
                                                    "safety_blocked", frame.sequence)
                 return
+            self._capacity_until.pop(device,None)
             started = self.clock()
             # Preparation may have consumed the entire interval (e.g. UDP
             # renewal). Pace from the actual submission, not the preflight.
             self._next_due[device] = started + profile.interval
             try:
                 submitted = await profile.adapter.send_frame(frame)
+            except CapacityDeferred as exc:
+                # The attempted frame was consumed but no wire write occurred.
+                # No sleeping worker, retry queue, or automatic reconnect.
+                # Subsequent renders may replace the mailbox until capacity
+                # is next possible. All original budget checks run again.
+                self._metrics[device].capacity_deferred += 1
+                self._capacity_until[device] = exc.not_before
+                self._next_due[device] = max(self._next_due[device],exc.not_before)
+                outcome = "capacity_deferred"
             except Exception:
                 self._metrics[device].errors += 1
                 self._fence_terminal(device,owner,profile)
@@ -298,6 +325,7 @@ class OutputCoordinator:
         self._release_failed.discard(device)
         self._terminal_owners.pop(device,None)
         self._next_due.pop(device, None)
+        self._capacity_until.pop(device,None)
         return True
 
     async def _stop_device(self, session_id, device, intent):

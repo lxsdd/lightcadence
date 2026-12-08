@@ -6,7 +6,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.core import SupportsResponse
 
 from .catalog import light_catalog, validate_preview_selection
-from .client import EngineError
+from .client import EngineError, active_clients
 from .const import DOMAIN
 
 
@@ -47,7 +47,7 @@ def register_actions(hass):
             user = await hass.auth.async_get_user(call.context.user_id)
             if user is None or not user.is_admin or not user.is_active:
                 raise HomeAssistantError("LightCadence action requires an administrator")
-        clients=[c for c in hass.data.get(DOMAIN,{}).values() if c.physical and not c.simulation]
+        clients=[c for c in active_clients(hass).values() if c.physical and not c.simulation]
         if len(clients)!=1:
             raise ServiceValidationError("Exactly one physical LightCadence candidate required")
         return clients[0]
@@ -61,6 +61,8 @@ def register_actions(hass):
         device = matches[0]["id"]
         try:
             state = await client.state()
+            if not client.workspace_ready:
+                raise ServiceValidationError("LightCadence workspace is unloading")
             if device not in state["enrolled_devices"]:
                 raise ServiceValidationError("Light is not enrolled in the physical engine")
             # Do not auto-retry across HTTP failure or restart. The engine instance
@@ -86,6 +88,8 @@ def register_actions(hass):
         scene_id = call.data["scene_id"]
         try:
             state = await client.state()
+            if not client.workspace_ready:
+                raise ServiceValidationError("LightCadence workspace is unloading")
             if call.service == "start_scene":
                 lib = state.get("library")
                 if not isinstance(lib, dict) or lib.get("fault"):

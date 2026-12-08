@@ -10,6 +10,7 @@ import shutil
 import tempfile
 from uuid import uuid4
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from aiohttp import ClientSession, web
 from homeassistant import bootstrap, loader, runner
@@ -930,7 +931,71 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             print("HA_RUNTIME_ABSOLUTE_TIMED_SCENE_ACTION=PASS")
         # Run the same native simulation acceptance while the physical engine is still loaded.
         await simulation_path(hass,session,admin,ordinary,a,physical_entry=entry_id,authority=authority)
+        from custom_components.lightcadence import async_setup_entry
+        from custom_components.lightcadence.client import active_clients
+        entry = hass.config_entries.async_get_entry(entry_id)
+        client = hass.data["lightcadence"][entry_id]
+        monitor = client.quota_monitor
+        original_unload = type(hass.config_entries).async_unload_platforms
+        writes_before = list(authority.writes)
+
+        async def assert_workspace_closed():
+            assert entry_id not in active_clients(hass)
+            async with await auth(session,admin) as ws:
+                for n,kind,args in (
+                    (1,"lightcadence/catalog",{"workspace":"primary"}),
+                    (2,"lightcadence/state",{"entry_id":entry_id}),
+                    (3,"lightcadence/physical",{"entry_id":entry_id,"payload":start}),
+                    (4,"call_service",{"domain":"lightcadence","service":"turn_off",
+                                       "service_data":{"entity_id":a.entity_id}}),
+                    (5,"lightcadence/ha_scenes",{"entry_id":entry_id}),
+                    (6,"lightcadence/quota_maintenance",{"entry_id":entry_id})):
+                    denied = await command(ws,n,kind,**args)
+                    assert not denied["success"],denied
+            assert authority.writes == writes_before
+
+        async def refused_unload(_manager,_entry,_platforms):
+            await assert_workspace_closed()
+            return False
+
+        # A refused unload reopens exactly the previous ready workspace.
+        from custom_components.lightcadence import async_unload_entry
+        with patch.object(type(hass.config_entries),"async_unload_platforms",refused_unload):
+            assert not await async_unload_entry(hass,entry)
+        assert active_clients(hass)[entry_id] is client and not monitor.closed
+
+        async def checked_unload(manager,unloading_entry,platforms):
+            await assert_workspace_closed()
+            return await original_unload(manager,unloading_entry,platforms)
+
+        with patch.object(type(hass.config_entries),"async_unload_platforms",checked_unload):
+            assert await hass.config_entries.async_unload(entry_id)
+        assert monitor.closed and entry_id not in hass.data["lightcadence"]
+
+        # A real loopback client authenticates before platform forwarding. Inject
+        # only the failure at that native HA boundary, after internal registration.
+        failed = []
+        async def failed_forward(_manager,_entry,_platforms):
+            failed.append(hass.data["lightcadence"][entry_id])
+            await assert_workspace_closed()
+            raise RuntimeError("synthetic platform setup failure")
+
+        with patch.object(type(hass.config_entries),"async_forward_entry_setups",failed_forward):
+            try:
+                await async_setup_entry(hass,entry)
+            except RuntimeError as exc:
+                assert str(exc) == "synthetic platform setup failure"
+            else:
+                raise AssertionError("platform failure was not propagated")
+        assert len(failed)==1 and failed[0].quota_monitor.closed
+        assert entry_id not in hass.data["lightcadence"]
+        await assert_workspace_closed()
+        # The same entry can be set up again without stale workspace admission.
+        assert await hass.config_entries.async_setup(entry_id)
+        assert active_clients(hass)[entry_id] is not client
         assert await hass.config_entries.async_unload(entry_id)
+        assert authority.writes == writes_before
+        print("HA_RUNTIME_WORKSPACE_LIFECYCLE_FENCE=PASS")
         try:
             await hass.services.async_call("lightcadence", "turn_off", {"entity_id": a.entity_id}, blocking=True)
         except HomeAssistantError:

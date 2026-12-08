@@ -4,6 +4,14 @@ import re
 
 from aiohttp import ClientError, ClientTimeout
 
+from .const import DOMAIN
+
+
+def active_clients(hass):
+    """Externally routable workspaces; platform setup can use the internal registry."""
+    return {eid: client for eid, client in hass.data.get(DOMAIN, {}).items()
+            if client.workspace_ready}
+
 
 class EngineError(Exception):
     def __init__(self, code):
@@ -19,6 +27,7 @@ class EngineClient:
             raise ValueError("invalid local token")
         if type(physical) is not bool or type(simulation) is not bool or (physical and simulation):
             raise ValueError("invalid exclusive engine mode")
+        self.workspace_ready = False
         self.physical = physical
         self.simulation = simulation
         self.session = session

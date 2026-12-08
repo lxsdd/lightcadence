@@ -543,7 +543,7 @@ class LightCadencePanel extends LitElement {
   private fromHex(hex:string){return [1,3,5].map(i=>{const v=parseInt(hex.slice(i,i+2),16)/255;return v<=.04045?v/12.92:Math.pow((v+.055)/1.055,2.4);});}
   private manual(off: boolean) {
     if(this.pendingManual) {void this.send(this.pendingManual);return;}
-    if(!this.candidateMode || !this.snapshot || !this.controlLights.some(l=>l.id===this.manualDevice)) return;
+    if(!this.catalog || !this.candidateMode || !this.snapshot || !this.controlLights.some(l=>l.id===this.manualDevice)) return;
     const common={instance_id:this.snapshot.instance_id,request_id:requestId(),device_id:this.manualDevice};
     if(off) this.pendingManual={...common,op:"manual_off"};
     else {

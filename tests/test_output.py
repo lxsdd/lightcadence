@@ -180,6 +180,72 @@ class OutputTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0],3)
         self.assertEqual(len(devices[broken].frames),2)
 
+    async def test_precise_wake_preserves_minimum_interval_and_other_transport(self):
+        async def prepare():
+            pass
+        self.output.devices["a"] = DeviceOutput(self.a, .1, prepare=prepare,
+                                                  maintenance_deadline=lambda: None)
+        self.output.devices["b"] = DeviceOutput(self.b, .1)
+        s = self.start("show", ["a", "b"])
+        self.tick(s, 101)
+        await self.output.drain()
+        self.assertIsNone(self.output.next_frame_delay())
+        self.tick(s, 101.09)
+        await self.output.drain()
+        self.assertAlmostEqual(self.output.next_frame_delay(), .01)
+        self.at = 101.099
+        self.output.pump(precise_only=True)
+        await self.output.drain()
+        self.assertEqual(len(self.a.frames), 1)
+        self.at = 101.101
+        self.output.pump(precise_only=True)
+        await self.output.drain()
+        self.assertEqual([f.target_time for f in self.a.frames], [101, 101.09])
+        self.assertEqual(len(self.b.frames), 1)
+        self.assertIsNone(self.output.next_frame_delay())
+        self.tick(s, 101.12)
+        await self.output.drain()
+        self.assertEqual(len(self.b.frames), 2)
+        self.assertEqual(len(self.a.frames), 2)
+        # A long stall has one newest frame, not a catch-up burst.
+        self.at = 104.
+        self.manager.render(s.id, self.at)
+        self.output.pump(precise_only=True)
+        await self.output.drain()
+        self.output.pump(precise_only=True)
+        await self.output.drain()
+        self.assertEqual(len(self.a.frames), 3)
+        self.assertEqual(self.a.frames[-1].target_time, 104.)
+        self.manager.begin_stop(s.id, s.revision)
+        self.assertIsNone(self.output.next_frame_delay())
+        self.output.pump(precise_only=True)
+        await self.output.drain()
+        self.assertEqual(len(self.a.frames), 3)
+
+    async def test_precise_wake_skips_busy_and_terminal_devices(self):
+        async def prepare():
+            pass
+        terminal = False
+        self.output.devices["a"] = DeviceOutput(self.a, .1, prepare=prepare,
+            terminal=lambda: terminal, maintenance_deadline=lambda: None)
+        s = self.start("show", ["a"])
+        self.a.release.clear()
+        self.tick(s, 101)
+        await self.a.entered.wait()
+        self.tick(s, 101.2)
+        self.assertIsNone(self.output.next_frame_delay())
+        self.a.release.set()
+        await self.output.drain()
+        terminal = True
+        self.a.fail = True
+        self.output.pump(precise_only=True)
+        await self.output.drain()
+        self.manager.render(s.id, 101.3)
+        self.assertIsNone(self.output.next_frame_delay())
+        self.output.pump(precise_only=True)
+        await self.output.drain()
+        self.assertEqual(self.output.metrics()["a"]["errors"], 1)
+
     async def test_device_specific_cadence_preserves_latest(self):
         s = self.start("show", ["a", "b"])
         self.tick(s, 101)

@@ -585,9 +585,7 @@ class PhysicalRuntime(PreviewRuntime):
         for device, kelvin in goals:
             self.calibrate(device, KelvinTarget(1, 1, 1, 1., kelvin), allow_dim=True)
 
-    def tick(self):
-        if self._closing:
-            return
+    def _fence_auto_end(self):
         at = self.clock()
         for session in self.manager.snapshots():
             if self.manager.auto_end_due(session.id, at):
@@ -597,6 +595,38 @@ class PhysicalRuntime(PreviewRuntime):
                 task = asyncio.create_task(self.physical.stop(session.id, revision))
                 self._ending[session.id] = task
                 task.add_done_callback(lambda done, sid=session.id: self._end_done(sid, done))
+
+    async def run(self):
+        # Keep the 60 Hz render grid. A pending Chroma mailbox can wake the
+        # output coordinator between render ticks, but cannot shorten its
+        # configured minimum interval or replay missed frames.
+        interval = 1 / 60
+        loop = asyncio.get_running_loop()
+        deadline = loop.time()
+        while True:
+            if loop.time() >= deadline:
+                self.tick()
+                deadline += interval
+                if deadline < loop.time():
+                    deadline = loop.time() + interval
+            elif not self._closing:
+                # The same auto-end fence also protects early output wakes.
+                self._fence_auto_end()
+                self.physical.output.pump(precise_only=True)
+            now = loop.time()
+            wake = deadline
+            if not self._closing:
+                delay = self.physical.output.next_frame_delay()
+                if delay is not None:
+                    # Bound even a due-now wake; never busy-spin on an event
+                    # loop with coarse timer resolution.
+                    wake = min(wake, now + max(.001, delay))
+            await asyncio.sleep(max(0., wake - loop.time()))
+
+    def tick(self):
+        if self._closing:
+            return
+        self._fence_auto_end()
         self.physical.tick()
         active = {}
         for session in self.manager.snapshots():

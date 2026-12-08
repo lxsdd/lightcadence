@@ -156,10 +156,35 @@ class OutputCoordinator:
                              self._terminal_owners[device]==self.manager.owner(device))}
                 for device, metrics in self._metrics.items()}
 
-    def pump(self) -> None:
+    def next_frame_delay(self) -> float | None:
+        """Next pending Chroma-style frame deadline, without starting I/O.
+
+        Only transports with independent maintenance participate in early
+        wakes. Normal TCP/Tuya keep the original render-driven cadence.
+        A busy, fenced or empty mailbox cannot create a wake loop.
+        """
+        now = self.clock()
+        due = None
+        for device, profile in self.devices.items():
+            if (profile.maintenance_deadline is None or profile.interval <= 0
+                    or device in self._handover or device in self._release_failed
+                    or device in self._workers or self._locks[device].locked()):
+                continue
+            epoch = self.manager.running_output_epoch(device)
+            if (epoch is None or self._terminal_owners.get(device) == epoch[0]
+                    or self.manager.peek_latest(device) is None):
+                continue
+            candidate = max(0., self._next_due.get(device, now) - now)
+            if due is None or candidate < due:
+                due = candidate
+        return due
+
+    def pump(self, *, precise_only=False) -> None:
         """Schedule eligible outputs without waiting for any slow adapter."""
         now = self.clock()
-        for device in self.devices:
+        for device, profile in self.devices.items():
+            if precise_only and (profile.maintenance_deadline is None or profile.interval <= 0):
+                continue
             if (device in self._handover or device in self._release_failed
                     or device in self._workers or self._locks[device].locked()):
                 continue
@@ -172,7 +197,6 @@ class OutputCoordinator:
                 # ticks, seek, new generation, or a fresh mailbox value.
                 self.manager.discard_latest(device)
                 continue
-            profile = self.devices[device]
             frame_due = now >= self._next_due.get(device, float("-inf"))
             has_frame = self.manager.peek_latest(device) is not None
             if profile.maintenance_deadline is not None:

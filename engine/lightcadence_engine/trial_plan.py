@@ -5,7 +5,8 @@ admit every case through the normal owner-local physical API, and wait for
 confirmed stop before starting the next. Transport receipts are not optical
 measurements and never grant hardware qualification.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, asdict
+import json
 from math import isfinite
 
 from .effects import decode_effect, linear_channel
@@ -154,7 +155,7 @@ COUNTERS = ("submitted","deduplicated","capacity_deferred","errors","prepare_err
             "safety_blocked","stop_unconfirmed","cleanup_errors")
 
 
-def receipt(case, devices, before, admitted, after, session_id):
+def receipt(case, devices, before, admitted, after, session_id, *, spatial_positions=None):
     """Compare counters of one completed case, never lifetime percentiles."""
     if not isinstance(case, TrialCase) or not devices or len(set(devices)) != len(devices):
         raise ValueError("explicit case cohort required")
@@ -194,6 +195,33 @@ def receipt(case, devices, before, admitted, after, session_id):
             or after.get("trial_frame_rates",{}).get(session_id) != case.fps
             or {row["id"] for row in after["sessions"]} != old_ids | {session_id}):
         raise ValueError("comparison session or cohort changed")
+    expected = request(case, devices, instance_id=before["instance_id"],
+                       request_id="receipt", spatial_positions=spatial_positions)
+    canonical = json.dumps(asdict(decode_effect(expected["effect"])), sort_keys=True)
+    start, end = live[0], new_sessions[0]
+    start_evidence = admitted.get("trial_evidence",{}).get(session_id,{})
+    end_evidence = after.get("trial_evidence",{}).get(session_id,{})
+    if (json.dumps(start.get("effect"),sort_keys=True) != canonical
+            or json.dumps(end.get("effect"),sort_keys=True) != canonical
+            or start.get("zone_id") != expected["zone_id"]
+            or end.get("zone_id") != expected["zone_id"]
+            or type(start.get("started_at")) not in (int,float)
+            or not isfinite(start["started_at"])
+            or end.get("started_at") != start["started_at"]
+            or start.get("revision") != 1 or start.get("generation") != 1
+            or start_evidence.get("positions") != expected["positions"]
+            or end_evidence.get("positions") != expected["positions"]
+            or start_evidence.get("stop_reason") is not None
+            or start_evidence.get("active_seconds") is not None):
+        raise ValueError("comparison effect, position or admission provenance changed")
+    elapsed = end_evidence.get("active_seconds")
+    cause = end_evidence.get("stop_reason")
+    # Keep emergency stop immediately available. Incomplete runs can have a
+    # confirmed restore and clean transport, but never a nominal FPS result.
+    complete = (cause == "auto_end" and type(elapsed) in (int,float)
+                and isfinite(elapsed) and DURATION <= elapsed <= DURATION + .25
+                and end.get("generation") == start["generation"]+1
+                and end.get("revision") == start["revision"]+len(devices)+2)
     rows = {}
     for d in devices:
         a,b = before["transport_metrics"][d],after["transport_metrics"][d]
@@ -210,7 +238,9 @@ def receipt(case, devices, before, admitted, after, session_id):
     clean = all(row["submitted"] > 0 and not any(row[k] for k in COUNTERS[2:]) for row in rows.values())
     return {"case":case.label,"curve":case.curve,"requested_fps":case.fps,"brightness":case.brightness,
             "duration_seconds":DURATION,"participants":len(rows),"submitted":submitted,
-            "mean_submitted_fps":submitted/(DURATION*len(rows)),
+            "active_seconds":elapsed,"stop_reason":cause,
+            "measurement_complete":complete,"comparison_valid":complete and clean,
+            "mean_submitted_fps":submitted/(elapsed*len(rows)) if complete else None,
             "per_device":rows,"transport_pass":clean,
             "restore_confirmed_by_engine":True,"visual_acceptance":"pending",
             "hardware_qualified":False}

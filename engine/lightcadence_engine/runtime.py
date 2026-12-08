@@ -591,6 +591,7 @@ class PhysicalRuntime(PreviewRuntime):
             if self.manager.auto_end_due(session.id, at):
                 # Fence output synchronously, before scheduling one stop transaction.
                 self.manager.begin_stop(session.id, session.revision)
+                self.physical.note_trial_stop(session.id, at, "auto_end")
                 revision = self.manager.snapshot(session.id).revision
                 task = asyncio.create_task(self.physical.stop(session.id, revision))
                 self._ending[session.id] = task
@@ -653,6 +654,7 @@ class PhysicalRuntime(PreviewRuntime):
                       calibration_coverage=self.calibration_coverage(),
                       transport_metrics=self.physical.output.metrics(),
                       trial_frame_rates=dict(self.physical.trial_rates),
+                      trial_evidence=self.physical.trial_evidence(),
                       communication_budgets={d:budget for d,a in self.physical._adapters.items()
                           if callable(read_budget:=getattr(a.state_port,"budget_snapshot",None))
                           and (budget:=read_budget(a.profile)) is not None},
@@ -968,6 +970,12 @@ class PhysicalRuntime(PreviewRuntime):
     async def command(self, body):
         if self._closing:
             raise ValueError("runtime closing")
+        if isinstance(body, dict) and body.get("op") == "admission_review":
+            fields(body, ("op","devices"))
+            self.validate_primary_devices(body["devices"])
+            rows = await self.physical.review_admission(body["devices"])
+            return {**self.state(),"admission_review":{"devices":rows,
+                        "state_read_only":True,"hardware_qualified":False}}
         if isinstance(body, dict) and body.get("op") == "quota_maintenance_review":
             return self.review_quota_maintenance(body)
         if isinstance(body,dict) and body.get("op")=="maintenance_hold":
@@ -1117,7 +1125,10 @@ class PhysicalRuntime(PreviewRuntime):
             fields(body, ("op", "session_id", "revision", "action", "value"), ("index",))
             if (body["action"] != "master") != ("index" in body):
                 raise ValueError("group index required only for group controls")
-            self.manager.mix_control(identity(body["session_id"]), body["revision"],
+            sid = identity(body["session_id"])
+            if sid in self.physical.trial_rates:
+                raise ValueError("rate trial mixer is fixed; stop remains available")
+            self.manager.mix_control(sid, body["revision"],
                                      body["action"], body["value"], body.get("index"))
             self.tick()
             return self.state()

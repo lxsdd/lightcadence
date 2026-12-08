@@ -1,6 +1,7 @@
 """Original effect parser and isolated comparison plan regressions."""
 import unittest
 from copy import deepcopy
+from dataclasses import asdict
 
 from engine.lightcadence_engine.effects import decode_effect
 from engine.lightcadence_engine.trial_plan import (
@@ -85,18 +86,45 @@ class TrialPlanTests(unittest.TestCase):
                   "recovery_required":[],"maintenance_holds":[],"recovery_journal_fault":False,
                   "sessions":[],"transport_metrics":{d:dict(metric) for d in self.devices}}
         admitted = deepcopy(before)
+        payload = self.payload(rate_cases()[0])
         admitted["sessions"] = [{"id":"s","phase":"running","stop_policy":"restore",
+                                 "zone_id":payload["zone_id"],"started_at":100.,
+                                 "effect":asdict(decode_effect(payload["effect"])),
+                                 "revision":1,"generation":1,
                                  "devices":self.devices,"detached":[]}]
         admitted["trial_frame_rates"] = {"s":10}
+        admitted["trial_evidence"] = {"s":{"positions":payload["positions"],
+                                          "stop_reason":None,"active_seconds":None}}
         after = deepcopy(admitted)
-        after["sessions"][0].update(phase="stopped",devices=[])
+        after["sessions"][0].update(phase="stopped",devices=[],revision=5,generation=2)
+        after["trial_evidence"]["s"].update(stop_reason="auto_end",active_seconds=24.)
         for d in self.devices:
             after["transport_metrics"][d]["submitted"] += 230
         result = receipt(rate_cases()[0],self.devices,before,admitted,after,"s")
         self.assertEqual(result["submitted"],460)
         self.assertAlmostEqual(result["mean_submitted_fps"],230/24)
         self.assertTrue(result["transport_pass"])
+        self.assertTrue(result["measurement_complete"])
+        self.assertTrue(result["comparison_valid"])
         self.assertEqual(result["visual_acceptance"],"pending")
+        early = deepcopy(after)
+        early["trial_evidence"]["s"].update(stop_reason="manual",active_seconds=1.)
+        partial = receipt(rate_cases()[0],self.devices,before,admitted,early,"s")
+        self.assertTrue(partial["restore_confirmed_by_engine"])
+        self.assertFalse(partial["measurement_complete"])
+        self.assertFalse(partial["comparison_valid"])
+        self.assertIsNone(partial["mean_submitted_fps"])
+        edited = deepcopy(after)
+        edited["sessions"][0]["generation"] = 3
+        self.assertFalse(receipt(rate_cases()[0],self.devices,before,admitted,edited,"s")["comparison_valid"])
+        wrong_positions = deepcopy(admitted)
+        wrong_positions["trial_evidence"]["s"]["positions"]["a"] = .5
+        with self.assertRaises(ValueError):
+            receipt(rate_cases()[0],self.devices,before,wrong_positions,after,"s")
+        wrong = deepcopy(admitted)
+        wrong["sessions"][0]["effect"]["brightness"] = .1
+        with self.assertRaises(ValueError):
+            receipt(rate_cases()[0],self.devices,before,wrong,after,"s")
         self.assertFalse(result["hardware_qualified"])
         after["transport_metrics"]["a"]["errors"] += 1
         self.assertFalse(receipt(rate_cases()[0],self.devices,before,admitted,after,"s")["transport_pass"])

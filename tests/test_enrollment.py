@@ -72,6 +72,51 @@ class EnrollmentTests(unittest.IsolatedAsyncioTestCase):
                                       "params": {"token": "a" * 32}}).encode(), address)
         return await pending
 
+    async def test_scoped_admission_review_no_acquisition_or_writes(self):
+        profiles = [self.p, replace(self.p,device_id="other",ha_registry_id="ha-other",
+                                   host="127.0.0.2"),
+                    replace(self.p,device_id="third",ha_registry_id="ha-third",host="127.0.0.3")]
+        self.runtime = PhysicalSessions(profiles,self.state,enabled=True)
+        original_read = self.state.read
+        async def read(p):
+            if p.device_id == "other":
+                self.state.reads.append(p.device_id)
+                raise OSError("native HSV state not supported")
+            return await original_read(p)
+        self.state.read = read
+        for invalid in ([],["lamp","lamp"],["unbound"]):
+            with self.assertRaises(SessionError):
+                await self.runtime.review_admission(invalid)
+        self.assertEqual(self.state.reads,[])
+        result = await self.runtime.review_admission(["lamp","other","third"])
+        self.assertEqual([x["reason"] for x in result],
+                         ["snapshot_readable","native_hsv_unsupported","snapshot_readable"])
+        self.assertEqual(self.state.reads,["lamp","other","third"])
+        self.assertEqual(self.state.writes,[])
+        self.assertEqual(self.runtime.manager.snapshots(),())
+        self.assertEqual(self.runtime._reserved,set())
+        with self.assertRaises(TimeoutError):
+            async with asyncio.timeout(.02):
+                await self.receive()
+        def capacity(p,op):
+            if p.device_id == "other":
+                raise OSError("local aggregate TCP command budget exhausted")
+        self.state.check_capacity = capacity
+        self.state.reads.clear()
+        result = await self.runtime.review_admission(["other","lamp"])
+        self.assertEqual(result[0]["reason"],"local_budget_exhausted")
+        self.assertEqual(self.state.reads,["lamp"])
+        self.state.gate.clear()
+        self.state.entered.clear()
+        pending = asyncio.create_task(self.runtime.review_admission(["lamp"]))
+        await self.state.entered.wait()
+        with self.assertRaises(Conflict):
+            await self.runtime.start("r","z",["lamp"],EFFECT)
+        pending.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await pending
+        self.assertEqual(self.runtime._reserved,set())
+
     async def test_rate_trials_are_session_local_and_restore_profile(self):
         at = [100.]
         profile = replace(self.p, model="color4", interval=.1)

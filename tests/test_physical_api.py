@@ -115,6 +115,8 @@ class PhysicalApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await post({**body,"trial_fps":25}))[0],400)
             self.assertEqual((await post(dict(op="timeline_control",session_id=s["id"],
                 revision=s["revision"],action="pause")))[0],400)
+            self.assertEqual((await post(dict(op="mix_control",session_id=s["id"],
+                revision=s["revision"],action="master",value=.5)))[0],400)
             self.authority.value = DeviceState(False, ORIGINAL.target)
             code,state = await post(dict(op="stop",session_id=s["id"],revision=s["revision"]))
             self.assertEqual(code,200)
@@ -123,8 +125,64 @@ class PhysicalApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.authority.value,ORIGINAL)
             result = receipt(case,["lamp"],before,admitted,state,s["id"])
             self.assertTrue(result["restore_confirmed_by_engine"])
+            self.assertFalse(result["measurement_complete"])
+            self.assertFalse(result["comparison_valid"])
+            self.assertIsNone(result["mean_submitted_fps"])
+            self.assertEqual(result["stop_reason"],"manual")
             self.assertEqual(result["visual_acceptance"],"pending")
             self.assertEqual(state["sessions"][0]["devices"],[])
+
+    async def test_auto_end_trial_receipt_original_runtime(self):
+        from dataclasses import replace
+        from engine.lightcadence_engine.trial_plan import rate_cases, receipt, request
+        at = [100.]
+        profile = replace(self.profile,model="color4",interval=.1)
+        runtime = PhysicalRuntime([profile],self.authority,enabled=True,clock=lambda:at[0])
+        case = rate_cases()[0]
+        body = request(case,["lamp"],instance_id=runtime.instance_id,request_id="auto")
+        async with TestServer(create_app(TOKEN,runtime)) as server:
+            async def post(payload):
+                async with self.client.post(server.make_url("/v1/physical"),
+                        json={"instance_id":runtime.instance_id,**payload},headers=self.headers) as response:
+                    return response.status,await response.json()
+            before = runtime.state()
+            task = asyncio.create_task(post(body))
+            msg,addr = await self.receive()
+            self.assertEqual(msg["method"],"udp_sess_new")
+            self.peer.sendto(json.dumps({"id":msg["id"],"method":"udp_sess_token",
+                "params":{"token":"a"*32}}).encode(),addr)
+            code,admitted = await task
+            self.assertEqual(code,200)
+            sid = admitted["sessions"][0]["id"]
+            msg,_ = await self.receive()
+            self.assertEqual(msg["method"],"set_scene")
+            await runtime.physical.output.drain()
+            self.authority.value = DeviceState(False,ORIGINAL.target)
+            at[0] = 124.02
+            runtime.tick()
+            async with asyncio.timeout(1):
+                while runtime.manager.snapshot(sid).phase != "stopped":
+                    await asyncio.sleep(.01)
+            result = receipt(case,["lamp"],before,admitted,runtime.state(),sid)
+            self.assertTrue(result["comparison_valid"])
+            self.assertTrue(result["restore_confirmed_by_engine"])
+            self.assertAlmostEqual(result["active_seconds"],24.02)
+            self.assertAlmostEqual(result["mean_submitted_fps"],1/24.02)
+            self.assertEqual(result["stop_reason"],"auto_end")
+            self.assertEqual(self.authority.value,ORIGINAL)
+
+    async def test_admission_review_http_is_read_only(self):
+        status,body = await self.request({"op":"admission_review","devices":["lamp"]})
+        self.assertEqual(status,200)
+        self.assertEqual(body["admission_review"],{"devices":[{"device_id":"lamp",
+            "phase":"state_read","reason":"snapshot_readable","power":True,"mode":"rgb"}],
+            "state_read_only":True,"hardware_qualified":False})
+        self.assertEqual((await self.request({"op":"admission_review","devices":["lamp","lamp"]}))[0],400)
+        self.assertEqual(self.runtime.manager.snapshots(),())
+        self.assertEqual(self.authority.writes,[])
+        with self.assertRaises(TimeoutError):
+            async with asyncio.timeout(.02):
+                await self.receive()
 
     async def test_default_no_physical_route_and_explicit_opt_in(self):
         with self.assertRaises(ValueError):

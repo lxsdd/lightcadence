@@ -15,7 +15,7 @@ from typing import Protocol
 from .chroma import ChromaV2Adapter
 from .effects import Effect, EffectKind, LightTarget, PowerOffTarget
 from .output import DeviceOutput, OutputCoordinator
-from .sessions import Conflict, DeviceState, SessionError, SessionManager, StopPolicy, TimelineStart
+from .sessions import Conflict, DeviceState, SessionError, SessionManager, StopPolicy, TimelineStart, Phase, ordered_positions
 
 
 class AdmissionFailureDetails:
@@ -253,6 +253,7 @@ class PhysicalSessions:
         # Test-only effective output profiles, never persistent device bindings.
         self._trial_previous = {}
         self.trial_rates = {}
+        self._trial_evidence = {}
         self.white_preflight = None
         self.effect_preflight = None
         self.state_allowed = None
@@ -274,6 +275,57 @@ class PhysicalSessions:
             recovery = self.journal.recovery_conflicts(devices)
             if recovery:
                 raise Conflict(recovery)
+
+    async def review_admission(self, devices):
+        """One explicitly selected state read per device, no acquisition or write.
+
+        Share the existing reservation, recovery and budget fences. Return only
+        sanitized findings; a readable snapshot is not a successful show.
+        """
+        if (not isinstance(devices, (list, tuple)) or not devices
+                or any(not isinstance(d, str) or d not in self._adapters for d in devices)
+                or len(set(devices)) != len(devices)):
+            raise SessionError("select unique enrolled devices")
+        selected = tuple(devices)
+        conflicts = {d: self.manager.owner(d) or "operation_pending" for d in selected
+                     if self.manager.owner(d) is not None or d in self._reserved}
+        if conflicts:
+            raise Conflict(conflicts)
+        self._check_recovery(selected)
+        self._reserved.update(selected)
+        rows = []
+        try:
+            for d in selected:
+                adapter = self._adapters[d]
+                phase = "capacity"
+                try:
+                    check = getattr(adapter.state_port, "check_capacity", None)
+                    if callable(check):
+                        check(adapter.profile, "start")
+                    phase = "state_read"
+                    original = await adapter.observe()
+                except OSError as exc:
+                    rows.extend(AdmissionFailureDetails(phase, [(d, exc)]).failures)
+                except SessionError:
+                    rows.append({"device_id":d,"phase":phase,"reason":"unsupported_snapshot"})
+                else:
+                    rows.append({"device_id":d,"phase":"state_read","reason":"snapshot_readable",
+                                 "power":original.power,
+                                 "mode":"ct" if original.kelvin is not None else "rgb"})
+            return rows
+        finally:
+            self._reserved.difference_update(selected)
+
+    def trial_evidence(self):
+        return {sid:{**row,"positions":dict(row["positions"])}
+                for sid,row in self._trial_evidence.items()}
+
+    def note_trial_stop(self, session_id, at, cause):
+        row = self._trial_evidence.get(session_id)
+        if row is not None and row["stop_reason"] is None:
+            elapsed = at - self.manager.snapshot(session_id).started_at
+            row["stop_reason"] = cause
+            row["active_seconds"] = elapsed if isfinite(elapsed) and elapsed >= 0 else None
 
     def maintenance_supported(self, device):
         adapter = self._adapters.get(device)
@@ -421,6 +473,9 @@ class PhysicalSessions:
                 self._trial_previous.update({d: self.output.devices[d] for d in selected})
                 self.output.devices.update(trial_outputs)
                 self.trial_rates[session.id] = trial_fps
+                self._trial_evidence[session.id] = {
+                    "positions": dict(coordinates) if coordinates is not None else ordered_positions(selected),
+                    "stop_reason": None, "active_seconds": None}
             self._requests[request_id] = (fingerprint, session.id)
             return session
         except BaseException:
@@ -560,4 +615,9 @@ class PhysicalSessions:
         return await self.output.detach(session_id, revision, device_id)
 
     async def stop(self, session_id, revision):
+        if session_id in self.trial_rates:
+            current = self.manager.snapshot(session_id)
+            if (current.phase is Phase.RUNNING and type(revision) is int
+                    and current.revision == revision):
+                self.note_trial_stop(session_id, self.output.clock(), "manual")
         return await self.output.stop(session_id, revision)

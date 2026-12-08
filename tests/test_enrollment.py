@@ -97,6 +97,27 @@ class EnrollmentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.state.states["lamp"], ORIGINAL)
         self.assertFalse(self.runtime._adapters["lamp"].transport.ready)
 
+    async def test_stop_already_restored_after_uncertain_ack_is_read_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            journal=self.durable(directory)
+            session=await self.start()
+            self.state.states["lamp"]=CHANGED
+            self.state.confirm=False
+            pending=await self.runtime.stop(session.id,session.revision)
+            self.assertEqual(pending.phase,Phase.STOPPING)
+            self.assertEqual(self.state.states["lamp"],ORIGINAL)
+            self.assertEqual(self.state.writes,[("lamp",ORIGINAL)])
+            self.assertIn("lamp",journal.records)
+            reads=len(self.state.reads)
+            # A fresh full read proves the original state despite the lost
+            # acknowledgement; do not write again or remove the hold early.
+            stopped=await self.runtime.stop(session.id,pending.revision)
+            self.assertEqual(stopped.phase,Phase.STOPPED)
+            self.assertEqual(len(self.state.reads),reads+1)
+            self.assertEqual(self.state.writes,[("lamp",ORIGINAL)])
+            self.assertEqual(journal.records,{})
+            await self.runtime.close()
+
     async def test_unconfirmed_readback_keeps_lease_and_explicit_retry(self):
         session = await self.start()
         self.state.states["lamp"] = CHANGED
@@ -544,6 +565,37 @@ class EnrollmentTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.runtime.recover("lamp", current, "keep"), "confirmed")
             self.assertEqual(self.state.states["lamp"], CHANGED)
             self.assertEqual(len(self.state.writes), 1)
+            await self.runtime.close()
+
+    async def test_unmatched_old_recovery_blocks_new_registry_identity_before_io(self):
+        with tempfile.TemporaryDirectory() as directory:
+            journal=self.durable(directory)
+            journal.add({"lamp":ORIGINAL},StopPolicy.RESTORE)
+            await self.runtime.close()
+            # Same endpoint, different registry key: this is not proof of
+            # a different physical lamp. The old durable record must survive.
+            replacement=replace(self.p,device_id="renamed",ha_registry_id="new-ha")
+            journal=RecoveryJournal(directory,{"renamed":"new-binding"})
+            self.runtime=PhysicalSessions([replacement],self.state,enabled=True,journal=journal)
+            row=journal.snapshot()[0]
+            self.assertFalse(row["binding_matches"])
+            self.assertEqual(journal.recovery_conflicts(("renamed",)),{"renamed":"recovery_binding_unresolved"})
+            with self.assertRaises(Conflict):
+                await self.runtime.start("new","zone",["renamed"],EFFECT)
+            with self.assertRaises(Conflict):
+                await self.runtime.manual_off("renamed")
+            with self.assertRaises(ValueError):
+                journal.add({"renamed":ORIGINAL},StopPolicy.RESTORE)
+            self.assertEqual(self.state.reads,[])
+            self.assertEqual(self.state.writes,[])
+            self.assertEqual(journal.snapshot(),[row])
+            await self.runtime.close()
+            # Restoring the original binding makes explicit recovery possible.
+            journal=self.durable(directory)
+            self.assertTrue(journal.snapshot()[0]["binding_matches"])
+            self.assertEqual(await self.runtime.recover("lamp",row["record_id"],"keep"),"confirmed")
+            self.assertEqual(journal.snapshot(),[])
+            self.assertEqual(self.state.writes,[])
             await self.runtime.close()
 
     async def test_manual_detach_clears_durable_intent_before_write(self):

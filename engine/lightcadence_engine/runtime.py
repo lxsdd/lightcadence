@@ -758,7 +758,7 @@ class PhysicalRuntime(PreviewRuntime):
         for d in devices:
             nominal=effect.render(elapsed,coords[d],None,d)
             row={"nominal":asdict(nominal),"position":coords[d],"profile":None,"transport":None,
-                 "owner":self.manager.owner(d),"recovery_required":bool(self.physical.journal and d in self.physical.journal.recovery)}
+                 "owner":self.manager.owner(d),"recovery_required":bool(self.physical.journal and self.physical.journal.recovery_conflicts((d,)))}
             if d not in self.device_bindings:
                 rows[d]={**row,"status":"blocked","reason":"Device not enrolled"}
                 continue
@@ -897,10 +897,11 @@ class PhysicalRuntime(PreviewRuntime):
                         "restart_not_authorized"]
             if busy:
                 blockers.append("local_show_or_operation_active")
-            if journal is None or journal.fault or d in journal.recovery:
+            if journal is None or journal.fault or journal.recovery_conflicts((d,)):
                 blockers.append("recovery_unresolved_or_journal_unavailable")
             if journal is not None:
                 blockers.extend(journal.maintenance_conflicts((d,)).values())
+                blockers.extend(journal.recovery_conflicts((d,)).values())
             row.update(native_quota_rejections=budget["native_quota_rejections"],
                        native_quota_hold_seconds=budget["admission_hold_seconds"],
                        quota_history_scope="engine_process_only",

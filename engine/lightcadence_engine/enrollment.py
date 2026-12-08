@@ -159,7 +159,10 @@ class ProfiledChroma:
         if self.state_allowed is not None and not self.state_allowed(intent.device_id, intent.state):
             return False
         current = await self.observe()
-        if self._off_original is not None and current == intent.state:
+        if current == intent.state:
+            # The fresh, identity-bound full observation already confirms
+            # the intent. No write acknowledgement or redundant verification
+            # is required when no state-changing command is sent.
             return True
         if await self.state_port.write(self.profile, intent.state) is not True:
             return False
@@ -219,9 +222,9 @@ class PhysicalSessions:
             maintenance = self.journal.maintenance_conflicts(devices)
             if maintenance:
                 raise Conflict(maintenance)
-            blocked = set(devices) & self.journal.recovery
-            if blocked:
-                raise Conflict({d: "recovery_required" for d in blocked})
+            recovery = self.journal.recovery_conflicts(devices)
+            if recovery:
+                raise Conflict(recovery)
 
     def maintenance_supported(self, device):
         adapter = self._adapters.get(device)

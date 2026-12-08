@@ -230,9 +230,18 @@ class RecoveryJournal:
                  "binding_matches":self.keys.get(d)==row["binding"]}
                 for d,row in sorted(self.maintenance.items())]
 
+    def recovery_conflicts(self, devices):
+        # A stale record for an absent/rebound key may still identify a real
+        # lamp enrolled under a new key. The journal cannot establish that
+        # the new key belongs to a different physical device.
+        if any(self.keys.get(d)!=row["binding"] for d,row in self.records.items()):
+            return {d:"recovery_binding_unresolved" for d in devices}
+        return {d:"recovery_required" for d in devices if d in self.recovery}
+
     def add(self, originals, policy):
         self.require_healthy()
-        if set(originals) & self.records.keys() or self.maintenance_conflicts(originals):
+        if (set(originals) & self.records.keys() or self.maintenance_conflicts(originals)
+                or self.recovery_conflicts(originals)):
             raise ValueError("device already recorded")
         records = dict(self.records)
         for device, state in originals.items():

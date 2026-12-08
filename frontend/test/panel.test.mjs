@@ -194,12 +194,12 @@ try {
     await page.evaluate(async()=>{
       await customElements.whenDefined("lightcadence-panel");
       const el=document.querySelector("lightcadence-panel");
-      window.recoveryCalls=[];
+      window.recoveryCalls=[];window.recoveryRebound=false;
       const s={schema_version:1,instance_id:"restarted",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a"],sessions:[],targets:{},recovery_required:[{device_id:"a",record_id:"record",original:{power:true,target:{red:1,green:0,blue:0,brightness:.5}},policy:"restore",binding_matches:true}]};
       el.hass={callWS:async msg=>{
         if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["entry"],physical_output_enabled:true,lights:[{id:"a",name:"Lamp A",entity_id:"light.a",available:true,area_id:null}]};
         if(msg.payload){window.recoveryCalls.push(structuredClone(msg));s.recovery_required=[];return {...structuredClone(s),manual_result:"confirmed"};}
-        return structuredClone(s);
+        return window.recoveryRebound?{...structuredClone(s),recovery_required:[{...s.recovery_required[0],device_id:"old-id",binding_matches:false}]}:structuredClone(s);
       }};
     });
     await page.getByRole("heading",{name:"Recovery required",exact:true}).waitFor();
@@ -207,6 +207,13 @@ try {
     await page.getByLabel("Manual lamp",{exact:true}).selectOption("a");
     assert.equal(await page.getByRole("button",{name:"Turn off lamp"}).isDisabled(),true);
     assert.equal(await page.evaluate(()=>window.recoveryCalls.length),0);
+    await page.evaluate(()=>window.recoveryRebound=true);
+    await page.getByText("Unresolved recovery binding — new starts and manual actions are blocked for all enrolled lamps. Restore the original enrollment identity before continuing.",{exact:true}).waitFor();
+    assert.equal(await page.getByRole("checkbox").isDisabled(),true);
+    assert.equal(await page.getByRole("button",{name:"Turn off lamp"}).isDisabled(),true);
+    assert.equal(await page.getByRole("button",{name:"Keep current state"}).isDisabled(),true);
+    await page.evaluate(()=>window.recoveryRebound=false);
+    await page.getByText("Identity will be rechecked",{exact:true}).waitFor();
     await page.getByRole("button",{name:"Keep current state"}).click();
     await page.getByRole("status").filter({hasText:"Recovery resolved"}).waitFor();
     assert.equal(await page.getByRole("checkbox").isDisabled(),false);

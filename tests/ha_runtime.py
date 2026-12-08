@@ -21,6 +21,7 @@ from homeassistant.const import __version__ as HA_VERSION
 
 from engine.lightcadence_engine.server import create_app
 from engine.lightcadence_engine.runtime import PhysicalRuntime
+from engine.lightcadence_engine.library import ProjectLibrary
 from engine.lightcadence_engine.enrollment import ChromaProfile, Observation
 from engine.lightcadence_engine.yeelight_lan import _decode
 from test_yeelight_lan import ChromaPeer
@@ -502,6 +503,7 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
     fixture = SimpleNamespace(chroma_messages=[])
     peers = []
     engine = None
+    storage = tempfile.TemporaryDirectory(prefix="lightcadence-ha-library-")
     try:
         for _ in (a, b):
             peer, _protocol = await asyncio.get_running_loop().create_datagram_endpoint(
@@ -512,6 +514,8 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
                     for d, peer in zip((a, b), peers, strict=True)]
         authority = SyntheticStatePort([a.id, b.id])
         runtime = PhysicalRuntime(profiles, authority, enabled=True)
+        runtime.library.close()
+        runtime.library = ProjectLibrary(storage.name)
         engine = web.AppRunner(create_app(TOKEN, runtime), access_log=None)
         await engine.setup()
         port = 17843
@@ -890,6 +894,40 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             result=report["result"]["scene_draft_review"]
             assert result["native_entities"]=={b.entity_id:{"state":"off"}} and not result["comparison_ready"],result
             assert len(authority.writes)==before_new and authority.states==originals
+            # Explicit timed start is exercised through the real HA action registry.
+            # Fixed synthetic wall time avoids a real date or clock dependency.
+            stamp="2030-01-02T03:00:00+00:00"
+            epoch=datetime.fromisoformat(stamp).timestamp()
+            runtime.wall_clock=lambda:epoch+1.
+            leaf={"kind":"static","period_seconds":4,"brightness":.5,"color":[1,.5,.1],"width":.25}
+            timed_effect={**leaf,"kind":"timeline","loop":False,"auto_end":True,"tracks":[{
+                "name":"Synthetic timed track","devices":[a.id],"clips":[{"start":0,"duration":900,
+                "fade_in":0,"fade_out":0,"keyframes":[],"layer":{"effect":leaf,"opacity":1,"blend":"over"}}]}]}
+            zone.command({"op":"library_save","revision":zone.data["revision"],"kind":"scenes","id":None,
+                          "value":{"name":"Synthetic timed automation","zone_id":zid,"effect":timed_effect,"stop_policy":"restore"}})
+            timed_id=next(row["id"] for row in zone.snapshot()["scenes"] if row["name"]=="Synthetic timed automation")
+            timed_data={"scene_id":timed_id,"start_at":stamp,"latest_start_seconds":30.,"occurrence_id":"synthetic-timed"}
+            before_timed=len(authority.writes)
+            for msg_id,data in ((45,{**timed_data,"start_at":"2030-01-02T03:01:00Z"}),
+                                (46,{**timed_data,"start_at":"2030-01-02T02:59:00Z"}),
+                                (47,{k:v for k,v in timed_data.items() if k!="occurrence_id"})):
+                refused=await command(ws,msg_id,"call_service",domain="lightcadence",service="start_scene",service_data=data)
+                assert not refused["success"],refused
+            assert len(authority.writes)==before_timed and runtime.manager.owner(a.id) is None
+            async with await auth(session,ordinary) as denied_ws:
+                denied=await command(denied_ws,1,"call_service",domain="lightcadence",service="start_scene",service_data=timed_data)
+                assert not denied["success"],denied
+            accepted=await command(ws,48,"call_service",domain="lightcadence",service="start_scene",service_data=timed_data)
+            assert accepted["success"],accepted
+            timed_session=next(s for s in runtime.state()["sessions"] if s["phase"]=="running")
+            assert timed_session["scene_origin"]["timing"]["start_at_utc"]==stamp,timed_session
+            assert timed_session["timeline"]["clock_locked"] and timed_session["timeline"]["playhead"]>=1.,timed_session
+            stopped=await command(ws,49,"call_service",domain="lightcadence",service="stop_scene",service_data={"scene_id":timed_id})
+            assert stopped["success"],stopped
+            assert runtime.manager.owner(a.id) is None and authority.states==originals
+            refused=await command(ws,50,"call_service",domain="lightcadence",service="start_scene",service_data=timed_data)
+            assert not refused["success"] and runtime.manager.owner(a.id) is None,refused
+            print("HA_RUNTIME_ABSOLUTE_TIMED_SCENE_ACTION=PASS")
         assert await hass.config_entries.async_unload(entry_id)
         try:
             await hass.services.async_call("lightcadence", "turn_off", {"entity_id": a.entity_id}, blocking=True)
@@ -902,6 +940,7 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             await engine.cleanup()
         for peer in peers:
             peer.close()
+        storage.cleanup()
     print("HA_RUNTIME_PHYSICAL_MODE_COOPERATIVE_HANDOVER=PASS")
 
 

@@ -31,3 +31,14 @@ matches require individual session control. Stopping still works after a scene
 was edited/deleted; provenance belongs to the launched session. Manual detach,
 recovery and stop policy are unchanged. Panel quick starts are independent
 editor launches, not saved-scene actions. No actual hardware validation yet.
+
+
+## Absolute-time one-shot scene launch
+
+The existing `lightcadence.start_scene` action accepts three optional fields **together**:
+`start_at` (timezone-aware ISO 8601), `latest_start_seconds` (owner-selected nonnegative finite tolerance, strictly shorter than the timeline), and `occurrence_id` (owner-selected stable identity shared by alternative scenes for one event).
+Use an explicitly configured HA time trigger at the desired start; this does not install an automation or pre-arm a future event. An early request is rejected without consuming the occurrence. A late request outside its window is rejected, never restarted from zero. The server maps the supplied absolute start to its existing monotonic timeline at admission, rechecks the deadline after physical preparation, and uses the existing renderer and lease/restore path. A clock-locked timeline cannot be paused or sought; Stop, individual manual takeover and other sessions remain available. No relative clock shift from client reconnects or a subsequent wall-clock correction. A trusted host clock at admission is required; this is not optical synchronization or clock-quality measurement.
+
+Only non-looping auto-end timelines with a healthy persistent library are accepted. Before attempting admission, the engine creates a durable exclusive local occurrence receipt keyed by the canonical UTC instant and occurrence ID. A failed or uncertain attempt is intentionally consumed, not replayed; a new request ID, process restart or alternative scene with the same occurrence does not authorize replay. Same-instance identical successful requests return the existing session. No automatic resume after restart; existing recovery rules apply to interrupted device state. Keep the receipt with the protected owner-local library; no scene or HA configuration is written by this timing feature. This first implementation does not pre-arm schedules or decide a user's allowed lateness, and no hardware timing is qualified by synthetic tests.
+
+Receiver transfer: original tests use exact donor synthetic authority/transport locally in the test module until separate simulation integration. No pre-arming, scheduler, automation installation or real hardware writes. Absolute start is an admission window and monotonic phase reference, not a measured optical synchronization guarantee. Preserve occurrence receipts and the persistent library across maintenance; do not erase them to retry a show. Performance NOT_MEASURED.

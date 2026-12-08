@@ -131,6 +131,7 @@ class PreviewDeploymentTests(unittest.TestCase):
         composition.write_text("synthetic separate simulation composition")
         with self.assertRaises(ValueError):
             verify(self.a)
+        (self.a / MANIFEST).unlink()
         seal(self.a, "a"*40, "node", "npm")
         self.assertIn(SIMULATION_COMPOSE, verify(self.a)["files"])
         composition.write_text("changed")

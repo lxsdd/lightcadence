@@ -252,3 +252,34 @@ paths with synthetic environment values, tests each missing required setting,
 checks mounts, port, privileges and no path creation, and retains original native
 simulation/physical coexistence and engine no-device-I/O tests. Independent second
 review and hardware acceptance OPEN; performance NOT_MEASURED.
+
+### Read-only host binding preflight
+
+Before any separately authorized coexistence deployment, verify the sealed bundle
+and run the following from that exact bundle with the actual primary and simulation
+Compose bind settings exported (not example paths):
+
+```sh
+python3 -B -m engine.lightcadence_engine.simulation_preflight --primary-mode physical_candidate
+```
+
+Use `--primary-mode preview` only for an actual primary preview with no physical
+bind settings. A persistent primary library is required for this coexistence
+check; an ephemeral primary is not covered. The checker requires the explicit
+primary token/library and, for physical mode, device/journal paths. It rejects
+relative, missing, wrong-type and symlinked sources; equal and nested paths,
+shared endpoint inodes, token reuse (including equal contents), incorrect archive
+digest, and unmarked nonempty or differently bound simulation libraries. The
+preflight reads only the two tokens, archive digest and marker; it never prints
+private paths, tokens, contents or exceptions and does not create files, run
+Docker, contact HA or touch devices. Token files up to 4096 bytes are accepted
+for this host check. The original container check-config must still validate
+ZIP members, persistence and actual container UID access. Bind mounts that expose
+subtrees through unrelated mount roots, later path replacement and incorrect or
+incomplete operator-supplied primary paths are not guaranteed detectable; compare
+actual primary mounts locally before using this check. It is an advisory point-in-time
+check, not authorization, an atomic mount reservation or proof of network isolation.
+No port probe, service start, chmod, data migration or installation is performed.
+The original rollback manifest test now removes only its disposable synthetic
+manifest before resealing; the production refusal to seal over an existing
+manifest is unchanged. Performance NOT_MEASURED.

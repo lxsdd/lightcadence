@@ -1202,6 +1202,71 @@ try {
     }
     await page.close();
   });
+  await test("reviewed nominal scene goal stages calibration without applying corrected commands",async()=>{
+    const page=await browser.newPage({viewport:{width:390,height:844}});
+    const errors=[];page.on("pageerror",e=>errors.push(e.message));
+    await page.goto(origin);
+    await page.evaluate(async()=>{
+      await customElements.whenDefined("lightcadence-panel");
+      const panel=document.querySelector("lightcadence-panel");window.sceneCalibrationCalls=[];
+      const lights=["a","b"].map(id=>({id,entity_id:"light."+id,name:"Lamp "+id,available:true,area_id:null,
+        transport:{kind:"yeelight_tcp",ct_min_kelvin:2700,ct_max_kelvin:6500}}));
+      const binding={model:"synthetic",firmware:"1",transport:"yeelight_tcp"};
+      const goal={state:"on",color_mode:"rgb",rgb_color:[255,100,0],brightness:102};
+      const draft={id:"draft",revision:1,name:"Synthetic matrix",source_schema:"lightcadence-authored-scene.v1",
+        devices:[{key:"one",entity_id:"light.b",source_registry_id:"b",related_entity_ids:[],binding:{id:"b",entity_id:"light.b"}}],
+        scenes:[{key:"scene",name:"Synthetic evening",original:{one:null},targets:{one:goal}}]};
+      const state={schema_version:1,instance_id:"scene-calibration",output_mode:"physical_candidate",physical_output_enabled:true,
+        enrolled_devices:["a","b"],calibration_bindings:{a:binding,b:binding},sessions:[],targets:{},
+        library:{revision:1,zones:[],scenes:[],scene_drafts:[draft],calibrations:[],persistent:true,fault:false}};
+      const linear=v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;};
+      panel.hass={callWS:async msg=>{
+        if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["entry"],physical_output_enabled:true,lights};
+        const p=msg.payload;if(p){window.sceneCalibrationCalls.push(structuredClone(p));
+          if(p.op==="scene_draft_review"){
+            const g=p.value.scenes[0].targets.one;
+            const nominal=g?.state==="on"?(g.color_mode==="color_temp"?
+              {red:1,green:1,blue:1,kelvin:g.color_temp_kelvin,brightness:g.brightness/255}:
+              {red:linear(g.rgb_color[0]),green:linear(g.rgb_color[1]),blue:linear(g.rgb_color[2]),brightness:g.brightness/255}):null;
+            return {...structuredClone(state),scene_draft_review:{instance_id:state.instance_id,revision:1,
+              scene_key:"scene",name:"Synthetic evening",complete:false,comparison_ready:false,hardware_qualified:false,
+              targets:{one:{original:null,goal:g,device_id:"b",nominal,status:"blocked",reason:"Synthetic projection unavailable",
+                ha:{state:"on",rgb_color:[1,2,3],brightness:9}}}}};
+          }
+        }return structuredClone(state);
+      }};
+    });
+    await page.getByText("Connected",{exact:true}).waitFor();
+    await page.getByText("Private scene draft workspace",{exact:true}).click();
+    await page.getByLabel("Saved inactive draft",{exact:true}).selectOption("draft");
+    const prepare=page.getByRole("button",{name:"Prepare reviewed goal for calibration",exact:true});
+    const review=page.getByRole("button",{name:"Review edited scene targets",exact:true});
+    assert.equal(await prepare.count(),0);
+    await review.click();await prepare.click();
+    await page.getByRole("button",{name:"Use reviewed scene goal",exact:true}).waitFor();
+    await page.getByLabel("one Brightness (1–255)",{exact:true}).fill("103");
+    assert.equal(await prepare.count(),0);
+    assert.equal(await page.getByRole("button",{name:"Use reviewed scene goal",exact:true}).count(),0);
+    await page.getByLabel("one Brightness (1–255)",{exact:true}).fill("102");
+    await review.click();await prepare.click();
+    await page.getByRole("button",{name:"Use reviewed scene goal",exact:true}).click();
+    assert.equal(await page.getByLabel("Calibration lamp",{exact:true}).inputValue(),"b");
+    assert.equal(await page.getByLabel("Calibration reference",{exact:true}).inputValue(),"");
+    assert.equal(await page.getByLabel("Calibration goal colour",{exact:true}).inputValue(),"#ff6400");
+    assert.equal(await page.getByLabel("Calibration command colour",{exact:true}).inputValue(),"#ff6400");
+    assert.equal(await page.getByLabel("Reference brightness (%)",{exact:true}).inputValue(),"40");
+    assert.equal(await page.getByRole("button",{name:"Start comparison",exact:true}).isDisabled(),true);
+    await page.getByLabel("Calibration reference",{exact:true}).selectOption("a");
+    assert.equal(await page.getByRole("button",{name:"Start comparison",exact:true}).isDisabled(),false);
+    assert.deepEqual(await page.evaluate(()=>window.sceneCalibrationCalls.map(p=>p.op)),["scene_draft_review","scene_draft_review"]);
+    await page.getByLabel("one target mode",{exact:true}).selectOption("off");
+    await review.click();await page.getByText("Draft reviewed — no lamp or scene changed.",{exact:true}).waitFor();
+    assert.equal(await prepare.count(),0);
+    assert.deepEqual(await page.evaluate(()=>window.sceneCalibrationCalls.map(p=>p.op)),["scene_draft_review","scene_draft_review","scene_draft_review"]);
+    assert.deepEqual(errors,[]);
+    await page.close();
+  });
+
   await test("new static scene batch edit and complete inactive proposal",async()=>{
     const page=await browser.newPage({viewport:{width:390,height:844}});
     await page.goto(origin);

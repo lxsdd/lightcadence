@@ -2,6 +2,8 @@ import {LitElement,html,css,nothing} from "lit";
 import {workspaceStyles} from "./workspace-styles";
 import {uniqueJson} from "./floor-import";
 import type {SceneReview} from "./floorplan";
+import {validCalibrationGoal} from "./calibration";
+import type {CalibrationSelection} from "./calibration";
 
 type Target=Record<string,unknown>|null;
 type Binding={id:string;entity_id:string};
@@ -248,6 +250,20 @@ export class LightCadenceSceneDrafts extends LitElement{
     const detail:DraftSeed={instance:this.instanceId,revision:this.baseRevision,name:this.scene.name,mode,targets};
     this.dispatchEvent(new CustomEvent("scene-draft-seed",{detail,bubbles:true,composed:true}));
   }
+  private sceneCalibrationGoal(device:Device):CalibrationSelection|undefined{
+    const review=this.currentReview,scene=this.scene,row=review?.targets[device.key],binding=device.binding;
+    if(this.disabled||!this.physical||this.privateReference||!scene||!binding||!this.bindingValid(device)
+        ||!this.enrolled.includes(binding.id)||scene.targets[device.key]?.state!=="on"
+        ||row?.device_id!==binding.id||!validCalibrationGoal(row.nominal))return undefined;
+    // The nominal goal can remain useful when B cannot yet be projected,
+    // e.g. missing RGB white anchors. Do not copy native corrected values.
+    return {device:binding.id,instance:this.instanceId,revision:this.baseRevision,
+      sceneGoal:{name:scene.name,entity_id:binding.entity_id,nominal:clone(row.nominal)}};
+  }
+  private stageSceneGoal(device:Device){
+    const detail=this.sceneCalibrationGoal(device);
+    if(detail)this.dispatchEvent(new CustomEvent("scene-draft-calibration",{detail,bubbles:true,composed:true}));
+  }
   private field(key:string,t:Target,field:string,label:string,min:number,max:number,step:number,index?:number){
     const v=index===undefined?t?.[field]:(t?.[field] as unknown[])?.[index];
     return html`<label>${label}<input aria-label=${key+" "+label} type="number" min=${min} max=${max} step=${step} .value=${v==null?"":String(v)}
@@ -318,7 +334,7 @@ export class LightCadenceSceneDrafts extends LitElement{
             <label>Target mode<select aria-label=${device.key+" target mode"} .value=${m} ?disabled=${locked} @change=${(e:Event)=>this.setMode(device.key,t,(e.target as HTMLSelectElement).value)}>${["unchanged","off","rgb","hs","color_temp"].map(x=>html`<option value=${x}>${x}</option>`)}</select></label>
             ${t?.state==="on"?html`<div class="numbers">${this.field(device.key,t,"brightness","Brightness (1–255)",1,255,1)}${m==="rgb"?["Red","Green","Blue"].map((x,i)=>this.field(device.key,t,"rgb_color",x,0,255,1,i)):m==="hs"?[this.field(device.key,t,"hs_color","Hue",0,360,.1,0),this.field(device.key,t,"hs_color","Saturation",0,100,.1,1)]:this.field(device.key,t,"color_temp_kelvin","Kelvin",1700,6500,1)}</div>`:nothing}
             <button ?disabled=${locked} @click=${()=>this.setTarget(device.key,clone(s.original[device.key]))}>Restore original target</button>
-            ${this.physical&&device.binding&&this.enrolled.includes(device.binding.id)?html`<button ?disabled=${locked||!this.bindingValid(device)} @click=${()=>this.dispatchEvent(new CustomEvent("scene-draft-calibration",{detail:{device:device.binding!.id,instance:this.instanceId,revision:this.baseRevision},bubbles:true,composed:true}))}>Prepare lamp for calibration</button>`:nothing}
+            ${this.physical&&device.binding&&this.enrolled.includes(device.binding.id)?html`<button ?disabled=${locked||!this.bindingValid(device)} @click=${()=>this.dispatchEvent(new CustomEvent("scene-draft-calibration",{detail:{device:device.binding!.id,instance:this.instanceId,revision:this.baseRevision},bubbles:true,composed:true}))}>Prepare lamp for calibration</button>${this.sceneCalibrationGoal(device)?html`<button @click=${()=>this.stageSceneGoal(device)}>Prepare reviewed goal for calibration</button>`:nothing}`:nothing}
             ${result?html`<p>Review: ${result.status}${result.reason?" — "+result.reason:""}${result.profile?" · "+result.profile.name:""}</p><p>A/B: ${result.ab_status??"not assessed"}${result.ab_reason?" — "+result.ab_reason:""}</p><p>Calibrated/native: ${format(result.ha)}</p>`:nothing}
           </article>`;})}`:nothing}
       `:nothing}

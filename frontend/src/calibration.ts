@@ -14,6 +14,12 @@ type ProfileValue=Omit<CalibrationRow,"id"|"revision">;
 export type CalibrationDraft={id:string;revision:number;name:string;reference:string;device:string;reference_binding:Binding;profile:ProfileValue;targets:Record<string,Raw>;source:Source|null};
 const sameBinding=(a:Binding|undefined,b:Binding|undefined)=>!!a&&!!b&&a.model===b.model&&a.firmware===b.firmware&&a.transport===b.transport;
 type Target={red:number;green:number;blue:number;brightness:number;kelvin?:number};
+export type CalibrationSelection={device:string;instance:string;revision:number;sceneGoal?:{name:string;entity_id:string;nominal:Target}};
+export function validCalibrationGoal(t:Target|null|undefined):t is Target{
+  return !!t&&[t.red,t.green,t.blue,t.brightness].every(v=>Number.isFinite(v)&&v>=0&&v<=1)
+    &&t.brightness>=.01&&(t.kelvin===undefined?Math.max(t.red,t.green,t.blue)>0:
+      Number.isInteger(t.kelvin)&&t.kelvin>=1700&&t.kelvin<=6500&&t.red===1&&t.green===1&&t.blue===1);
+}
 type Comparison={reference:string|null;variant?:"A"|"B";targets:Record<string,Target>};
 type Session={id:string;phase:string;revision:number;generation?:number;devices:string[];comparison?:Comparison};
 export type TransportStatus={session_id:string;generation:number;outcome:string;sequence?:number|null};
@@ -31,12 +37,39 @@ const rgb=(value:string)=>[1,3,5].map(i=>parseInt(value.slice(i,i+2),16));
 const toHex=(t:Target)=>hex([t.red,t.green,t.blue].map(v=>Math.round(255*(v<=.0031308?12.92*v:1.055*v**(1/2.4)-.055))));
 class CalibrationAssistant extends LitElement {
   static properties={floorSelection:{attribute:false},lights:{attribute:false},snapshot:{attribute:false},projection:{attribute:false},disabled:{type:Boolean},reference:{state:true},device:{state:true},goal:{state:true},command:{state:true},level:{state:true},outLevel:{state:true},points:{state:true},curve:{state:true},minimum:{state:true},title:{state:true},model:{state:true},selected:{state:true},draftRevision:{state:true},draftInstance:{state:true},projectionGoal:{state:true},whiteMode:{state:true},goalKelvin:{state:true},outKelvin:{state:true},whitePoints:{state:true},excludedCt:{state:true},checkpoint:{state:true},source:{state:true}};
-  declare floorSelection?:{device:string;instance:string;revision:number};
+  declare floorSelection?:CalibrationSelection;
   declare lights:Lamp[];declare snapshot?:Snap;declare projection?:Projection;declare disabled:boolean;
   declare reference:string;declare device:string;declare goal:string;declare command:string;declare level:number;declare outLevel:number;declare points:Point[];declare curve:Level[];declare minimum:number;declare title:string;declare model:boolean;declare selected:string;declare draftRevision:number;declare draftInstance:string;declare projectionGoal:string;declare whiteMode:boolean;declare goalKelvin:number;declare outKelvin:number;declare whitePoints:WhitePoint[];declare excludedCt:CtRange[];declare checkpoint:string;declare source:Source|null;
   constructor(){super();this.lights=[];this.disabled=false;this.reference="";this.device="";this.goal="#ffffff";this.command="#ffffff";this.level=50;this.outLevel=50;this.points=[];this.curve=[];this.minimum=1;this.title="";this.model=false;this.selected="";this.draftRevision=-1;this.draftInstance="";this.projectionGoal="";this.whiteMode=false;this.goalKelvin=3000;this.outKelvin=3000;this.whitePoints=[];this.excludedCt=[];this.checkpoint="";this.source=null;}
   private get stagedFloorLamp(){const p=this.floorSelection,s=this.snapshot;return p&&p.instance===s?.instance_id&&p.revision===s?.library?.revision&&!s?.library?.fault&&s?.calibration_bindings?.[p.device]&&!s?.calibration_coverage?.devices[p.device]?.related?this.lights.find(l=>l.id===p.device):undefined;}
   private useFloorLamp(){const l=this.stagedFloorLamp;if(!l||this.disabled||this.active||l.id===this.device||(!this.whiteMode&&l.transport?.white_kelvin!==undefined))return;if(this.reference===l.id)this.reference="";this.choose(l.id);}
+  private get stagedSceneGoal(){
+    const goal=this.floorSelection?.sceneGoal,l=this.stagedFloorLamp;
+    return l&&goal&&l.entity_id===goal.entity_id&&validCalibrationGoal(goal.nominal)?goal:undefined;
+  }
+  private get canUseSceneGoal(){
+    const goal=this.stagedSceneGoal,l=this.stagedFloorLamp;
+    return !!goal&&!!l&&!this.disabled&&!this.active&&
+      (goal.nominal.kelvin!==undefined||l.transport?.white_kelvin===undefined);
+  }
+  private useSceneGoal(){
+    const goal=this.stagedSceneGoal,l=this.stagedFloorLamp;
+    if(!this.canUseSceneGoal||!goal||!l)return;
+    const t=goal.nominal;
+    // Copy an explicit nominal goal, never a calibrated command. Require
+    // an independently selected reference; staging cannot send a command.
+    if(this.device!==l.id)this.choose(l.id);
+    this.reference="";this.whiteMode=t.kelvin!==undefined;
+    this.level=this.outLevel=t.brightness*100;this.projectionGoal="";
+    if(t.kelvin!==undefined){
+      this.goalKelvin=t.kelvin;
+      if(this.native(l.id))this.outKelvin=this.inRange(l.id,t.kelvin)?t.kelvin:NaN;
+      // RGB-only white: retain the editable raw colour, not a guessed mapping.
+    }else{
+      this.goal=this.command=toHex(t);
+    }
+    this.dispatchEvent(new CustomEvent("calibration-selection-consumed",{detail:this.floorSelection,bubbles:true,composed:true}));
+  }
   private emit(command:CalibrationCommand){this.dispatchEvent(new CustomEvent("calibration-command",{detail:command,bubbles:true,composed:true}));}
   private get comparisons(){return this.snapshot?.sessions.filter(s=>s.phase==="running"&&s.comparison&&!s.comparison.variant&&s.comparison.reference!==null&&s.devices.length===2&&s.devices.includes(s.comparison.reference)&&s.devices.every(id=>this.snapshot?.calibration_bindings?.[id]&&s.comparison?.targets[id]))??[];}
   private get active(){return this.comparisons.find(s=>s.comparison!.reference===this.reference&&s.devices.includes(this.device));}
@@ -172,7 +205,7 @@ class CalibrationAssistant extends LitElement {
     const steps=this.guideSteps,remaining=steps.filter(step=>!step.recorded),projection=this.currentProjection;
     return html`<p>${s?.simulation_only?"SIMULATION ONLY — recorded anchors, comparison targets and transport results are synthetic, not measured light.":"Visual comparison — RGB or explicit native Kelvin reference. Compare sends real light commands only after pressing Start/Apply. Raw test targets bypass calibration. Stop the comparison in Running shows to restore originals. Other HA/LAN clients are not intercepted."}</p>
     ${this.renderCoverage()}
-    ${this.stagedFloorLamp?html`<p>Selected on saved floor: ${this.stagedFloorLamp.name}. Applying selection changes the editor only and replaces its unsaved profile fields. Save an inactive draft first if needed.</p><button ?disabled=${this.disabled||!!active||this.stagedFloorLamp.id===this.device||(!this.whiteMode&&this.stagedFloorLamp.transport?.white_kelvin!==undefined)} @click=${()=>this.useFloorLamp()}>Use selected floor lamp</button>`:this.floorSelection?html`<p role="status">Floor selection expired — select again on the current saved floor.</p>`:null}
+    ${this.floorSelection?.sceneGoal?this.stagedSceneGoal?html`<p>Reviewed nominal scene goal: ${this.stagedSceneGoal.name} · ${this.stagedFloorLamp?.name}. Copy the goal to the comparison form only. Choose the reference separately; no active profile or scene is changed. RGB-only white requires an explicit adjusted colour; an out-of-range native Kelvin command must be entered manually.</p><button ?disabled=${!this.canUseSceneGoal} @click=${()=>this.useSceneGoal()}>Use reviewed scene goal</button>`:html`<p role="status">Scene goal selection expired — review the current scene again.</p>`:this.stagedFloorLamp?html`<p>Selected on saved floor: ${this.stagedFloorLamp.name}. Applying selection changes the editor only and replaces its unsaved profile fields. Save an inactive draft first if needed.</p><button ?disabled=${this.disabled||!!active||this.stagedFloorLamp.id===this.device||(!this.whiteMode&&this.stagedFloorLamp.transport?.white_kelvin!==undefined)} @click=${()=>this.useFloorLamp()}>Use selected floor lamp</button>`:this.floorSelection?html`<p role="status">Floor selection expired — select again on the current saved floor.</p>`:null}
     ${this.comparisons.length?html`<p>Running comparisons on the server — reopen without sending commands. Switching pairs resets the unsaved profile draft.</p>${this.comparisons.map(a=>html`<button ?disabled=${this.disabled} @click=${()=>this.resume(a.id)}>Resume comparison: ${a.devices.map(id=>this.lights.find(l=>l.id===id)?.name??id).join(" / ")}</button>`)}`:null}
     <label><input type="checkbox" aria-label="Native Kelvin comparison" .checked=${this.whiteMode} ?disabled=${this.disabled||!!active} @change=${(e:Event)=>{this.whiteMode=(e.target as HTMLInputElement).checked;this.reference="";if(!this.whiteMode&&this.lights.find(l=>l.id===this.device)?.transport?.white_kelvin!==undefined)this.choose("");}}> Native Kelvin reference (enrolled Yeelight TCP only)</label>
     <div class="cols"><label>Reference lamp<select aria-label="Calibration reference" .value=${this.reference} ?disabled=${this.disabled||!!active} @change=${(e:Event)=>this.reference=(e.target as HTMLSelectElement).value}><option value="">Choose reference</option>${lamps.filter(l=>!this.whiteMode||!!this.native(l.id)).map(l=>html`<option value=${l.id}>${l.name}</option>`)}</select></label>

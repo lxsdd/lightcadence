@@ -92,6 +92,9 @@ class ChromaV2Adapter:
         return (self._socket is not None and self._token is not None
                 and not self._busy and self.clock() < self._expires)
 
+    def terminal_failure(self):
+        return not self.ready and not self._busy
+
     def close(self):
         self._token = None
         self._expires = 0.0
@@ -222,7 +225,7 @@ class ChromaV2Adapter:
     def output_profile(self, interval):
         """Bind the maintenance hook to the original output coordinator."""
         from .output import DeviceOutput
-        return DeviceOutput(self, interval, prepare=self.maintain, release=self.close)
+        return DeviceOutput(self, interval, prepare=self.maintain, release=self.close, terminal=self.terminal_failure)
 
     async def send_frame(self, frame: Frame):
         if frame.device_id != self.device_id:

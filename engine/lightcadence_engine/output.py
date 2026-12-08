@@ -34,6 +34,9 @@ class DeviceOutput:
     prepare: Callable[[], Awaitable[None]] | None = None
     # Synchronous, idempotent cleanup; no deferred I/O or device writes.
     release: Callable[[], None] | None = None
+    # True only when this acquired transport can no longer submit without
+    # explicit re-admission; a temporary capacity denial is not terminal.
+    terminal: Callable[[], bool] | None = None
 
     def __post_init__(self):
         if (isinstance(self.interval, bool) or
@@ -44,6 +47,8 @@ class DeviceOutput:
             raise ValueError("invalid output preparation hook")
         if self.release is not None and not callable(self.release):
             raise ValueError("invalid output release hook")
+        if self.terminal is not None and not callable(self.terminal):
+            raise ValueError("invalid terminal transport hook")
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,6 +114,7 @@ class OutputCoordinator:
         self._next_due: dict[str, float] = {}
         self._handover: set[str] = set()
         self._release_failed: set[str] = set()
+        self._terminal_owners: dict[str,str] = {}
         self.status: dict[str, OutputStatus] = {}
         self._metrics = {device: TransportMetrics() for device in self.devices}
         self.frame_allowed = None
@@ -116,7 +122,9 @@ class OutputCoordinator:
     def metrics(self):
         """Bounded process-local transport counters, not optical feedback."""
         return {device: {**metrics.snapshot(), **self.manager.mailbox_metrics(device),
-                         "in_flight": int(device in self._workers)}
+                         "in_flight": int(device in self._workers),
+                         "terminal_fenced": (device in self._terminal_owners and
+                             self._terminal_owners[device]==self.manager.owner(device))}
                 for device, metrics in self._metrics.items()}
 
     def pump(self) -> None:
@@ -126,9 +134,16 @@ class OutputCoordinator:
             owner = self.manager.owner(device)
             if (owner is None or self.manager.snapshot(owner).phase is not Phase.RUNNING
                     or device in self._handover or device in self._release_failed
-                    or device in self._workers
-                    or self._locks[device].locked()
-                    or now < self._next_due.get(device, float("-inf"))):
+                    or device in self._workers or self._locks[device].locked()):
+                continue
+            if self._terminal_owners.get(device)==owner:
+                # The same failed acquisition cannot be recovered by render
+                # ticks, seek, new generation, or a fresh mailbox value.
+                self.manager.discard_latest(device)
+                continue
+            if now < self._next_due.get(device, float("-inf")):
+                continue
+            if self.devices[device].prepare is None and self.manager.peek_latest(device) is None:
                 continue
             task = asyncio.create_task(self._send(device))
             self._workers[device] = task
@@ -140,6 +155,12 @@ class OutputCoordinator:
         # Consume exceptions even if a caller does not await drain().
         if not task.cancelled():
             task.exception()
+
+    def _fence_terminal(self,device,owner,profile):
+        if (profile.terminal is not None and profile.terminal() is True
+                and self.manager.owner(device)==owner):
+            self._terminal_owners[device]=owner
+            self.manager.discard_latest(device)
 
     async def _send(self, device):
         async with self._locks[device]:
@@ -158,6 +179,7 @@ class OutputCoordinator:
                     await profile.prepare()
                 except Exception:
                     self._metrics[device].prepare_errors += 1
+                    self._fence_terminal(device,owner,profile)
                     if self.manager.owner(device) == owner:
                         current = self.manager.snapshot(owner)
                         if current.phase is Phase.RUNNING and current.generation == before.generation:
@@ -183,10 +205,14 @@ class OutputCoordinator:
                                                    "safety_blocked", frame.sequence)
                 return
             started = self.clock()
+            # Preparation may have consumed the entire interval (e.g. UDP
+            # renewal). Pace from the actual submission, not the preflight.
+            self._next_due[device] = started + profile.interval
             try:
                 submitted = await profile.adapter.send_frame(frame)
             except Exception:
                 self._metrics[device].errors += 1
+                self._fence_terminal(device,owner,profile)
                 outcome = "transport_error"
             else:
                 if submitted is False:
@@ -270,6 +296,7 @@ class OutputCoordinator:
             self.status[device] = OutputStatus(session_id, generation, "cleanup_error")
             return False
         self._release_failed.discard(device)
+        self._terminal_owners.pop(device,None)
         self._next_due.pop(device, None)
         return True
 

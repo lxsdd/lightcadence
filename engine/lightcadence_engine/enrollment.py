@@ -165,9 +165,16 @@ class ProfiledChroma:
             return False
         return await self.observe() == intent.state
 
+    def terminal_failure(self):
+        if self._off_original is not None:
+            return self._off_attempted and not self._off_confirmed
+        check=getattr(self.transport,"terminal_failure",None)
+        return callable(check) and check() is True
+
     def output_profile(self, release=None):
         return DeviceOutput(self, self.profile.interval,
-                            prepare=self.maintain, release=release or self.release)
+                            prepare=self.maintain, release=release or self.release,
+                            terminal=self.terminal_failure)
 
 
 class PhysicalSessions:

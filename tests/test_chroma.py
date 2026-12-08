@@ -215,9 +215,15 @@ class ChromaTests(unittest.IsolatedAsyncioTestCase):
         await output.drain()
         self.assertFalse(self.adapter.ready)
         self.assertEqual(output.status["lamp"].outcome, "transport_error")
-        manager.render(session.id)
-        output.pump()
-        await output.drain()
+        self.assertTrue(output.metrics()["lamp"]["terminal_fenced"])
+        for i in range(100):
+            self.at=111+i*.1
+            manager.render(session.id)
+            output.pump()
+            await output.drain()
+        self.assertEqual(output.metrics()["lamp"]["prepare_errors"],1)
+        self.assertEqual(output.metrics()["lamp"]["queued"],0)
+        self.assertEqual(manager.owner("lamp"),session.id)
         with self.assertRaises(TimeoutError):
             async with asyncio.timeout(.03):
                 await asyncio.get_running_loop().sock_recvfrom(self.peer, 4096)

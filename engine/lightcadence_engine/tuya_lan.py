@@ -261,8 +261,11 @@ class TuyaOutput:
                 self.close()
                 raise
 
+    def terminal_failure(self):
+        return self.device is None
+
     async def maintain(self):
-        if self.device is None:
+        if self.terminal_failure():
             raise TuyaError("Tuya transport unavailable; explicit stop required")
 
     async def send_frame(self, frame):

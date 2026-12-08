@@ -215,3 +215,40 @@ A primary preview/physical entry retains the legacy `local_engine` identity. A s
 ### Workspace lifecycle admission fence
 
 The internal client registry also serves native switch platform setup, so its presence alone is not evidence that a workspace is ready. External HA WebSocket and service routing now selects only ready clients. During setup the workspace is not routable; failed or cancelled setup removes the reservation and stops the diagnostic monitor. During unload new requests are denied before platform teardown; a refused platform unload restores previous readiness, and successful unload removes the client before stopping the monitor. Service and native-scene paths recheck readiness after their state read before dispatch. Already dispatched engine requests remain subject to the existing engine lease/session fences; this is not remote cancellation or a hardware guarantee. Native HA regression injects platform failure/refusal at the original boundary, exercises authenticated commands during transitions and verifies re-setup and zero synthetic physical writes. Performance NOT_MEASURED; independent second review and hardware acceptance remain open.
+
+### Sealed separate simulation Compose project
+
+New preview and hardware-candidate bundles include the same integrity-sealed
+`compose.simulation.yaml`. Historic sealed builds without this file remain
+verifiable as rollback references; never substitute an unsealed composition.
+The simulation file is standalone (project `lightcadence-simulation`), not an
+overlay to merge with the existing primary service. It uses the original engine
+image/build and the explicit simulation mode at loopback port 17844; the primary
+port 17842 and primary Compose files are unchanged. The owner must supply five
+simulation-specific settings: LIGHTCADENCE_SIM_TOKEN_PATH (different random token
+from primary), LIGHTCADENCE_SIM_REFERENCE_PATH (original read-only private ZIP),
+LIGHTCADENCE_SIM_REFERENCE_MEMBER, LIGHTCADENCE_SIM_REFERENCE_SHA256, and
+LIGHTCADENCE_SIM_LIBRARY_PATH (dedicated existing empty or correctly marked
+simulation directory). Use absolute local paths and verify the archive digest;
+never reuse the primary library, recovery directory or a parent/child of either.
+Only the reference and token are mounted read-only and the dedicated simulation
+library read-write; no physical device configuration or recovery journal is
+mounted. All bind sources must already exist, with the original UID/GID 10001
+permissions. No host paths are created by Compose. The runtime verifies the
+archive and library marker; the marker does not establish host path separation,
+so the protected owner-local preflight must check actual path identities before
+any start. Host networking is required for the existing HA loopback client; it
+is not an OS-level network sandbox. The simulation runtime uses only synthetic
+transport and the HTTP server binds 127.0.0.1. No published ports or device
+transport is configured. A port collision must be resolved explicitly.
+
+With those paths verified and the exact local image built, the advisory check
+is `docker compose -f compose.simulation.yaml run --rm --no-deps --pull never lightcadence-simulation python -m engine.lightcadence_engine.server --check-config`.
+It must return configuration_valid and simulation_only true and hardware_qualified
+false; no listener, hardware action or library mutation is authorized by this
+check. Real installation and persistent owner reference acceptance still require
+separate approval. CI renders the actual sealed Compose file in all three build
+paths with synthetic environment values, tests each missing required setting,
+checks mounts, port, privileges and no path creation, and retains original native
+simulation/physical coexistence and engine no-device-I/O tests. Independent second
+review and hardware acceptance OPEN; performance NOT_MEASURED.

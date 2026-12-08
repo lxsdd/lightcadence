@@ -6,7 +6,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from prepare_preview import REQUIRED, INTEGRATION, MANIFEST, activate, prepare, seal, verify
+from prepare_preview import (REQUIRED, INTEGRATION, MANIFEST, SIMULATION_COMPOSE,
+                             activate, prepare, seal, verify)
 
 
 class PreviewDeploymentTests(unittest.TestCase):
@@ -121,6 +122,24 @@ class PreviewDeploymentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify(self.a)
         self.assertEqual(verify(self.b)["mode"], "preview")
+
+    def test_simulation_composition_is_integrity_bound_and_old_rollback_valid(self):
+        # Historic bundles lack this optional sealed member, and must remain
+        # verifiable as previous builds during an offline code rollback.
+        self.assertNotIn(SIMULATION_COMPOSE, verify(self.b)["files"])
+        composition = self.a / SIMULATION_COMPOSE
+        composition.write_text("synthetic separate simulation composition")
+        with self.assertRaises(ValueError):
+            verify(self.a)
+        seal(self.a, "a"*40, "node", "npm")
+        self.assertIn(SIMULATION_COMPOSE, verify(self.a)["files"])
+        composition.write_text("changed")
+        with self.assertRaises(ValueError):
+            verify(self.a)
+        composition.unlink()
+        with self.assertRaises(ValueError):
+            verify(self.a)
+        self.assertEqual(verify(self.b)["source_sha"], "b"*40)
 
     def test_prepare_rejects_non_full_commit_before_build(self):
         with self.assertRaises(ValueError):

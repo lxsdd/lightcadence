@@ -1346,9 +1346,11 @@ try {
     const mismatch=structuredClone(timed);mismatch.id="wrong-cue";mismatch.effect.markers[0].name="03:04 · Cue";
     const badDate=structuredClone(timed);badDate.id="bad-date";badDate.art_direction.suggested_wall_clock_start="2030-02-30T03:00:00+01:00";
     const looped=structuredClone(timed);looped.id="looped";looped.loop=true;looped.effect.loop=true;
+    const beats=structuredClone(timed);beats.id="beat-clock";beats.effect.tempo_map=[{beat:0,bpm:120}];
+    const rollover=structuredClone(timed);rollover.id="date-rollover";rollover.art_direction.suggested_wall_clock_start="2030-01-02T23:55:00+01:00";rollover.effect.markers=[{time:300,name:"00:00 · Cue"},{time:360,name:"00:01 · End cue"}];
     const file={schema:"lightcadence.local-effects-review.v1",status:"UNBOUND_REVIEW_ONLY_DO_NOT_SAVE_OR_START",
       device_keys:{one:{entity_id:"light.a",registry_id:null},two:{entity_id:"light.b",registry_id:"b"},three:{entity_id:"light.c",registry_id:null}},
-      shows:[show("missing",["one","two","three"]),show("explicit",["one","two"]),timed,mismatch,badDate,looped]};
+      shows:[show("missing",["one","two","three"]),show("explicit",["one","two"]),timed,mismatch,badDate,looped,beats,rollover]};
     await page.getByText("Connected",{exact:true}).waitFor();
     await page.getByText("Import local inactive timeline candidates",{exact:true}).click();
     await page.getByLabel("Local timeline review JSON",{exact:true}).setInputFiles({name:"synthetic.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(file))});
@@ -1367,6 +1369,11 @@ try {
     await clock.getByText("Clock suggestion blocked: Invalid calendar date or clock time",{exact:true}).waitFor();
     await choice.selectOption("looped");
     await clock.getByText("Clock suggestion blocked: Clock review requires a one-shot auto-end restore timeline",{exact:true}).waitFor();
+    await choice.selectOption("beat-clock");
+    await clock.getByText("Clock suggestion blocked: Beat-based markers require native tempo conversion before clock review",{exact:true}).waitFor();
+    await choice.selectOption("date-rollover");
+    await clock.getByText("300s · 00:00 · Cue · 2030-01-03T00:00:00+01:00",{exact:true}).waitFor();
+    await clock.getByText("Nominal end: 2030-01-03T00:10:00+01:00",{exact:true}).waitFor();
     assert.deepEqual(await page.evaluate(()=>window.localCalls),[]);
     await choice.selectOption("explicit");
     assert.equal(await clock.count(),0);

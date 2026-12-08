@@ -80,3 +80,29 @@ polling or automatic playback. The UI invalidates the report on edits,
 selection, sample time or library/engine change. Review of a single frame is
 not a whole-show optical, safety or transport qualification. Original tests
 exercise pre-cue, cue boundaries, end, invalid values and zero device I/O.
+
+## Owner-local full candidate render audit
+
+The existing native decoder and renderer can review all variants of an inactive
+local JSON or explicit ZIP member without constructing a runtime, transport or
+library. From an independently verified source checkout or sealed engine image
+with its existing dependencies, use:
+
+```sh
+python -B -m engine.lightcadence_engine.timeline_review /absolute/local/candidates.json --sha256 FULL_INPUT_SHA256
+```
+
+Optional `--member` selects a ZIP member, never extracts files. Optional
+`--reference /absolute/local/reference.zip --reference-member EXACT_MEMBER --reference-sha256 FULL_REFERENCE_SHA256`
+uses the existing verified synthetic reference reader; all three options must
+be supplied together. Unresolved or stable real registry IDs are not rebound
+by name; related aliases are not participants. Without a reference the audit
+checks source keys only. It samples each device at its clip/fade/keyframe and
+marker boundaries, neighboring points and interval midpoints, converting beat
+positions using the native tempo map. It prints only variant ordinals, counts,
+nominal aggregate brightness, digests and pass/block status. A failed variant
+is never omitted or silently reduced. No files written, no physical output,
+no optical evidence, no calibration or live audio, no exhaustive continuous-time
+safety guarantee. The browser source-clock review now refuses beat-based
+markers rather than confusing beats with elapsed seconds. Synthetic tests only;
+actual private candidate bytes remain owner-local. Performance NOT_MEASURED.

@@ -68,6 +68,7 @@ export function candidateClockReview(show:LocalCandidate){
   if(!record(art)||!Object.hasOwn(art,"suggested_wall_clock_start"))return undefined;
   const blocked=(reason:string)=>({valid:false as const,reason});
   if(art.clock_binding!=null)return blocked("Source is not an unbound clock suggestion");
+  if(show.effect.tempo_map!==undefined)return blocked("Beat-based markers require native tempo conversion before clock review");
   if(show.loop||show.effect.auto_end!==true||show.stop_policy!=="restore")
     return blocked("Clock review requires a one-shot auto-end restore timeline");
   const stamp=art.suggested_wall_clock_start;

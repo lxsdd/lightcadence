@@ -368,3 +368,56 @@ Independent second review and actual hardware/installation acceptance OPEN.
 
 Real HA regression also exercises admin-only independent profile creation,
 unchanged shared profile, duplicate refusal and distinct read-only projections.
+
+
+## Authored static scenes and complete read-only scene proposals
+
+The same inactive matrix editor now prepares an independent new scene from
+explicit current registry identity pairs. The authored schema
+lightcadence-authored-scene.v1 records no captured or imported original:
+all original cells are null, all goals initially unchanged, one scene per
+draft. Stable source identity is immutable, and the same registry, primary
+light and library CAS checks apply. No automatic import, activation or save.
+Older builds do not understand this new authored schema: preserve the older
+library and use a separate backup before any upgrade/downgrade.
+
+Batch edits can set selected goals OFF, leave them unchanged, or copy a
+structurally valid existing goal. The selected set is explicit, including
+filtered-out rows, and one undo entry covers each batch. No inferred target,
+measurement, native mode or safety limit. A/B is not available for a new
+authored scene without an imported baseline.
+
+The original scene review now provides complete nominal and, in physical
+mode only, calibrated/native entity maps. Explicit OFF remains a power-only
+state and unchanged cells are omitted. Empty or unresolved nominal maps are
+not exported; any blocked or unenrolled explicit row suppresses the complete
+native map. Read-only JSON remains fenced by current draft, library revision,
+engine instance and registry bindings. It is not a live HA scene, does not
+apply or save any HA configuration, and is not hardware or optical evidence.
+
+
+## Review-to-calibration handoff
+
+Baseline 418f79b2f1fc7429140d9f8384f1d89bd9b60319, exact CI
+48044245241 all mandatory steps passed, zero artifacts. The inactive scene
+matrix can now explicitly stage one reviewed ON goal in the existing
+calibration assistant. Use only the server's nominal linear-light target,
+not its calibrated/native proposal; round RGB to the existing comparison
+sRGB8 input and preserve nominal brightness. The original source and edited
+scene are unchanged. A blocked native projection may still supply a valid
+nominal goal (e.g. missing white anchors). OFF, unchanged, missing or
+ambiguous enrollment, invalid targets, brightness below the comparison's
+existing 1% minimum, stale review/instance/revision and private-reference
+mode cannot stage a goal. Editing or re-reviewing the matrix clears pending
+selection; after explicit consumption the form is a copy, not a live link.
+Existing active comparison cannot be replaced. Choose a reference explicitly.
+Native Kelvin outside the counterpart range requires manual entry; RGB-only
+white retains the editable raw RGB command without guessing a conversion.
+No device command until original explicit Start/Apply, no profile save or
+scene write. Browser regression verifies nominal versus corrected values,
+review invalidation, explicit reference selection, OFF and zero commands.
+Engine uses existing qualified scene review/projection and calibration API;
+no new backend action or transport. NOT_MEASURED: physical performance and
+optical acceptance; independent second review remains open.
+
+Receiver uses existing physical/preview API; no simulation or draft A/B start route transferred by this block. Scene authoring and nominal-goal staging use the corrected browser fixture from 4564990e6616349b8f31c64ef177735c4c81efb1 (missing hardware_qualified:false fixed, original guard unchanged). Older library backups remain required for authored-schema downgrade.

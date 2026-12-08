@@ -223,3 +223,33 @@ or new daemon is introduced. A production fence needs a separately approved
 solution and real scoped acceptance. Performance NOT_MEASURED: no comparable
 physical devices or host traffic in CI; the negative boot cases assert
 absence of the independent LAN read rather than a latency improvement.
+
+
+## Independent review correction and donor exchange — 8 December 2026
+
+Baseline 88fb25ae2bafd9062ac6b2df10d79421a8e654b0, exact CI
+47943116245 all steps passed, zero artifacts. Independent SH-QA-01 /
+LC-QUOTA-FRESHNESS-01 identified original observation expiry being extended
+by review age. The HA adapter now carries the actual original observation
+timestamp into the plan; a synchronous projection of the retained report
+recomputes counts/order, degrades expired power/immunity/rollover evidence
+to unknown and never extrapolates a new threshold crossing. No extra
+device or provider polling, no execution tickets, no changes to native
+or Guard writer fences. Manual UI evidence is explicitly historical,
+never a second current fleet plan. Window/blocker labels reflect review
+time rather than asserting a current maintenance window. Native tests
+cover 899+1/899+2, 900+1, 0+900, mixed fresh/expired observations, clock
+reversal and an observation expiring during the loopback roundtrip.
+Browser tests exercise a stale or unavailable backend on the same instance.
+
+Independent AGENT donor 5dd27c038f0cdba94ac66273d02eb2820b6cc862, exact
+receiving CI 47947685649, job 147077321836 all steps passed, zero artifacts.
+Only its independently improved deployment/test_source_archive.py is
+imported: the negative wrong-tree case uses a real protected parent and
+requires the actual Git tree mismatch rather than any earlier ValueError.
+Other donor paths are already shared with CHAT; no duplicate implementation.
+Receiving CI is separate. This is a targeted correction, not overall DoD.
+Performance NOT_MEASURED: no comparable device/host traffic in CI; tests
+assert no additional collector call when cached samples expire.
+Production native HA per-device exclusion, actual protected provider
+and hardware qualification remain open.

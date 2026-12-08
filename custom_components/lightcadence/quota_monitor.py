@@ -10,11 +10,10 @@ from homeassistant.helpers.event import (
 )
 
 from .client import EngineError
-from .quota_maintenance import GUARD, async_collect_review
+from .quota_maintenance import GUARD, async_collect_review, project_fleet_plan
 
 EVENT="lightcadence_quota_maintenance_reviewed"
 REVIEW_INTERVAL=timedelta(minutes=15)
-REPORT_MAX_AGE=900
 
 
 class QuotaMonitor:
@@ -24,10 +23,11 @@ class QuotaMonitor:
     provider listeners could cause otherwise inactive provider polling. All
     review traffic stays on the authenticated loopback engine API.
     """
-    def __init__(self,hass,client,collector=async_collect_review):
+    def __init__(self,hass,client,collector=async_collect_review,clock=time):
         self.hass=hass
         self.client=client
         self.collector=collector
+        self.clock=clock
         self.report=None
         self._source=None
         self._last_signature=None
@@ -161,7 +161,7 @@ class QuotaMonitor:
                        tuple((d,r["classification"],r["reported_power"],tuple(r["blockers"]))
                              for d,r in sorted(plan["devices"].items())))
             self._emit(signature,{"status":self.status,"automatic_restart_enabled":False,
-                "counts":dict(plan["counts"]),"window_open":plan["window_open"]})
+                "counts":dict(plan["counts"]),"window_open":plan["window_open"],"reviewed_at":plan["reviewed_at"]})
             return result
 
     @callback
@@ -171,12 +171,15 @@ class QuotaMonitor:
         if self.report is None:
             return {"status":self.status,"automatic_restart_enabled":False}
         plan=self.report["fleet_plan"]
-        age=time()-plan["reviewed_at"]
-        if (self.report["instance_id"]!=instance_id or self._source!=self._provider_identity()
-                or not 0<=age<=REPORT_MAX_AGE):
+        now=self.clock()
+        if self.report["instance_id"]!=instance_id or self._source!=self._provider_identity():
+            return {"status":"stale_review","automatic_restart_enabled":False}
+        try:
+            projected=project_fleet_plan(plan,now)
+        except (ValueError,TypeError,KeyError):
             return {"status":"stale_review","automatic_restart_enabled":False}
         return {"status":self.status,"automatic_restart_enabled":False,
-                "review_age_seconds":age,"fleet_plan":plan}
+                "review_age_seconds":now-plan["reviewed_at"],"fleet_plan":projected}
 
     async def stop(self):
         self.closed=True

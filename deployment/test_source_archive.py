@@ -66,14 +66,14 @@ class SourceArchiveTests(unittest.TestCase):
     def test_wrong_tree_never_builds(self):
         archive=self.root/"source.tar.gz"
         archive.write_bytes(self.archive)
-        # Temp directories beneath /tmp are intentionally rejected by the
-        # protected-parent check. Mock only that OS precondition here by using
-        # the real archive verifier directly; the real CI calls prepare-archive.
-        with patch.object(p,"docker_frontend",side_effect=AssertionError("unexpected builder")) as build:
-            with self.assertRaises(ValueError):
-                p.prepare_archive(self.commit,"0"*40,self.root/"new",archive=archive)
-            build.assert_not_called()
-        self.assertFalse((self.root/"new").exists())
+        # Use a protected parent so this regression reaches the tree check.
+        with tempfile.TemporaryDirectory(prefix="lc-archive-test-", dir=Path.home()) as protected:
+            destination=Path(protected)/"new"
+            with patch.object(p,"docker_frontend",side_effect=AssertionError("unexpected builder")) as build:
+                with self.assertRaisesRegex(ValueError, "Git tree mismatch"):
+                    p.prepare_archive(self.commit,"0"*40,destination,archive=archive)
+                build.assert_not_called()
+            self.assertFalse(destination.exists())
 
     def test_generated_file_ancestor_symlink_and_limit(self):
         actual=self.root/"actual"

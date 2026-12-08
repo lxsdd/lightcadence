@@ -125,7 +125,7 @@ def quota_cache_regression():
     for value in (True,None,-1,0,2**32,"0x100000000"," 1","1.0","",[], "0x0"):
         assert parse_did(value) is None
     assert parse_did("0x00001234")==4660
-    from custom_components.lightcadence.quota_maintenance import build_fleet_plan
+    from custom_components.lightcadence.quota_maintenance import build_fleet_plan,project_fleet_plan
     from datetime import timedelta
     def evidence(status,life,age=20,source="provider_did_matched_reported"):
         return {"uptime_status":status,"reported_uptime_seconds":life,"sample_age_seconds":age,
@@ -143,7 +143,9 @@ def quota_cache_regression():
             "maintenance_attempts":[{"device_id":"second","binding_matches":True,
                                      "outcome":"verified","dispatched_at":now-60}]}
     clock=datetime.fromtimestamp(now,timezone.utc).replace(hour=4)
-    facts={"first":{"reported_power":"off","native_ha_entry_loaded":True},"second":{"reported_power":"on"}}
+    facts={d:{"observed_at":int(clock.timestamp())-r["sample_age_seconds"]} for d,r in rows.items()}
+    facts["first"].update(reported_power="off",native_ha_entry_loaded=True)
+    facts["second"].update(reported_power="on")
     plan=build_fleet_plan(result,facts,clock)
     assert plan["preventive_review_order"]==["first","second"],plan
     assert plan["overflow_attention"]==["overflow"] and plan["counts"]["unknown"]==2,plan
@@ -155,7 +157,37 @@ def quota_cache_regression():
     assert "cached_power_not_off" in plan["devices"]["second"]["blockers"]
     assert not build_fleet_plan(result,facts,clock+timedelta(hours=2))["window_open"]
     assert plan["devices"]["stale"]["seconds_until_rollover_if_continuous"] is None
-    print("PASS_QUOTA_GUARD_CACHE_BINDING_AND_POLL_FENCES_AND_FLEET_PLAN")
+    # SH-QA-01: actual observation expiry, not review age; mixed fresh/stale.
+    stamp=int(clock.timestamp())
+    fixtures={"old":evidence("reported_maintenance_due",49*86400,899),
+              "boundary":evidence("reported_maintenance_due",48*86400,900),
+              "new":evidence("reported_maintenance_due",45*86400,0)}
+    fs={d:{"observed_at":stamp-r["sample_age_seconds"],"reported_power":"off",
+           "provider_reported_immune":True} for d,r in fixtures.items()}
+    rp=build_fleet_plan({"quota_maintenance_review":{"automatic_restart_enabled":False,"devices":fixtures}},fs,clock)
+    assert project_fleet_plan(rp,stamp)["counts"]["preventive_due"]==3
+    one=project_fleet_plan(rp,stamp+1)
+    assert one["preventive_review_order"]==["old","new"] and one["expired_observations"]==1,one
+    two=project_fleet_plan(rp,stamp+2)
+    assert two["preventive_review_order"]==["new"] and two["expired_observations"]==2,two
+    assert two["counts"]["unknown"]==2 and two["devices"]["old"]["sample_age_seconds"]==901
+    assert two["devices"]["old"]["reported_power"]=="unknown"
+    assert not two["devices"]["old"]["provider_reported_immune"]
+    assert two["devices"]["old"]["seconds_until_rollover_if_continuous"] is None
+    assert "observation_expired" in two["devices"]["old"]["blockers"]
+    assert project_fleet_plan(rp,stamp+900)["preventive_review_order"]==["new"]
+    for invalid in (stamp-1,stamp+901):
+        try:
+            project_fleet_plan(rp,invalid)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid review clock accepted")
+    assert rp["counts"]["preventive_due"]==3 and rp["devices"]["old"]["reported_power"]=="off"
+    # The HA loopback roundtrip may itself cross the sample expiry boundary.
+    delayed=build_fleet_plan({"quota_maintenance_review":{"automatic_restart_enabled":False,"devices":fixtures}},fs,clock+timedelta(seconds=2))
+    assert delayed["preventive_review_order"]==["new"],delayed
+    print("PASS_QUOTA_GUARD_CACHE_BINDING_AND_POLL_FENCES_AND_FLEET_PLAN_AND_OBSERVATION_EXPIRY")
 
 
 async def quota_monitor_regression(hass):
@@ -171,16 +203,20 @@ async def quota_monitor_regression(hass):
     calls=[]
     count=[1]
     fail=[False]
+    clock=[int(time())]
     async def collector(_hass,_client):
         calls.append(True)
         if fail[0]:
             raise ValueError("synthetic stale review")
         return {"instance_id":"synthetic","provider_status":"diagnostic_only",
                 "fleet_plan":{"mode":"diagnostic_plan_only","automatic_restart_enabled":False,
-                    "reviewed_at":int(time()),"window_open":False,"counts":{"preventive_due":count[0]},
+                    "reviewed_at":clock[0],"window_open":False,"counts":{"preventive_due":count[0]},
                     "preventive_review_order":["synthetic"] if count[0] else [],
-                    "overflow_attention":[],"devices":{}}}
-    monitor=QuotaMonitor(hass,object(),collector)
+                    "overflow_attention":[],"devices":{"synthetic":{
+                        "classification":"preventive_due","observed_at":clock[0]-899,
+                        "sample_age_seconds":899,"reported_power":"off","provider_reported_immune":False,
+                        "seconds_until_rollover_if_continuous":123,"blockers":["restart_not_authorized"]}} if count[0] else {}}}
+    monitor=QuotaMonitor(hass,object(),collector,clock=lambda:clock[0])
     monitor._provider=lambda:provider
     try:
         monitor.start()
@@ -190,6 +226,15 @@ async def quota_monitor_regression(hass):
             await arrived.wait()
         assert len(calls)==1 and len(events)==1,(calls,events)
         assert monitor.snapshot("synthetic")["fleet_plan"]["counts"]["preventive_due"]==1
+        clock[0]+=1
+        assert monitor.snapshot("synthetic")["fleet_plan"]["counts"]["preventive_due"]==1
+        clock[0]+=1
+        assert monitor.snapshot("synthetic")["fleet_plan"]["counts"]["preventive_due"]==0
+        assert monitor.snapshot("synthetic")["fleet_plan"]["expired_observations"]==1
+        assert len(calls)==1
+        clock[0]-=3
+        assert monitor.snapshot("synthetic")["status"]=="stale_review"
+        clock[0]+=1
         assert monitor.snapshot("old")["status"]=="stale_review"
         await monitor.review()
         await hass.async_block_till_done()

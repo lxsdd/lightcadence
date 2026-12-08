@@ -343,6 +343,10 @@ class PhysicalSessions:
             for d in off:
                 self._adapters[d].prepare_off(originals[d])
             await self._settle([self._adapters[d].transport.acquire() for d in selected if d not in off])
+            # Individual acquisitions may expire while their peers settle.
+            # No await or hidden reacquisition before session publication.
+            if any(self._adapters[d].terminal_failure() for d in selected if d not in off):
+                raise SessionError("acquired transport unavailable at batch admission")
             session = self.manager.start(request_id, zone_id, originals, effect, policy, coordinates, comparison=comparison, reference=reference, comparison_alt=comparison_alt, timeline_start=timeline_start)
             self._requests[request_id] = (fingerprint, session.id)
             return session

@@ -294,6 +294,146 @@ class EnrollmentTests(unittest.IsolatedAsyncioTestCase):
                                      "params": {"token": "b" * 32}}).encode(), addr)
         self.assertEqual((await pending).devices, ("lamp", "other"))
 
+    async def test_expired_acquisition_refuses_entire_batch_before_publication(self):
+        second=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+        self.addCleanup(second.close)
+        second.bind(("127.0.0.1",0))
+        second.setblocking(False)
+        profiles=[self.p,replace(self.p,device_id="other",ha_registry_id="other-ha",
+                                 port=second.getsockname()[1])]
+        at=[100.]
+        with tempfile.TemporaryDirectory() as directory:
+            journal=RecoveryJournal(directory,{"lamp":"binding1","other":"binding2"})
+            batch=PhysicalSessions(profiles,self.state,enabled=True,clock=lambda:at[0],journal=journal)
+            first,other=(batch._adapters[d].transport for d in ("lamp","other"))
+            ready=asyncio.Event()
+            acquire_first,acquire_other=first.acquire,other.acquire
+            async def earlier():
+                await acquire_first()
+                ready.set()
+            async def later():
+                await ready.wait()
+                at[0]=110.
+                await acquire_other()
+            async def answer(peer):
+                async with asyncio.timeout(.8):
+                    raw,addr=await asyncio.get_running_loop().sock_recvfrom(peer,4096)
+                msg=json.loads(raw)
+                self.assertEqual(msg["method"],"udp_sess_new")
+                peer.sendto(json.dumps({"id":msg["id"],"method":"udp_sess_token",
+                                       "params":{"token":"a"*32}}).encode(),addr)
+            try:
+                with patch.object(first,"acquire",earlier),patch.object(other,"acquire",later):
+                    pending=asyncio.create_task(batch.start("batch","zone",["lamp","other"],EFFECT))
+                    await answer(self.peer)
+                    await answer(second)
+                    with self.assertRaisesRegex(SessionError,"unavailable at batch admission"):
+                        await pending
+                self.assertEqual(batch.manager.snapshots(),())
+                self.assertFalse(batch._reserved or batch._pending or journal.records)
+                self.assertEqual(self.state.writes,[])
+                self.assertTrue(all(a.transport._socket is None for a in batch._adapters.values()))
+                pending=asyncio.create_task(batch.start("batch","zone",["lamp","other"],EFFECT))
+                await asyncio.gather(answer(self.peer),answer(second))
+                session=await pending
+                self.assertEqual(session.devices,("lamp","other"))
+                self.assertEqual(set(journal.records),{"lamp","other"})
+                self.assertEqual((await batch.stop(session.id,session.revision)).phase,Phase.STOPPED)
+                self.assertEqual(journal.records,{})
+            finally:
+                await batch.close()
+
+    async def test_fifteen_chroma_loopback_sessions_isolate_failed_renewal_and_restore(self):
+        from engine.lightcadence_engine.chroma import scene_parameters
+        from engine.lightcadence_engine.sessions import ordered_positions
+        peers={}
+        for i in range(15):
+            peer=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+            self.addCleanup(peer.close)
+            peer.bind(("127.0.0.1",0))
+            peer.setblocking(False)
+            peers[f"virtual-{i}"]=peer
+        ids=list(peers)
+        broken=ids[0]
+        profiles=[replace(self.p,device_id=d,ha_registry_id="ha-"+d,
+                          port=peer.getsockname()[1],interval=.04)
+                  for d,peer in peers.items()]
+        at=[100.]
+        with tempfile.TemporaryDirectory() as directory:
+            journal=RecoveryJournal(directory,{d:"binding-"+d for d in ids})
+            batch=PhysicalSessions(profiles,self.state,enabled=True,clock=lambda:at[0],journal=journal)
+            loop=asyncio.get_running_loop()
+            async def receive(d):
+                async with asyncio.timeout(.8):
+                    data,addr=await loop.sock_recvfrom(peers[d],4096)
+                return json.loads(data),addr
+            async def messages(devices):
+                return dict(zip(devices,await asyncio.gather(*(receive(d) for d in devices)),strict=True))
+            def reply(d,addr,obj):
+                peers[d].sendto(json.dumps(obj).encode(),addr)
+            def absent(d):
+                with self.assertRaises(BlockingIOError):
+                    peers[d].recvfrom(4096)
+            try:
+                pending=asyncio.create_task(batch.start("fleet","zone",ids,EFFECT))
+                acquired=await messages(ids)
+                self.assertCountEqual(self.state.reads,ids)
+                self.assertEqual(set(journal.records),set(ids))
+                self.assertEqual(batch.manager.snapshots(),())
+                for d,(msg,addr) in acquired.items():
+                    self.assertEqual(msg["method"],"udp_sess_new")
+                    reply(d,addr,{"id":msg["id"],"method":"udp_sess_token",
+                                  "params":{"token":f"{ids.index(d)+1:032x}"}})
+                session=await pending
+                self.assertEqual(session.devices,tuple(ids))
+                batch.tick()
+                await batch.output.drain()
+                for d,(msg,_) in (await messages(ids)).items():
+                    self.assertEqual(msg["method"],"set_scene")
+                    self.assertEqual(msg["token"],f"{ids.index(d)+1:032x}")
+                at[0]=108.
+                batch.tick()
+                renewals=await messages(ids)
+                self.assertTrue(all(msg["method"]=="udp_sess_keep_alive" for msg,_ in renewals.values()))
+                at[0]=108.5
+                batch.tick()
+                for d,(msg,addr) in renewals.items():
+                    reply(d,addr,{"id":msg["id"],"token":msg["token"]} if d!=broken else
+                          {"id":msg["id"],"error":{"code":-1}})
+                await batch.output.drain()
+                survivors=ids[1:]
+                positions=ordered_positions(ids)
+                for d,(msg,_) in (await messages(survivors)).items():
+                    self.assertEqual(msg["method"],"set_scene")
+                    self.assertEqual(msg["params"],scene_parameters(EFFECT.render(8.5,positions[d],None,d)))
+                    self.assertEqual(batch.output.status[d].sequence,3)
+                absent(broken)
+                self.assertTrue(batch.output.metrics()[broken]["terminal_fenced"])
+                self.assertEqual(batch.manager.owner(broken),session.id)
+                at[0]=109.
+                batch.tick()
+                await batch.output.drain()
+                await messages(survivors)
+                absent(broken)
+                m=batch.output.metrics()
+                self.assertEqual(m[broken]["submitted"],1)
+                self.assertEqual(m[broken]["prepare_errors"],1)
+                self.assertTrue(all(m[d]["submitted"]==3 for d in survivors))
+                self.state.states.update({d:CHANGED for d in ids})
+                stopped=await batch.stop(session.id,session.revision)
+                self.assertEqual(stopped.phase,Phase.STOPPED)
+                self.assertCountEqual(self.state.writes,[(d,ORIGINAL) for d in ids])
+                self.assertEqual(journal.records,{})
+                self.assertTrue(all(batch.manager.owner(d) is None for d in ids))
+                self.assertTrue(all(a.transport._socket is None for a in batch._adapters.values()))
+                at[0]=116.
+                batch.tick()
+                await batch.output.drain()
+                for d in ids:
+                    absent(d)
+            finally:
+                await batch.close()
+
     async def test_parallel_reads_finish_before_any_acquisition(self):
         p2 = replace(self.p, device_id="other", ha_registry_id="other-ha",
                      port=12345 if self.p.port != 12345 else 12346)

@@ -255,3 +255,20 @@ policy. Loopback regressions cover 20-second color cadence, 8-second
 renewal boundaries, empty mailbox, retained newest frame, stop and
 confirmed restoration through the enrolled path. Synthetic timing only;
 actual firmware behavior, optical timing and hardware acceptance OPEN.
+
+## All-participant admission fence and multi-peer Chroma regression
+
+Baseline 1611d44bdea60192affca48eb1ccb7424099eb0e, exact CI
+48113031702 all 16 steps passed, 229 engine and 28 browser tests, zero artifacts.
+After concurrent acquisitions settle, the existing explicit terminal hooks
+receive a final synchronous check before publishing a session. A successful
+individual acquisition is not proof of readiness at group publication. If any
+member is terminal, existing rollback closes all acquisitions and clears the
+unused original-state journal. No extra network probe, automatic reacquisition
+or partial start. Power-only members have no acquired transport and are excluded.
+Native loopback regressions cover staggered acquisition expiry and explicit
+retry, and 15 independent localhost UDP sockets with a single renewal refusal,
+14 surviving newest-frame outputs, all 15 synthetic state restores and journal
+cleanup. Expected counts: 1 submitted frame on failed member, 3 on each healthy
+member. Actual CI pending. No real lamp, optical or network-loss measurement;
+performance NOT_MEASURED. Independent second review and hardware acceptance OPEN.

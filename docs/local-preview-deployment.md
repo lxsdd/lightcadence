@@ -199,3 +199,7 @@ requested release handles an orphaned browser. The file selection is bounded
 at 64 MiB for this browser-decoding path. This is not a streaming media library,
 WASAPI capture, Android capture, or verified playback-clock synchronization.
 The synthetic CI tone is generated in memory and never published as an artifact.
+
+### Isolated native simulation and 104-clip regression
+
+The shared original simulation authority and transport are used by the standalone workbench and native engine. The authenticated loopback engine registers `/v1/simulation` only for this mode, reports `physical_output_enabled=false`, and rejects real device configuration, physical or preview routes and private maintenance authority composition. Its separate library marker binds to the verified owner-local archive digest. Config check is read-only. Source reference data is never copied into this repository. The native HA client/panel mode and dedicated installation composition are still required before an HA deployment; never connect the physical integration to a simulation endpoint. The original 104-clip workbench import/persistence/restart regressions are transferred from qualified donor 4564990e6616349b8f31c64ef177735c4c81efb1. Receiver CI required. Real optical performance NOT_MEASURED.

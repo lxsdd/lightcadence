@@ -11,9 +11,41 @@ from .recovery import RecoveryJournal
 from .library import ProjectLibrary
 from .yeelight_lan import LanBinding, compose_lan_candidate
 from .tuya_lan import TuyaBinding, compose_mixed_candidate
+from .simulation import read_private_reference, mark_volume, runtime_for
+
+
+REFERENCE_KEYS = ("LIGHTCADENCE_REFERENCE_FILE", "LIGHTCADENCE_REFERENCE_MEMBER", "LIGHTCADENCE_REFERENCE_SHA256")
+
+
+def simulation_reference(env, *, check_only):
+    if any(env.get(k) is not None for k in ("LIGHTCADENCE_DEVICE_FILE","LIGHTCADENCE_JOURNAL_DIR")):
+        raise ValueError("simulation rejects physical configuration")
+    try:
+        path, member, digest=(env[k] for k in REFERENCE_KEYS)
+        if not member or not isinstance(digest,str) or len(digest)!=64:
+            raise ValueError("explicit reference digest required")
+        directory=check_directory(env["LIGHTCADENCE_LIBRARY_DIR"],"library.lock")
+        reference=read_private_reference(readable_file(path),member,digest)
+        mark_volume(directory,reference,check_only=check_only)
+        return directory,reference
+    except (OSError,ValueError,TypeError,KeyError,OverflowError,RuntimeError,RecursionError):
+        raise ValueError("invalid isolated local simulation reference or library") from None
+
+
+def reject_simulation_library(env):
+    if any(k in env for k in REFERENCE_KEYS):
+        raise ValueError("reference settings require simulation mode")
+    if (directory:=env.get("LIGHTCADENCE_LIBRARY_DIR")) is not None:
+        marker=Path(directory)/"SYNTHETIC-WORKBENCH"
+        if marker.exists() or marker.is_symlink():
+            raise ValueError("simulation library cannot be used for native output or preview")
 
 
 def configured_runtime(env):
+    if env.get("LIGHTCADENCE_MODE")=="simulation":
+        directory,reference=simulation_reference(env,check_only=False)
+        return runtime_for(directory,reference,native=True)
+    reject_simulation_library(env)
     runtime = _configured_runtime(env)
     directory = env.get("LIGHTCADENCE_LIBRARY_DIR")
     if directory is not None:
@@ -127,6 +159,13 @@ def check_local_configuration(env):
     path = env.get("LIGHTCADENCE_DEVICE_FILE")
     journal_dir = env.get("LIGHTCADENCE_JOURNAL_DIR")
     library_dir = env.get("LIGHTCADENCE_LIBRARY_DIR")
+    if mode=="simulation":
+        directory,reference=simulation_reference(env,check_only=True)
+        ProjectLibrary.read_document(directory/"library-v1.json")
+        return {"mode":mode,"persistent_library":True,"devices":len(reference["primary"]),
+                "native_kelvin_devices":len(reference["primary"]),"recovery_records":0,
+                "unmatched_recovery_records":0,"hardware_qualified":False,"simulation_only":True}
+    reject_simulation_library(env)
     if mode not in ("preview", "physical_candidate"):
         raise ValueError("invalid mode")
     library = None

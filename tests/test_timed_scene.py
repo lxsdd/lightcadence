@@ -14,61 +14,7 @@ from engine.lightcadence_engine.library import ProjectLibrary
 from engine.lightcadence_engine.runtime import PreviewRuntime, PhysicalRuntime
 from engine.lightcadence_engine.server import create_app
 from engine.lightcadence_engine.sessions import Phase
-from dataclasses import replace
-from engine.lightcadence_engine.effects import KelvinTarget
-from engine.lightcadence_engine.enrollment import Observation
-from engine.lightcadence_engine.sessions import DeviceState
-
-# Exact donor synthetic fixture, test-local until the separate simulation transfer.
-class SyntheticAuthority:
-    def __init__(self, ids):
-        self.states = {d: DeviceState(True, LightTarget(1, 1, 1, .5)) for d in ids}
-
-    async def read(self, profile):
-        state = self.states[profile.device_id]
-        return Observation(profile.device_id, profile.ha_registry_id, profile.model,
-                           profile.firmware, "ct" if state.kelvin is not None else "rgb", state)
-
-    async def write(self, profile, state):
-        self.states[profile.device_id] = state
-        return True
-
-    async def power_off(self, profile, original):
-        self.states[profile.device_id] = replace(original, power=False)
-        return True
-
-    async def power_on(self, profile, original):
-        self.states[profile.device_id] = replace(original, power=True)
-        return True
-
-
-class SyntheticTransport:
-    def __init__(self, profile, authority):
-        self.profile, self.authority = profile, authority
-        self.acquired = False
-
-    async def acquire(self):
-        self.acquired = True
-
-    async def maintain(self):
-        if not self.acquired:
-            raise ValueError("synthetic lease not acquired")
-
-    async def send_frame(self, frame):
-        if not self.acquired or frame.device_id != self.profile.device_id:
-            raise ValueError("synthetic lease mismatch")
-        t = frame.target
-        if isinstance(t, KelvinTarget) and t.brightness >= .01:
-            state = DeviceState(True, LightTarget(1, 1, 1, t.brightness), t.kelvin)
-        elif isinstance(t, KelvinTarget):
-            state = replace(self.authority.states[frame.device_id], power=False)
-        else:
-            state = DeviceState(t.brightness > 0 and max(t.red,t.green,t.blue)>0, t)
-        self.authority.states[frame.device_id] = state
-        return True
-
-    def close(self):
-        self.acquired = False
+from engine.lightcadence_engine.simulation import SyntheticAuthority, SyntheticTransport
 
 
 # Generic synthetic clock/colour fixture, not an owner's composition or limits.

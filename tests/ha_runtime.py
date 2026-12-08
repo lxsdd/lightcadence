@@ -709,6 +709,10 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             assert owner is not None
             snapshot = next(s for s in runtime.state()["sessions"] if s["id"] == owner)
             assert snapshot["scene_origin"]["scene_id"] == saved_id
+            # The loopback UDP peer records frames, not native state changes.
+            # Explicitly model a changed lamp to exercise actual restore I/O.
+            authority.states[a.id]=_decode("on",33,0x123456)
+            assert authority.states[a.id]!=original_a
             # Library deletion must not prevent stopping an already started scene.
             zone.command({"op": "library_delete", "revision": 2, "kind": "scenes",
                           "id": saved_id, "value": None})
@@ -836,6 +840,36 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             value["devices"][0]["binding"]["entity_id"]="light.wrong"
             rejected=await command(ws,37,"lightcadence/physical",entry_id=entry_id,payload=body)
             assert not rejected["success"] and rejected["error"]["code"]=="invalid_selection",rejected
+            # Real authenticated HA path for independent calibration copy.
+            before_copy=len(authority.writes)
+            model={"name":"Synthetic shared model","selector":bindings[b.id],
+                   "points":[{"goal":[255,255,255],"command":[240,245,255]}],
+                   "brightness":[],"minimum":0}
+            save_model={"op":"library_save","kind":"calibrations","instance_id":runtime.instance_id,
+                        "revision":runtime.library.data["revision"],"id":None,"value":model}
+            model_result=await command(ws,38,"lightcadence/physical",entry_id=entry_id,payload=save_model)
+            assert model_result["success"],model_result
+            original_model=next(row for row in model_result["result"]["library"]["calibrations"] if row["name"]==model["name"])
+            copied={**model,"name":"Synthetic individual","selector":{**bindings[b.id],"device_id":b.id},
+                    "points":[{"goal":[255,255,255],"command":[241,245,255]}]}
+            save_copy={**save_model,"revision":runtime.library.data["revision"],"value":copied}
+            async with await auth(session,ordinary) as denied_ws:
+                denied=await command(denied_ws,1,"lightcadence/physical",entry_id=entry_id,payload=save_copy)
+                assert not denied["success"],denied
+            accepted=await command(ws,39,"lightcadence/physical",entry_id=entry_id,payload=save_copy)
+            assert accepted["success"],accepted
+            assert next(row for row in accepted["result"]["library"]["calibrations"] if row["id"]==original_model["id"])==original_model
+            duplicate=await command(ws,40,"lightcadence/physical",entry_id=entry_id,
+                                    payload={**save_copy,"revision":runtime.library.data["revision"]})
+            assert not duplicate["success"],duplicate
+            projected=await command(ws,41,"lightcadence/physical",entry_id=entry_id,payload={
+                "op":"calibration_project","instance_id":runtime.instance_id,"revision":runtime.library.data["revision"],
+                "devices":[a.id,b.id],"targets":{d:{"rgb":[255,255,255],"brightness":.5} for d in (a.id,b.id)}})
+            assert projected["success"],projected
+            assert projected["result"]["calibration_projection"]["targets"][a.id]["ha"]["rgb_color"]==[240,245,255]
+            assert projected["result"]["calibration_projection"]["targets"][b.id]["ha"]["rgb_color"]==[241,245,255]
+            assert len(authority.writes)==before_copy and authority.states==originals
+            print("HA_RUNTIME_INDIVIDUAL_CALIBRATION_COPY_NO_IO=PASS")
         assert await hass.config_entries.async_unload(entry_id)
         try:
             await hass.services.async_call("lightcadence", "turn_off", {"entity_id": a.entity_id}, blocking=True)

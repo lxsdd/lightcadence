@@ -344,3 +344,27 @@ Per-light reasons are visible in the matrix and existing floor review. Preview
 mode is nominal-only; the check never reads devices, starts a comparison,
 acquires leases, modifies a scene or certifies optical safety. A physical draft
 A/B start path is deliberately not introduced by this change.
+
+
+## Individual refinement without re-recording shared anchors
+
+Baseline a184566847cb575dfb2a3cc47124c796831e2d24; CI 48039845256
+all mandatory steps SUCCESS/zero artifacts. Targeted review of calibration.ts,
+calibration.py, runtime library admission and original regression callers.
+Precise sRGB8 per-channel controls stage raw comparison commands only.
+Keyboard arrows change one integer channel, preserving the reference,
+other channels and independent brightness. Explicit Start/Apply and
+current-generation Record remain mandatory. Copying a saved model profile
+to one selected lamp stages an independent selector with the saved RGB,
+brightness and white anchors and minimum. Unsaved model edits are replaced;
+stale source/library or an existing individual profile blocks the copy.
+The model remains unchanged and CT exclusions remain cumulative rather than
+being copied as individually observed evidence. Explicit original library
+CAS save required. Original browser and engine persistence/projection and
+cumulative safety regressions included. No new transport, device I/O, guessed
+calibration or scene writes. Performance NOT_MEASURED: no physical comparison;
+zero device commands while staging and no re-entry of saved anchors.
+Independent second review and actual hardware/installation acceptance OPEN.
+
+Real HA regression also exercises admin-only independent profile creation,
+unchanged shared profile, duplicate refusal and distinct read-only projections.

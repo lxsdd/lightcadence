@@ -693,6 +693,25 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.probes, [])
         await candidate.close()
 
+    async def test_already_matching_restore_consumes_one_native_read(self):
+        runtime=compose_lan_candidate([self.binding],enabled=True,timeout=.5)
+        try:
+            start=await runtime.command({"op":"start","request_id":"same","zone_id":"zone",
+                                         "devices":["test"],"effect":{"kind":"rainbow"}})
+            await runtime.physical.output.drain()
+            session=start["sessions"][0]
+            # Synthetic Chroma peer never changes the native state; the
+            # independent original LAN read must suffice, not a second TCP
+            # transaction and a redundant third state read.
+            before=(len(self.commands),len(self.probes),self.connections)
+            stopped=await runtime.command({"op":"stop","session_id":session["id"],"revision":session["revision"]})
+            self.assertEqual(stopped["sessions"][0]["phase"],"stopped")
+            self.assertEqual([m for m,_ in self.commands[before[0]:]],["get_prop"])
+            self.assertEqual((len(self.probes)-before[1],self.connections-before[2]),(1,1))
+            self.assertIsNone(runtime.manager.owner("test"))
+        finally:
+            await runtime.close()
+
     async def test_original_physical_start_restore_and_identity_failure(self):
         runtime = compose_lan_candidate([self.binding], enabled=True, timeout=.5)
         command = {"op": "start", "request_id": "one", "zone_id": "zone",

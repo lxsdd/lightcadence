@@ -136,3 +136,56 @@ zero subsequent attempts; unaffected peers continue 102 frames. No
 hardware timing improvement claimed (NOT_MEASURED). Independent second
 review, real optical/HA handover qualification and native external writer
 fence remain open. No production activation or device writes.
+
+
+## Recovery binding fence and no-op restore — 8 December 2026
+
+Baseline 2a36762c21955fd9f753614054a3e50c6d576f82, exact engine-core
+48035055737 all steps passed, zero artifacts. Review of original
+enrollment.py ProfiledChroma.apply_stop / PhysicalSessions._check_recovery,
+recovery.py, runtime.py, panel.ts and original regression callers.
+High: an orphaned recovery record for an old registry key did not block
+new admission under a different key. It may still refer to the same lamp.
+New starts, manual admission and direct journal add fail closed across
+enrolled devices while any recorded binding is unmatched. Explicit
+recovery of an otherwise valid matched record remains possible; no
+unmatched record may be silently removed or reassigned. The UI shows the
+global admission block, and saved-scene/maintenance reviews report it.
+Medium: restore of an already identical, freshly observed full state
+made an unnecessary native write transaction and readback. The original
+identity/supported-state/safety checks remain; skip only if exact state
+already matches. After lost ACK a new explicit stop reads first; if the
+state differs it follows the original write and independent readback.
+No automatic retry. Journal cleanup only after confirmed completion.
+No new transport, registry write or behavior change for external HA clients.
+
+Original synthetic journal/UDP, TCP loopback and browser regressions
+cover re-enrollment before I/O, explicit original-binding reconciliation,
+already matching restore, lost ACK and retained lease. Deterministic
+same-state TCP count: baseline 3 reads/3 transactions (initial observation,
+write transaction's internal state read, final readback); candidate 1
+read/1 transaction, no state writes in either case. This is a source-derived
+count with a new original-loopback assertion; physical latency/optics
+NOT_MEASURED. Independent second review and hardware acceptance OPEN.
+Production external HA writer exclusion and actual preventive restart
+authority still not enabled. Existing qualified install candidate preserved.
+
+
+### Exact CI repair
+
+Run 48036427535 at c1fa3804e728658e9d51e858ce7f1b069e8abcdc:
+frontend, browser, preview/hardware packaging, NAS archive, container and
+compile passed; engine ran 209 tests, four failures and one error, all in
+test_calibration.py. The independent synthetic authority returned ORIGINAL
+for a missing map key and the recording frame adapter did not change it.
+Previous restore wrote ORIGINAL into the map even when already equal.
+The new no-op path correctly did not populate it, so the five tests no
+longer exercised their intended changed-state restoration. Repair the
+fixtures by explicitly simulating a changed native observation before
+STOP and asserting exactly the original restoration write per owned lamp.
+The detached comparison lamp remains in its changed state. The original
+real HA switch regression likewise explicitly models the changed native
+state before stop after scene deletion, retaining its exact write count.
+No production logic, test exclusions, or CI gates changed in this repair.
+The new no-op/uncertain-ACK and orphaned-binding regressions remain intact.
+Actual receiving CI required; no physical latency or hardware claim.

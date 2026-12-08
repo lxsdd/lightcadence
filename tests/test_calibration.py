@@ -12,11 +12,17 @@ BIND={"model":"synthetic","firmware":"test","transport":"chroma_v2"}
 VALUE={"name":"Warm correction","selector":BIND,"points":[{"goal":[255,100,0],"command":[220,120,10]}],
        "brightness":[{"goal":.5,"command":.4}],"minimum":.08}
 ORIGINAL=DeviceState(True,LightTarget(.4,.2,.1,.3))
+CHANGED=DeviceState(True,LightTarget(.1,.6,.2,.7))
 class Authority:
-    def __init__(self): self.states={}
+    def __init__(self): self.states={};self.writes=[]
+    def simulate_changed_output(self,*devices):
+        # The recording transport does not change the independent state
+        # port. Explicitly model a changed lamp for restore-write tests.
+        for device in devices:
+            self.states[device]=CHANGED
     async def read(self,p):
         return Observation(p.device_id,p.ha_registry_id,p.model,p.firmware,"rgb",self.states.get(p.device_id,ORIGINAL))
-    async def write(self,p,s): self.states[p.device_id]=s; return True
+    async def write(self,p,s): self.writes.append((p.device_id,s)); self.states[p.device_id]=s; return True
 class Adapter:
     def __init__(self,p): self.frames=[];self.closed=False
     async def acquire(self): self.closed=False
@@ -57,6 +63,51 @@ class CalibrationTests(unittest.IsolatedAsyncioTestCase):
             lib=ProjectLibrary(directory)
             self.assertEqual(lib.snapshot(),saved);lib.close()
 
+    async def test_individual_model_copy_persistence_and_cumulative_safety(self):
+        class NoIO(Authority):
+            async def read(self,p): raise AssertionError("calibration library must not read hardware")
+            async def write(self,p,s): raise AssertionError("calibration library must not write hardware")
+        from copy import deepcopy
+        binding={"model":"synthetic","firmware":"test","transport":"yeelight_tcp"}
+        profiles=[ChromaProfile(d,d,"synthetic","test","127.0.0.1",1,port,
+                               "yeelight_tcp",None,2700,6500) for d,port in (("a",10001),("b",10002))]
+        model={**VALUE,"selector":binding,"white_points":[{"goal":3000,"command":3100},{"goal":4000,"command":4200}],
+               "excluded_ct":[{"kelvin_min":3400,"kelvin_max":3600,"brightness_min":10,"brightness_max":20}]}
+        with tempfile.TemporaryDirectory() as root:
+            def create():
+                rt=PhysicalRuntime(profiles,NoIO(),enabled=True,transport_factory=lambda p,c:Adapter(p))
+                rt.library.close()
+                rt.library=ProjectLibrary(root)
+                return rt
+            runtime=create()
+            try:
+                await runtime.command(dict(op="library_save",kind="calibrations",id=None,revision=0,value=model))
+                original=deepcopy(runtime.library.snapshot()["calibrations"][0])
+                individual={k:deepcopy(v) for k,v in model.items() if k!="excluded_ct"}
+                individual["name"]="Individual synthetic copy"
+                individual["selector"]={**binding,"device_id":"b"}
+                individual["points"]=[{"goal":[255,100,0],"command":[230,115,12]}]
+                await runtime.command(dict(op="library_save",kind="calibrations",id=None,revision=1,value=individual))
+                self.assertEqual(next(r for r in runtime.library.snapshot()["calibrations"] if r["id"]==original["id"]),original)
+                with self.assertRaises(ValueError):
+                    await runtime.command(dict(op="library_save",kind="calibrations",id=None,revision=2,value=individual))
+                self.assertEqual(runtime.library.snapshot()["revision"],2)
+                self.assertEqual(runtime.manager.snapshots(),())
+            finally: await runtime.close()
+            runtime=create()
+            try:
+                self.assertEqual(next(r for r in runtime.library.snapshot()["calibrations"] if r["id"]==original["id"]),original)
+                targets={d:{"rgb":[255,100,0],"brightness":.5} for d in ("a","b")}
+                projected=(await runtime.command(dict(op="calibration_project",revision=2,devices=["a","b"],targets=targets)))["calibration_projection"]["targets"]
+                self.assertEqual(projected["a"]["ha"]["rgb_color"],[220,120,10])
+                self.assertEqual(projected["b"]["ha"]["rgb_color"],[230,115,12])
+                self.assertEqual(projected["a"]["ha"]["brightness"],projected["b"]["ha"]["brightness"])
+                self.assertFalse(runtime.output_allowed("a",KelvinTarget(1,1,1,.15,3500)))
+                self.assertFalse(runtime.output_allowed("b",KelvinTarget(1,1,1,.15,3500)))
+                self.assertTrue(runtime.output_allowed("b",KelvinTarget(1,1,1,.5,3500)))
+                self.assertEqual(runtime.manager.snapshots(),())
+            finally: await runtime.close()
+
     async def test_mixed_white_reference_and_rgb_projection(self):
         auth=Authority()
         profiles=[ChromaProfile("a","a","white","test","127.0.0.1",1,10001,"yeelight_tcp",None,2700,6500),
@@ -86,8 +137,10 @@ class CalibrationTests(unittest.IsolatedAsyncioTestCase):
                 await runtime.command(dict(op="calibration_adjust",session_id=session["id"],revision=session["revision"],
                     targets={**start["targets"],"a":{"kelvin":2000,"brightness":.5}}))
             self.assertEqual(runtime.manager.snapshot(session["id"]).revision,session["revision"])
+            auth.simulate_changed_output("a","b")
             await runtime.command(dict(op="stop",session_id=session["id"],revision=session["revision"]))
             self.assertEqual(auth.states,{"a":ORIGINAL,"b":ORIGINAL})
+            self.assertCountEqual(auth.writes,[("a",ORIGINAL),("b",ORIGINAL)])
         finally: await runtime.close()
 
     def test_library_revision_and_duplicate(self):
@@ -126,8 +179,10 @@ class CalibrationTests(unittest.IsolatedAsyncioTestCase):
             adjust=dict(op="calibration_adjust",session_id=s["id"],revision=s["revision"],targets=start["targets"])
             new=await runtime.command(adjust)
             with self.assertRaises(StaleRevision): await runtime.command(adjust)
+            auth.simulate_changed_output("a","b")
             await runtime.command(dict(op="stop",session_id=s["id"],revision=new["sessions"][0]["revision"]))
             self.assertEqual(auth.states,{"a":ORIGINAL,"b":ORIGINAL})
+            self.assertCountEqual(auth.writes,[("a",ORIGINAL),("b",ORIGINAL)])
             normal=await runtime.command(dict(op="start",request_id="normal",zone_id="normal",devices=["a"],effect={"kind":"static","color":[linear_channel(v) for v in [255,100,0]],"brightness":.5}))
             self.assertEqual(normal["targets"]["a"]["target"]["brightness"],.4)
             with self.assertRaises(ValueError): await runtime.command({**cmd,"revision":1})
@@ -213,8 +268,10 @@ class WhiteSceneTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("kelvin",runtime.state()["targets"]["b"]["target"])
             self.assertAlmostEqual(runtime.state()["targets"]["b"]["target"]["green"],(linear_channel(100)+linear_channel(200))/2)
             session=state["sessions"][0]
+            auth.simulate_changed_output("a","b")
             await runtime.command(dict(op="stop",session_id=session["id"],revision=session["revision"]))
             self.assertEqual(auth.states,{"a":ORIGINAL,"b":ORIGINAL})
+            self.assertCountEqual(auth.writes,[("a",ORIGINAL),("b",ORIGINAL)])
         finally: await runtime.close()
 
     async def test_related_light_commands_reject_before_any_hardware_read(self):
@@ -514,9 +571,11 @@ class SceneComparisonTests(unittest.IsolatedAsyncioTestCase):
             restored=(await runtime.command(dict(op="calibration_scene_switch",session_id=first["id"],revision=detached["revision"],variant="A")))["sessions"][0]
             self.assertEqual(set(restored["comparison"]["targets"]),{"a"})
             self.assertIsNone(runtime.manager.owner("b"))
+            authority.simulate_changed_output("a","b")
             stopped=(await runtime.command(dict(op="stop",session_id=first["id"],revision=restored["revision"])))["sessions"][0]
             self.assertEqual(stopped["phase"],"stopped")
-            self.assertEqual(authority.states,{"a":ORIGINAL})
+            self.assertEqual(authority.states,{"a":ORIGINAL,"b":CHANGED})
+            self.assertEqual(authority.writes,[("a",ORIGINAL)])
         finally: await runtime.close()
 
 
@@ -689,8 +748,10 @@ class ExplicitHsSceneTests(unittest.IsolatedAsyncioTestCase):
             session=state["sessions"][0]
             self.assertEqual(runtime.manager.comparison_state(session["id"])["targets"]["a"],scene_raw_target(raw))
             await runtime.physical.output.drain()
+            authority.simulate_changed_output("a")
             await runtime.command(dict(op="stop",session_id=session["id"],revision=session["revision"]))
             self.assertEqual(authority.states["a"],ORIGINAL)
+            self.assertEqual(authority.writes,[("a",ORIGINAL)])
         finally: await runtime.close()
 
 

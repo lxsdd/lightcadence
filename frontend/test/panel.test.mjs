@@ -194,12 +194,12 @@ try {
     await page.evaluate(async()=>{
       await customElements.whenDefined("lightcadence-panel");
       const el=document.querySelector("lightcadence-panel");
-      window.recoveryCalls=[];
+      window.recoveryCalls=[];window.recoveryRebound=false;
       const s={schema_version:1,instance_id:"restarted",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a"],sessions:[],targets:{},recovery_required:[{device_id:"a",record_id:"record",original:{power:true,target:{red:1,green:0,blue:0,brightness:.5}},policy:"restore",binding_matches:true}]};
       el.hass={callWS:async msg=>{
         if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["entry"],physical_output_enabled:true,lights:[{id:"a",name:"Lamp A",entity_id:"light.a",available:true,area_id:null}]};
         if(msg.payload){window.recoveryCalls.push(structuredClone(msg));s.recovery_required=[];return {...structuredClone(s),manual_result:"confirmed"};}
-        return structuredClone(s);
+        return window.recoveryRebound?{...structuredClone(s),recovery_required:[{...s.recovery_required[0],device_id:"old-id",binding_matches:false}]}:structuredClone(s);
       }};
     });
     await page.getByRole("heading",{name:"Recovery required",exact:true}).waitFor();
@@ -207,6 +207,13 @@ try {
     await page.getByLabel("Manual lamp",{exact:true}).selectOption("a");
     assert.equal(await page.getByRole("button",{name:"Turn off lamp"}).isDisabled(),true);
     assert.equal(await page.evaluate(()=>window.recoveryCalls.length),0);
+    await page.evaluate(()=>window.recoveryRebound=true);
+    await page.getByText("Unresolved recovery binding — new starts and manual actions are blocked for all enrolled lamps. Restore the original enrollment identity before continuing.",{exact:true}).waitFor();
+    assert.equal(await page.getByRole("checkbox").isDisabled(),true);
+    assert.equal(await page.getByRole("button",{name:"Turn off lamp"}).isDisabled(),true);
+    assert.equal(await page.getByRole("button",{name:"Keep current state"}).isDisabled(),true);
+    await page.evaluate(()=>window.recoveryRebound=false);
+    await page.getByText("Identity will be rechecked",{exact:true}).waitFor();
     await page.getByRole("button",{name:"Keep current state"}).click();
     await page.getByRole("status").filter({hasText:"Recovery resolved"}).waitFor();
     assert.equal(await page.getByRole("checkbox").isDisabled(),false);
@@ -843,6 +850,16 @@ try {
     await page.getByRole("button",{name:"Prepare B — calibrated",exact:true}).click();
     assert.equal(await page.getByLabel("Calibration command colour",{exact:true}).inputValue(),"#f0f5ff");
     assert.equal(await page.evaluate(()=>window.calibrationCalls.length),beforeStage);
+    await page.getByText("Fine RGB adjustment · #F0F5FF",{exact:true}).click();
+    const red=page.getByLabel("Fine Red command",{exact:true});
+    await red.focus();await red.press("ArrowRight");
+    assert.equal(await page.getByLabel("Calibration command colour",{exact:true}).inputValue(),"#f1f5ff");
+    assert.equal(await page.getByLabel("Fine Green command",{exact:true}).inputValue(),"245");
+    assert.equal(await page.getByLabel("Fine Blue command",{exact:true}).inputValue(),"255");
+    assert.equal(await page.getByRole("button",{name:"Record colour point",exact:true}).isDisabled(),true);
+    assert.equal(await page.evaluate(()=>window.calibrationCalls.length),beforeStage);
+    await red.press("ArrowLeft");
+    assert.equal(await page.getByLabel("Calibration command colour",{exact:true}).inputValue(),"#f0f5ff");
     await page.getByLabel("Calibration goal colour",{exact:true}).fill("#fff0e0");
     await page.getByLabel("Common-goal HA targets",{exact:true}).waitFor({state:"detached"});
     await page.getByLabel("Calibration goal colour",{exact:true}).fill("#ffffff");
@@ -917,6 +934,63 @@ try {
     assert.equal(await page.evaluate(()=>window.calibrationCalls.at(-1).id),"draft");
     await page.getByRole("button",{name:"Delete saved draft",exact:true}).click();
     await page.getByText("Saved calibration drafts · 0",{exact:true}).waitFor();
+    assert.deepEqual(errors,[]);
+    await page.close();
+  });
+
+  await test("individual calibration starts from saved model without changing shared profile",async()=>{
+    const page=await browser.newPage({viewport:{width:390,height:844}});
+    const errors=[];page.on("pageerror",e=>errors.push(e.message));
+    await page.goto(origin);
+    await page.evaluate(async()=>{
+      await customElements.whenDefined("lightcadence-panel");
+      const panel=document.querySelector("lightcadence-panel");
+      const binding={model:"synthetic",firmware:"1",transport:"yeelight_tcp"};
+      const model={id:"model",revision:1,name:"Shared model",selector:binding,
+        points:[{goal:[255,255,255],command:[240,245,255]}],brightness:[{goal:.5,command:.4}],minimum:.01,
+        white_points:[{goal:3000,command:3100}],excluded_ct:[{kelvin_min:3400,kelvin_max:3600,brightness_min:10,brightness_max:20}]};
+      const state={schema_version:1,instance_id:"fork",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,
+        enrolled_devices:["a","b"],sessions:[],targets:{},calibration_bindings:{a:binding,b:binding},
+        library:{revision:1,zones:[],scenes:[],calibrations:[model],calibration_drafts:[],persistent:true,fault:false}};
+      window.forkCalls=[];window.forkState=state;window.originalModel=structuredClone(model);
+      panel.hass={callWS:async msg=>{
+        if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["entry"],physical_output_enabled:true,
+          lights:["a","b"].map(id=>({id,name:"Lamp "+id,entity_id:"light."+id,available:true,area_id:null,
+            transport:{kind:"yeelight_tcp",ct_min_kelvin:2700,ct_max_kelvin:6500}}))};
+        if(msg.payload){const p=structuredClone(msg.payload);window.forkCalls.push(p);
+          if(p.op==="library_save"&&p.kind==="calibrations"){state.library.revision++;state.library.calibrations.push({id:"individual",revision:1,...p.value});}
+        }return structuredClone(state);
+      }};
+    });
+    await page.getByText("Connected",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Open calibration assistant"}).click();
+    await page.getByLabel("Calibration reference",{exact:true}).selectOption("a");
+    await page.getByLabel("Calibration lamp",{exact:true}).selectOption("b");
+    await page.getByLabel("Load existing profile",{exact:true}).selectOption("model");
+    await page.getByLabel("Profile name",{exact:true}).fill("Unsaved model edit");
+    await page.getByRole("button",{name:"Remove colour point",exact:true}).click();
+    await page.getByRole("button",{name:"Copy saved model to individual profile",exact:true}).click();
+    assert.equal(await page.getByLabel("Profile name",{exact:true}).inputValue(),"Shared model — Lamp b");
+    assert.equal(await page.getByLabel("Load existing profile",{exact:true}).inputValue(),"");
+    await page.getByText("Colour anchors: 1; brightness anchors: 1; white anchors: 1",{exact:true}).waitFor();
+    assert.equal(await page.getByLabel("Exclusion 1 kelvin_min",{exact:true}).count(),0);
+    assert.equal(await page.evaluate(()=>window.forkCalls.length),0);
+    await page.getByRole("button",{name:"Save calibration profile",exact:true}).click();
+    await page.getByText("Library updated — no lamp commands sent",{exact:true}).waitFor();
+    const receipt=await page.evaluate(()=>({calls:window.forkCalls,model:window.forkState.library.calibrations[0],original:window.originalModel}));
+    assert.equal(receipt.calls.length,1);const p=receipt.calls[0];
+    assert.equal(p.id,null);assert.equal(p.revision,1);assert.equal(p.value.selector.device_id,"b");
+    assert.deepEqual(p.value.points,receipt.original.points);assert.deepEqual(p.value.brightness,receipt.original.brightness);
+    assert.deepEqual(p.value.white_points,receipt.original.white_points);
+    assert.equal(p.value.excluded_ct,undefined);assert.deepEqual(receipt.model,receipt.original);
+    await page.getByLabel("Load existing profile",{exact:true}).selectOption("model");
+    assert.equal(await page.getByRole("button",{name:"Copy saved model to individual profile",exact:true}).isDisabled(),true);
+    await page.getByLabel("Calibration lamp",{exact:true}).selectOption("a");
+    await page.getByLabel("Load existing profile",{exact:true}).selectOption("model");
+    await page.evaluate(()=>window.forkState.library.revision++);
+    await page.getByText("Library changed: reload the profile or start a new draft.",{exact:false}).waitFor();
+    assert.equal(await page.getByRole("button",{name:"Copy saved model to individual profile",exact:true}).isDisabled(),true);
+    assert.equal(await page.evaluate(()=>window.forkCalls.length),1);
     assert.deepEqual(errors,[]);
     await page.close();
   });

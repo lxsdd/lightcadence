@@ -85,7 +85,7 @@ COUNTERS = ("submitted","deduplicated","capacity_deferred","errors","prepare_err
             "safety_blocked","stop_unconfirmed","cleanup_errors")
 
 
-def receipt(case, devices, before, after, session_id):
+def receipt(case, devices, before, admitted, after, session_id):
     """Compare counters of one completed case, never lifetime percentiles."""
     if not isinstance(case, TrialCase) or not devices or len(set(devices)) != len(devices):
         raise ValueError("explicit case cohort required")
@@ -101,12 +101,29 @@ def receipt(case, devices, before, after, session_id):
                 or any(row.get("phase") != "stopped" for row in snapshot["sessions"])):
             raise ValueError("comparison requires settled recovery and sessions")
     old_ids = {row["id"] for row in before["sessions"]}
+    if (admitted.get("instance_id") != before["instance_id"]
+            or admitted.get("output_mode") != "physical_candidate"
+            or admitted.get("library") != before["library"]
+            or admitted.get("recovery_journal_fault") is not False
+            or admitted.get("maintenance_holds") != []
+            or not isinstance(admitted.get("sessions"),list)):
+        raise ValueError("invalid admission snapshot")
+    live = [row for row in admitted["sessions"] if row["id"] not in old_ids]
     new_sessions = [row for row in after["sessions"] if row["id"] not in old_ids]
-    if (len(new_sessions) != 1 or new_sessions[0]["id"] != session_id
+    if (len(live) != 1 or live[0]["id"] != session_id
+            or live[0].get("phase") != "running"
+            or live[0].get("stop_policy") != "restore"
+            or set(live[0].get("devices",())) != set(devices)
+            or live[0].get("detached") not in ([],())
+            or admitted.get("trial_frame_rates",{}).get(session_id) != case.fps
+            or any(row.get("phase") != "stopped" for row in admitted["sessions"] if row["id"] in old_ids)
+            or len(new_sessions) != 1 or new_sessions[0]["id"] != session_id
             or new_sessions[0].get("stop_policy") != "restore"
-            or set(new_sessions[0].get("devices",())) != set(devices)
+            # SessionManager releases all positions after confirmed stop.
+            or new_sessions[0].get("devices") not in ([],())
             or new_sessions[0].get("detached") not in ([],())
-            or after.get("trial_frame_rates",{}).get(session_id) != case.fps):
+            or after.get("trial_frame_rates",{}).get(session_id) != case.fps
+            or {row["id"] for row in after["sessions"]} != old_ids | {session_id}):
         raise ValueError("comparison session or cohort changed")
     rows = {}
     for d in devices:

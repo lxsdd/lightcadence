@@ -86,13 +86,11 @@ class PhysicalApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_explicit_rate_trial_http_validation_and_restore(self):
         from dataclasses import replace
+        from engine.lightcadence_engine.trial_plan import rate_cases, receipt, request
         profile = replace(self.profile, model="color4", interval=.1)
         runtime = PhysicalRuntime([profile], self.authority, enabled=True)
-        leaf = {"kind":"rainbow","period_seconds":16,"brightness":.25,"color":[1,0,0],"width":.25}
-        raw = {"kind":"timeline","loop":False,"auto_end":True,"tracks":[
-            {"name":"Trial","devices":["lamp"],"clips":[{"start":0,"duration":24,
-             "fade_in":0,"fade_out":0,"keyframes":[],"layer":{"effect":leaf,"opacity":1,"blend":"over"}}]}]}
-        body = {**self.start_body(),"effect":raw,"trial_fps":20,"positions":{"lamp":0}}
+        case = rate_cases()[2]
+        body = request(case, ["lamp"], instance_id=runtime.instance_id, request_id="start")
         async with TestServer(create_app(TOKEN,runtime)) as server:
             async def post(payload):
                 async with self.client.post(server.make_url("/v1/physical"),
@@ -102,6 +100,7 @@ class PhysicalApiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await post({**body,"trial_fps":value}))[0],400)
             self.assertEqual((await post({**body,"stop_policy":"hold"}))[0],400)
             self.assertEqual(runtime.manager.snapshots(),())
+            before = runtime.state()
             task = asyncio.create_task(post(body))
             msg, addr = await self.receive()
             self.assertEqual(msg["method"],"udp_sess_new")
@@ -109,6 +108,7 @@ class PhysicalApiTests(unittest.IsolatedAsyncioTestCase):
                 "params":{"token":"a"*32}}).encode(),addr)
             code,state = await task
             self.assertEqual(code,200)
+            admitted = state
             s = state["sessions"][0]
             self.assertEqual(state["trial_frame_rates"],{s["id"]:20})
             self.assertEqual(runtime.physical.output.devices["lamp"].interval,.05)
@@ -121,6 +121,10 @@ class PhysicalApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(state["sessions"][0]["phase"],"stopped")
             self.assertEqual(runtime.physical.output.devices["lamp"].interval,.1)
             self.assertEqual(self.authority.value,ORIGINAL)
+            result = receipt(case,["lamp"],before,admitted,state,s["id"])
+            self.assertTrue(result["restore_confirmed_by_engine"])
+            self.assertEqual(result["visual_acceptance"],"pending")
+            self.assertEqual(state["sessions"][0]["devices"],[])
 
     async def test_default_no_physical_route_and_explicit_opt_in(self):
         with self.assertRaises(ValueError):

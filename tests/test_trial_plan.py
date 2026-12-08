@@ -59,20 +59,30 @@ class TrialPlanTests(unittest.TestCase):
         before = {"instance_id":"i","output_mode":"physical_candidate","library":{},
                   "recovery_required":[],"maintenance_holds":[],"recovery_journal_fault":False,
                   "sessions":[],"transport_metrics":{d:dict(metric) for d in self.devices}}
-        after = deepcopy(before)
-        after["sessions"] = [{"id":"s","phase":"stopped","stop_policy":"restore",
-                              "devices":self.devices,"detached":[]}]
-        after["trial_frame_rates"] = {"s":10}
+        admitted = deepcopy(before)
+        admitted["sessions"] = [{"id":"s","phase":"running","stop_policy":"restore",
+                                 "devices":self.devices,"detached":[]}]
+        admitted["trial_frame_rates"] = {"s":10}
+        after = deepcopy(admitted)
+        after["sessions"][0].update(phase="stopped",devices=[])
         for d in self.devices:
             after["transport_metrics"][d]["submitted"] += 230
-        result = receipt(rate_cases()[0],self.devices,before,after,"s")
+        result = receipt(rate_cases()[0],self.devices,before,admitted,after,"s")
         self.assertEqual(result["submitted"],460)
         self.assertAlmostEqual(result["mean_submitted_fps"],230/24)
         self.assertTrue(result["transport_pass"])
         self.assertEqual(result["visual_acceptance"],"pending")
         self.assertFalse(result["hardware_qualified"])
         after["transport_metrics"]["a"]["errors"] += 1
-        self.assertFalse(receipt(rate_cases()[0],self.devices,before,after,"s")["transport_pass"])
+        self.assertFalse(receipt(rate_cases()[0],self.devices,before,admitted,after,"s")["transport_pass"])
+        bad = deepcopy(admitted)
+        bad["sessions"][0]["devices"] = ["a"]
+        with self.assertRaises(ValueError):
+            receipt(rate_cases()[0],self.devices,before,bad,after,"s")
+        bad = deepcopy(after)
+        bad["sessions"][0]["detached"] = ["a"]
+        with self.assertRaises(ValueError):
+            receipt(rate_cases()[0],self.devices,before,admitted,bad,"s")
         after["recovery_required"] = ["a"]
         with self.assertRaises(ValueError):
-            receipt(rate_cases()[0],self.devices,before,after,"s")
+            receipt(rate_cases()[0],self.devices,before,admitted,after,"s")

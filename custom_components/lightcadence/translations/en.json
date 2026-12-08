@@ -3,16 +3,17 @@
     "step": {
       "user": {
         "title": "Connect to LightCadence",
-        "description": "Connect to the local engine. Only select physical candidate for a separately owner-authorized hardware test.",
+        "description": "Connect to the local engine. Select exactly one explicit mode, or neither for preview. Simulation uses an isolated reference library; physical candidate requires separate owner authorization.",
         "data": {
           "port": "Local engine port",
           "token": "Local engine token",
-          "physical_candidate": "Enable physical candidate (unqualified hardware test)"
+          "physical_candidate": "Enable physical candidate (unqualified hardware test)",
+          "simulation": "Enable isolated native simulation (no real lamp output)"
         }
       }
     },
     "error": {
-      "invalid_config": "Invalid port or token format",
+      "invalid_config": "Invalid port, token or mutually exclusive mode",
       "invalid_auth": "Authentication failed",
       "cannot_connect": "Cannot connect to the compatible local engine"
     },

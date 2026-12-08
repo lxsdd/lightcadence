@@ -6,7 +6,7 @@ from homeassistant.helpers.selector import SelectSelector, SelectSelectorConfig
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .client import EngineClient, EngineError
-from .const import DOMAIN, CONF_PORT, CONF_TOKEN, DEFAULT_PORT, CONF_PHYSICAL, CONF_SCENE_SWITCHES
+from .const import DOMAIN, CONF_PORT, CONF_TOKEN, DEFAULT_PORT, CONF_PHYSICAL, CONF_SCENE_SWITCHES, CONF_SIMULATION
 from .switch import scene_options
 
 
@@ -25,7 +25,8 @@ class LightCadenceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             try:
                 client = EngineClient(async_get_clientsession(self.hass),
                                       user_input[CONF_PORT], user_input[CONF_TOKEN],
-                                      user_input.get(CONF_PHYSICAL, False))
+                                      user_input.get(CONF_PHYSICAL, False),
+                                      simulation=user_input.get(CONF_SIMULATION, False))
                 await client.state()
             except ValueError:
                 errors["base"] = "invalid_config"
@@ -37,6 +38,7 @@ class LightCadenceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             vol.Required(CONF_PORT, default=DEFAULT_PORT): vol.All(int, vol.Range(min=1, max=65535)),
             vol.Required(CONF_TOKEN): str,
             vol.Optional(CONF_PHYSICAL, default=False): bool,
+            vol.Optional(CONF_SIMULATION, default=False): bool,
         }))
 
 

@@ -1351,4 +1351,37 @@ try {
     assert.deepEqual(calls[0].effect.markers,[{time:300,name:"Cue"}]);assert.equal(calls[0].effect.auto_end,true);
     await page.close();
   });
+  await test("native HA simulation uses only isolated command route",async()=>{
+    const page=await browser.newPage({viewport:{width:390,height:844}});
+    const errors=[];page.on("pageerror",e=>errors.push(e.message));
+    await page.goto(origin);
+    await page.evaluate(async()=>{
+      await customElements.whenDefined("lightcadence-panel");
+      const panel=document.querySelector("lightcadence-panel");window.simCalls=[];
+      const light={id:"sim-a",entity_id:"light.a",name:"SIM A",available:true,area_id:null};
+      const state={schema_version:1,instance_id:"native-sim",output_mode:"simulation",simulation_only:true,physical_output_enabled:false,hardware_qualified:false,enrolled_devices:["sim-a"],sessions:[],targets:{},
+        library:{revision:0,zones:[],scenes:[],scene_drafts:[],persistent:true,fault:false},calibration_bindings:{"sim-a":{model:"synthetic",firmware:"1",transport:"yeelight_tcp"}}};
+      panel.hass={callWS:async msg=>{
+        if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["sim-entry"],physical_output_enabled:false,simulation_only:true,native_simulation:true,private_reference:true,lights:[light],spatial_lights:[light]};
+        if(msg.payload){window.simCalls.push(structuredClone(msg));const p=msg.payload;
+          if(p.op==="start")state.sessions=[{id:"s",zone_id:p.zone_id,phase:"running",revision:0,devices:p.devices,effect:p.effect}];
+          if(p.op==="stop")state.sessions[0].phase="stopped";
+        }return structuredClone(state);
+      }};
+    });
+    await page.getByText("Connected",{exact:true}).waitFor();
+    await page.getByText("Isolated HA simulation",{exact:true}).waitFor();
+    assert.equal(await page.getByRole("button",{name:"Review quota maintenance",exact:true}).count(),0);
+    assert.equal(await page.getByRole("button",{name:"Load HA scenes",exact:true}).count(),0);
+    await page.getByLabel("Zone name",{exact:true}).fill("Virtual study");
+    await page.getByLabel(/SIM A/).check();
+    await page.getByRole("button",{name:"Start simulated show",exact:true}).click();
+    await page.getByRole("button",{name:"Stop show",exact:true}).click();
+    await page.getByText("No active shows.",{exact:false}).waitFor();
+    const calls=await page.evaluate(()=>window.simCalls);
+    assert.deepEqual(calls.map(x=>[x.type,x.payload.op,x.payload.instance_id]),[["lightcadence/simulation","start","native-sim"],["lightcadence/simulation","stop","native-sim"]]);
+    assert.deepEqual(calls[0].payload.devices,["sim-a"]);
+    assert.deepEqual(errors,[]);
+    await page.close();
+  });
 } finally {await browser.close();await new Promise(resolve=>server.close(resolve));}

@@ -7,7 +7,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .catalog import light_catalog, validate_preview_selection, enrollment_report, validate_floor_identity_review
 from .client import EngineClient, EngineError
-from .const import DOMAIN, CONF_PORT, CONF_TOKEN, CONF_PHYSICAL
+from .const import DOMAIN, CONF_PORT, CONF_TOKEN, CONF_PHYSICAL, CONF_SIMULATION
 from .panel import register_panel
 from .actions import register_actions
 from .ha_scenes import scene_catalog, inspect_scene, import_payload
@@ -21,6 +21,7 @@ async def async_setup(hass, config):
     websocket_api.async_register_command(hass, ws_preview)
     websocket_api.async_register_command(hass, ws_catalog)
     websocket_api.async_register_command(hass, ws_physical)
+    websocket_api.async_register_command(hass, ws_simulation)
     websocket_api.async_register_command(hass, ws_ha_scenes)
     websocket_api.async_register_command(hass, ws_ha_scene_inspect)
     websocket_api.async_register_command(hass, ws_ha_scene_import)
@@ -32,7 +33,7 @@ async def async_setup(hass, config):
 
 async def async_setup_entry(hass, entry):
     try:
-        client = EngineClient(async_get_clientsession(hass), entry.data[CONF_PORT], entry.data[CONF_TOKEN], entry.data.get(CONF_PHYSICAL, False))
+        client = EngineClient(async_get_clientsession(hass), entry.data[CONF_PORT], entry.data[CONF_TOKEN], entry.data.get(CONF_PHYSICAL, False), simulation=entry.data.get(CONF_SIMULATION, False))
         await client.state()
     except ValueError:
         raise ConfigEntryAuthFailed("Invalid local engine configuration") from None
@@ -61,7 +62,7 @@ async def async_unload_entry(hass, entry):
     return True
 
 
-async def _bridge(hass, connection, msg, mutate=False, physical=False):
+async def _bridge(hass, connection, msg, mutate=False, physical=False, simulation=False):
     client = hass.data.get(DOMAIN, {}).get(msg["entry_id"])
     if client is None:
         connection.send_error(msg["id"], "not_found", "LightCadence entry is not loaded")
@@ -72,14 +73,18 @@ async def _bridge(hass, connection, msg, mutate=False, physical=False):
             # Only the dedicated native-scene endpoint may derive this operation.
             if payload.get("op") == "library_import":
                 raise ValueError("use native scene import")
-            if client.physical is not physical:
+            if client.physical is not physical or client.simulation is not simulation:
                 raise EngineError("incompatible_engine")
-            payload=validate_floor_identity_review(hass,payload)
-            validate_preview_selection(hass, payload)
+            if not simulation:
+                payload=validate_floor_identity_review(hass,payload)
+                validate_preview_selection(hass, payload)
             if physical:
                 if payload.get("op") in ("manual_set", "manual_off", "manual_on", "recover", "maintenance_hold") and payload.get("device_id") not in {l["id"] for l in light_catalog(hass)}:
                     raise ValueError("invalid manual selection")
                 result = await client.physical_command(payload)
+            elif simulation:
+                # The isolated engine validates synthetic identities and revision/instance fences.
+                result = await client.simulation_command(payload)
             else:
                 result = await client.preview(payload)
         else:
@@ -136,9 +141,20 @@ async def ws_physical(hass, connection, msg):
 
 
 @websocket_api.require_admin
+@websocket_api.websocket_command({"type": "lightcadence/simulation", vol.Required("entry_id"): str,
+                                  vol.Required("payload"): dict})
+@websocket_api.async_response
+async def ws_simulation(hass, connection, msg):
+    await _bridge(hass, connection, msg, mutate=True, simulation=True)
+
+
+@websocket_api.require_admin
 @websocket_api.websocket_command({"type": "lightcadence/ha_scenes"})
 @websocket_api.async_response
 async def ws_ha_scenes(hass, connection, msg):
+    if any(c.simulation for c in hass.data.get(DOMAIN,{}).values()):
+        connection.send_error(msg["id"], "incompatible_engine", "Native scenes unavailable in simulation")
+        return
     connection.send_result(msg["id"], scene_catalog(hass))
 
 
@@ -148,6 +164,8 @@ async def _ha_scene(hass, connection, msg, save=False, project=False, compare=Fa
         connection.send_error(msg["id"], "not_found", "LightCadence entry is not loaded")
         return
     try:
+        if client.simulation:
+            raise EngineError("incompatible_engine")
         state = await client.state()
         enrolled = set(state["enrolled_devices"]) if client.physical else None
         related = {alias for floor in state.get("library", {}).get("floorplans", [])
@@ -242,6 +260,16 @@ async def ws_catalog(hass, connection, msg):
     # Registry identities survive HA entity_id renames. They are preview
     # targets, not proof of a distinct physical lamp or transport capability.
     clients = hass.data.get(DOMAIN, {})
+    if len(clients)==1 and (client:=next(iter(clients.values()))).simulation:
+        try:
+            state=await client.state()
+        except EngineError as exc:
+            connection.send_error(msg["id"],exc.code,"LightCadence engine request failed")
+            return
+        connection.send_result(msg["id"],{"schema_version":1,"entries":sorted(clients),
+            "lights":state["simulation_lights"],"spatial_lights":state["simulation_spatial_lights"],
+            "physical_output_enabled":False,"simulation_only":True,"native_simulation":True,"private_reference":True})
+        return
     lights = light_catalog(hass)
     physical = len(clients) == 1 and next(iter(clients.values())).physical
     enrollment = None

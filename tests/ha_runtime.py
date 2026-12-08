@@ -941,7 +941,65 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
         for peer in peers:
             peer.close()
         storage.cleanup()
+    await hass.config_entries.async_remove(entry_id)
     print("HA_RUNTIME_PHYSICAL_MODE_COOPERATIVE_HANDOVER=PASS")
+
+
+async def simulation_path(hass, session, admin, ordinary, real_light):
+    from engine.lightcadence_engine.simulation import runtime_for
+    # Deliberately overlapping entity name, but disjoint synthetic registry ID.
+    virtual="sim-"+"a"*64
+    reference={"primary":[{"id":virtual,"entity_id":real_light.entity_id,"name":"SIM reference","available":True,"area_id":None}],"aliases":[]}
+    with tempfile.TemporaryDirectory(prefix="lightcadence-ha-simulation-") as directory:
+        runtime=runtime_for(directory,reference,native=True)
+        engine=web.AppRunner(create_app(TOKEN,runtime),access_log=None)
+        await engine.setup()
+        try:
+            port=17844
+            await web.TCPSite(engine,"127.0.0.1",port).start()
+            flow=await hass.config_entries.flow.async_init("lightcadence",context={"source":"user"})
+            for physical,simulation,error in ((True,True,"invalid_config"),(False,False,"cannot_connect"),(True,False,"cannot_connect")):
+                flow=await hass.config_entries.flow.async_configure(flow["flow_id"],{"port":port,"token":TOKEN,"physical_candidate":physical,"simulation":simulation})
+                assert flow["errors"]=={"base":error},flow
+            flow=await hass.config_entries.flow.async_configure(flow["flow_id"],{"port":port,"token":TOKEN,"simulation":True})
+            assert flow["type"]=="create_entry",flow
+            entry=flow["result"]
+            eid=entry.entry_id
+            await hass.async_block_till_done()
+            assert entry.state.value=="loaded"
+            client=hass.data["lightcadence"][eid]
+            assert client.simulation and not client.physical and getattr(client,"quota_monitor",None) is None
+            before=hass.states.get(real_light.entity_id)
+            payload={"op":"start","request_id":"sim-ha","zone_id":"study","devices":[virtual],"effect":{"kind":"rainbow"},"instance_id":runtime.instance_id}
+            async with await auth(session,ordinary) as ws:
+                for i,kind,args in ((1,"lightcadence/catalog",{}),(2,"lightcadence/simulation",{"entry_id":eid,"payload":payload})):
+                    denied=await command(ws,i,kind,**args)
+                    assert not denied["success"] and denied["error"]["code"]=="unauthorized",denied
+            async with await auth(session,admin) as ws:
+                cat=(await command(ws,1,"lightcadence/catalog"))["result"]
+                assert cat["native_simulation"] and cat["simulation_only"] and not cat["physical_output_enabled"]
+                assert [l["id"] for l in cat["lights"]]==[virtual],cat
+                for i,kind,args in ((2,"lightcadence/physical",{"entry_id":eid,"payload":payload}),(3,"lightcadence/preview",{"entry_id":eid,"payload":payload}),(4,"lightcadence/quota_maintenance",{"entry_id":eid}),(5,"lightcadence/ha_scenes",{}),(6,"lightcadence/ha_scene_inspect",{"entry_id":eid,"scene_id":"untrusted"})):
+                    denied=await command(ws,i,kind,**args)
+                    assert not denied["success"] and denied["error"]["code"]=="incompatible_engine",denied
+                for i,bad in ((7,{**payload,"devices":[real_light.id]}),(8,{**payload,"instance_id":"old"}),(9,{"op":"maintenance_hold","device_id":virtual,"instance_id":runtime.instance_id})):
+                    denied=await command(ws,i,"lightcadence/simulation",entry_id=eid,payload=bad)
+                    assert not denied["success"],denied
+                denied=await command(ws,10,"call_service",domain="lightcadence",service="turn_off",service_data={"entity_id":real_light.entity_id})
+                assert not denied["success"],denied
+                result=await command(ws,11,"lightcadence/simulation",entry_id=eid,payload=payload)
+                assert result["success"],result
+                state=result["result"]
+                assert state["simulation_only"] and state["output_mode"]=="simulation" and not state["physical_output_enabled"]
+                show=state["sessions"][0]
+                stopped=await command(ws,12,"lightcadence/simulation",entry_id=eid,payload={"op":"stop","instance_id":runtime.instance_id,"session_id":show["id"],"revision":show["revision"]})
+                assert stopped["success"] and stopped["result"]["sessions"][0]["phase"]=="stopped",stopped
+                assert hass.states.get(real_light.entity_id)==before
+            assert await hass.config_entries.async_unload(eid)
+            await hass.config_entries.async_remove(eid)
+        finally:
+            await engine.cleanup()
+    print("HA_RUNTIME_NATIVE_SIMULATION_ISOLATION=PASS")
 
 
 async def main():
@@ -1202,6 +1260,7 @@ async def main():
                         missing = await command(ws, 8, "lightcadence/state", entry_id=entry_id)
                         assert not missing["success"] and missing["error"]["code"] == "not_found"
                     await physical_path(hass, session, admin, ordinary, entry_id, registry, renamed, b)
+                    await simulation_path(hass, session, admin, ordinary, b)
                 print("HA_RUNTIME_CONFIG_FLOW_AUTH_REGISTRY_RENAME_RECONNECT_STOP=PASS\\nHA_RUNTIME_ADMIN_PANEL_ASSET=PASS")
             finally:
                 await hass.async_stop()

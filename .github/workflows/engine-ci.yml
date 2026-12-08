@@ -57,6 +57,8 @@ jobs:
       - name: Prepare and verify exact-source preview build (local only)
         run: |
           python3 -m unittest discover -s deployment -p 'test_*.py' -v
+          # The host-side coexistence preflight needs only the Python standard library.
+          python3 -B -m unittest discover -s tests -p test_simulation_preflight.py -v
           stage="$RUNNER_TEMP/lightcadence-preview"
           python3 deployment/prepare_preview.py prepare --repo . --sha "$(git rev-parse HEAD)" --destination "$stage"
           python3 deployment/prepare_preview.py verify "$stage"

@@ -295,3 +295,12 @@ A positive control must succeed; each missing source must be rejected with the
 actual missing-source error and remain absent. No engine listener or device I/O,
 no image pull or artifact publication. This is a Docker mount-behavior test,
 not an installed simulation or real NAS acceptance.
+
+The Compose mount probe uses an explicit CI-only `!reset null` build override,
+existing local image and `pull_policy: never`, rather than the unsupported
+`compose run --no-build` flag observed in exact run 48095914774. The effective
+model is verified before execution (no build, no network, same three mounts).
+The six host preflight regressions run early on the host as well as in the
+original engine suite; they require only the standard library. The earlier
+run already confirmed preview and hardware bundle preparation and all three
+sealed composition configuration checks; the inert mount execution was not run.

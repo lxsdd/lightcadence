@@ -77,22 +77,44 @@ def verify_composition(bundle, *, probe_image=None):
 
 def probe_mounts(bundle, root, env, expected, image):
     # CI-only synthetic fixtures. No engine process, port, device, HA or
-    # network: override only the image and network mode, retaining every
-    # original mount setting. No pull or build is permitted for this probe.
+    # network: override the image/build policy and network mode, retaining
+    # every original mount setting. No pull or build is permitted.
     for target, (key, readonly) in expected.items():
         path = Path(env[key])
         if readonly:
             path.write_bytes(b"synthetic mount probe")
         else:
             path.mkdir()
-    override = root / "probe.json"
-    override.write_text(json.dumps({"services": {"lightcadence-simulation": {
-        "image": image, "network_mode": "none"}}}), encoding="utf-8")
+    # Do not use "run --no-build": that option is supported by other
+    # Compose subcommands, not by the runner's compose run implementation.
+    # Reset the build section explicitly and verify the effective model.
+    subprocess.run(["docker", "image", "inspect", image], check=True,
+                   stdout=subprocess.DEVNULL, timeout=30)
+    override = root / "probe.yaml"
+    override.write_text(
+        "services:\n  lightcadence-simulation:\n"
+        "    build: !reset null\n"
+        "    image: " + json.dumps(image) + "\n"
+        "    pull_policy: never\n"
+        "    network_mode: none\n", encoding="utf-8")
     base = ["docker", "compose", "--env-file", "/dev/null",
             "--project-name", "lc-bind-probe-" + str(os.getpid()),
             "-f", str(bundle / "compose.simulation.yaml"), "-f", str(override)]
-    run = [*base, "run", "--rm", "--no-deps", "--no-build",
-           "--pull", "never", "--entrypoint", "/bin/true", "lightcadence-simulation"]
+    model = json.loads(subprocess.check_output(
+        [*base, "config", "--format", "json"], env=env, text=True, timeout=30))
+    assert set(model["services"]) == {"lightcadence-simulation"}
+    service = model["services"]["lightcadence-simulation"]
+    assert not service.get("build") and service["image"] == image
+    assert service["pull_policy"] == "never" and service["network_mode"] == "none"
+    mounts = {v["target"]: v for v in service["volumes"]}
+    assert len(service["volumes"]) == len(expected) and mounts.keys() == expected.keys()
+    for target, (key, readonly) in expected.items():
+        v = mounts[target]
+        assert v["type"] == "bind" and v["source"] == env[key]
+        assert v.get("read_only", False) is readonly
+        assert v.get("bind", {}).get("create_host_path", False) is False
+    run = [*base, "run", "--rm", "--no-deps", "--entrypoint",
+           "/bin/true", "lightcadence-simulation"]
     try:
         # Positive control rules out false PASS from an unavailable image,
         # invalid Compose options or a broken Docker engine.

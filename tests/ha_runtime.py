@@ -717,6 +717,10 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             assert owner is not None
             snapshot = next(s for s in runtime.state()["sessions"] if s["id"] == owner)
             assert snapshot["scene_origin"]["scene_id"] == saved_id
+            # The loopback UDP peer records frames, not native state changes.
+            # Explicitly model a changed lamp to exercise actual restore I/O.
+            authority.states[a.id]=_decode("on",33,0x123456)
+            assert authority.states[a.id]!=original_a
             # Library deletion must not prevent stopping an already started scene.
             zone.command({"op": "library_delete", "revision": 2, "kind": "scenes",
                           "id": saved_id, "value": None})

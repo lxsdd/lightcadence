@@ -169,3 +169,23 @@ count with a new original-loopback assertion; physical latency/optics
 NOT_MEASURED. Independent second review and hardware acceptance OPEN.
 Production external HA writer exclusion and actual preventive restart
 authority still not enabled. Existing qualified install candidate preserved.
+
+
+### Exact CI repair
+
+Run 48036427535 at c1fa3804e728658e9d51e858ce7f1b069e8abcdc:
+frontend, browser, preview/hardware packaging, NAS archive, container and
+compile passed; engine ran 209 tests, four failures and one error, all in
+test_calibration.py. The independent synthetic authority returned ORIGINAL
+for a missing map key and the recording frame adapter did not change it.
+Previous restore wrote ORIGINAL into the map even when already equal.
+The new no-op path correctly did not populate it, so the five tests no
+longer exercised their intended changed-state restoration. Repair the
+fixtures by explicitly simulating a changed native observation before
+STOP and asserting exactly the original restoration write per owned lamp.
+The detached comparison lamp remains in its changed state. The original
+real HA switch regression likewise explicitly models the changed native
+state before stop after scene deletion, retaining its exact write count.
+No production logic, test exclusions, or CI gates changed in this repair.
+The new no-op/uncertain-ACK and orphaned-binding regressions remain intact.
+Actual receiving CI required; no physical latency or hardware claim.

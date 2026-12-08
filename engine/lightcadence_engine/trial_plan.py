@@ -1,0 +1,130 @@
+"""Pure Color4 comparison plan and per-case counter receipts.
+
+No network, file, device or installation access. The caller must explicitly
+admit every case through the normal owner-local physical API, and wait for
+confirmed stop before starting the next. Transport receipts are not optical
+measurements and never grant hardware qualification.
+"""
+from dataclasses import dataclass
+from math import isfinite
+
+from .effects import decode_effect
+
+RATES = (10, 15, 20, 25)
+BRIGHTNESSES = (.10, .25, .50)
+DURATION = 24
+
+
+@dataclass(frozen=True, slots=True)
+class TrialCase:
+    label: str
+    fps: int
+    brightness: float
+    period: int
+    phase: float
+    spatial: bool = False
+
+    def __post_init__(self):
+        if (not isinstance(self.label, str) or not self.label
+                or type(self.fps) is not int or self.fps not in RATES
+                or type(self.brightness) not in (int, float)
+                or self.brightness not in BRIGHTNESSES
+                or type(self.period) is not int or self.period not in (16, 72)
+                or type(self.phase) not in (int, float) or self.phase not in (0., .5)
+                or type(self.spatial) is not bool
+                or (self.period == 72) != (self.phase == .5)
+                or (self.spatial and self.phase != 0.)):
+            raise ValueError("invalid bounded comparison case")
+
+
+def rate_cases():
+    return tuple(TrialCase(f"sync-{fps}", fps, .25, 16, 0.) for fps in RATES)
+
+
+def colour_cases(fps, *, include_spatial=False):
+    if type(fps) is not int or fps not in RATES or type(include_spatial) is not bool:
+        raise ValueError("select an explicit comparison rate")
+    cases = tuple(TrialCase(f"blue-{round(b*100)}", fps, b, 72, .5)
+                  for b in BRIGHTNESSES)
+    if include_spatial:
+        cases += (TrialCase("spatial", fps, .25, 16, 0., True),)
+    return cases
+
+
+def request(case, devices, *, instance_id, request_id, spatial_positions=None):
+    if not isinstance(case, TrialCase):
+        raise ValueError("explicit comparison case required")
+    if not isinstance(devices, (tuple, list)) or not devices or len(devices) > 15 or any(
+            not isinstance(d, str) or not d.strip() for d in devices) or len(set(devices)) != len(devices):
+        raise ValueError("select unique explicitly enrolled Color4 cohort")
+    if any(not isinstance(x, str) or not x.strip() for x in (instance_id, request_id)):
+        raise ValueError("explicit instance and request identities required")
+    if case.spatial:
+        if (not isinstance(spatial_positions, dict) or set(spatial_positions) != set(devices)
+                or not all(type(v) in (int, float) and isfinite(v) and 0 <= v <= 1
+                           for v in spatial_positions.values())):
+            raise ValueError("explicit spatial positions required")
+        positions = dict(spatial_positions)
+    else:
+        if spatial_positions is not None:
+            raise ValueError("spatial positions only for spatial case")
+        positions = dict.fromkeys(devices, case.phase)
+    leaf = {"kind":"rainbow", "period_seconds":case.period, "brightness":case.brightness,
+            "color":[1,0,0], "width":.25}
+    effect = {"kind":"timeline", "loop":False, "auto_end":True, "brightness":1.,
+              "tracks":[{"name":case.label, "devices":list(devices),
+                         "clips":[{"start":0, "duration":DURATION, "fade_in":0, "fade_out":0,
+                                   "keyframes":[], "layer":{"effect":leaf,"opacity":1,"blend":"over"}}]}]}
+    decode_effect(effect).validate_targets(devices)
+    return {"op":"start","instance_id":instance_id,"request_id":request_id,
+            "zone_id":"color4-comparison","devices":list(devices),"effect":effect,
+            "positions":positions,"stop_policy":"restore","trial_fps":case.fps}
+
+
+COUNTERS = ("submitted","deduplicated","capacity_deferred","errors","prepare_errors",
+            "safety_blocked","stop_unconfirmed","cleanup_errors")
+
+
+def receipt(case, devices, before, after, session_id):
+    """Compare counters of one completed case, never lifetime percentiles."""
+    if not isinstance(case, TrialCase) or not devices or len(set(devices)) != len(devices):
+        raise ValueError("explicit case cohort required")
+    if (not before.get("instance_id") or before.get("instance_id") != after.get("instance_id")
+            or before.get("output_mode") != "physical_candidate"
+            or after.get("output_mode") != "physical_candidate"
+            or before.get("library") != after.get("library")):
+        raise ValueError("comparison instance or library changed")
+    for snapshot in (before,after):
+        if (snapshot.get("recovery_required") != [] or snapshot.get("maintenance_holds") != []
+                or snapshot.get("recovery_journal_fault") is not False
+                or not isinstance(snapshot.get("sessions"),list)
+                or any(row.get("phase") != "stopped" for row in snapshot["sessions"])):
+            raise ValueError("comparison requires settled recovery and sessions")
+    old_ids = {row["id"] for row in before["sessions"]}
+    new_sessions = [row for row in after["sessions"] if row["id"] not in old_ids]
+    if (len(new_sessions) != 1 or new_sessions[0]["id"] != session_id
+            or new_sessions[0].get("stop_policy") != "restore"
+            or set(new_sessions[0].get("devices",())) != set(devices)
+            or new_sessions[0].get("detached") not in ([],())
+            or after.get("trial_frame_rates",{}).get(session_id) != case.fps):
+        raise ValueError("comparison session or cohort changed")
+    rows = {}
+    for d in devices:
+        a,b = before["transport_metrics"][d],after["transport_metrics"][d]
+        delta = {}
+        for key in COUNTERS:
+            if type(a.get(key)) is not int or type(b.get(key)) is not int or not 0 <= a[key] <= b[key]:
+                raise ValueError("missing or nonmonotonic comparison counters")
+            delta[key] = b[key]-a[key]
+        if (b.get("in_flight") != 0 or b.get("queued") != 0
+                or b.get("terminal_fenced") is not False):
+            raise ValueError("comparison output still pending or fenced")
+        rows[d] = delta
+    submitted = sum(row["submitted"] for row in rows.values())
+    clean = all(row["submitted"] > 0 and not any(row[k] for k in COUNTERS[2:]) for row in rows.values())
+    return {"case":case.label,"requested_fps":case.fps,"brightness":case.brightness,
+            "duration_seconds":DURATION,"participants":len(rows),"submitted":submitted,
+            "mean_submitted_fps":submitted/(DURATION*len(rows)),
+            "per_device":rows,"transport_pass":clean,
+            "restore_confirmed_by_engine":True,"visual_acceptance":"pending",
+            "hardware_qualified":False}

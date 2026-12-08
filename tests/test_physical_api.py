@@ -88,7 +88,7 @@ class PhysicalApiTests(unittest.IsolatedAsyncioTestCase):
         from dataclasses import replace
         profile = replace(self.profile, model="color4", interval=.1)
         runtime = PhysicalRuntime([profile], self.authority, enabled=True)
-        leaf = {"kind":"rainbow","period_seconds":16,"brightness":.25}
+        leaf = {"kind":"rainbow","period_seconds":16,"brightness":.25,"color":[1,0,0],"width":.25}
         raw = {"kind":"timeline","loop":False,"auto_end":True,"tracks":[
             {"name":"Trial","devices":["lamp"],"clips":[{"start":0,"duration":24,
              "fade_in":0,"fade_out":0,"keyframes":[],"layer":{"effect":leaf,"opacity":1,"blend":"over"}}]}]}

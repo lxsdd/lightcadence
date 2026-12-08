@@ -1,0 +1,78 @@
+"""Original effect parser and isolated comparison plan regressions."""
+import unittest
+from copy import deepcopy
+
+from engine.lightcadence_engine.effects import decode_effect
+from engine.lightcadence_engine.trial_plan import (
+    COUNTERS, colour_cases, rate_cases, receipt, request,
+)
+
+
+class TrialPlanTests(unittest.TestCase):
+    def setUp(self):
+        self.devices = ["a","b"]
+
+    def payload(self,case,**kw):
+        return request(case,self.devices,instance_id="instance",request_id=case.label,**kw)
+
+    def test_rate_cases_have_identical_effect_and_positions(self):
+        rows = [self.payload(c) for c in rate_cases()]
+        self.assertEqual([r["trial_fps"] for r in rows],[10,15,20,25])
+        for row in rows:
+            self.assertEqual(row["effect"],rows[0]["effect"])
+            self.assertEqual(row["positions"],{"a":0.,"b":0.})
+            self.assertEqual(row["stop_policy"],"restore")
+            effect = decode_effect(row["effect"])
+            self.assertEqual(effect.duration,24)
+            self.assertTrue(effect.auto_end)
+            self.assertFalse(effect.loop)
+            self.assertEqual(effect.render(8,0.,device_id="a"),
+                             effect.render(8,0.,device_id="b"))
+
+    def test_blue_sector_brightness_and_spatial_explicitness(self):
+        cases = colour_cases(20,include_spatial=True)
+        for case,brightness in zip(cases[:3],(.1,.25,.5),strict=True):
+            row = self.payload(case)
+            effect = decode_effect(row["effect"])
+            self.assertEqual(row["positions"],{"a":.5,"b":.5})
+            cyan = effect.render(0,.5,device_id="a")
+            blue = effect.render(12,.5,device_id="a")
+            violet = effect.render(23.99,.5,device_id="a")
+            self.assertAlmostEqual(cyan.green,1.)
+            self.assertAlmostEqual(cyan.blue,1.)
+            self.assertAlmostEqual(blue.red,0.)
+            self.assertAlmostEqual(blue.green,0.)
+            self.assertAlmostEqual(blue.blue,1.)
+            self.assertGreater(violet.red,.99)
+            self.assertAlmostEqual(violet.blue,1.)
+            self.assertAlmostEqual(blue.brightness,brightness)
+        with self.assertRaises(ValueError):
+            self.payload(cases[-1])
+        with self.assertRaises(ValueError):
+            self.payload(cases[-1],spatial_positions={"a":0})
+        row = self.payload(cases[-1],spatial_positions={"a":.25,"b":.75})
+        self.assertEqual(row["positions"],{"a":.25,"b":.75})
+
+    def test_receipt_is_delta_only_and_never_optical_pass(self):
+        metric = dict.fromkeys(COUNTERS,0)
+        metric.update(submitted=100,queued=0,in_flight=0,terminal_fenced=False)
+        before = {"instance_id":"i","output_mode":"physical_candidate","library":{},
+                  "recovery_required":[],"maintenance_holds":[],"recovery_journal_fault":False,
+                  "sessions":[],"transport_metrics":{d:dict(metric) for d in self.devices}}
+        after = deepcopy(before)
+        after["sessions"] = [{"id":"s","phase":"stopped","stop_policy":"restore",
+                              "devices":self.devices,"detached":[]}]
+        after["trial_frame_rates"] = {"s":10}
+        for d in self.devices:
+            after["transport_metrics"][d]["submitted"] += 230
+        result = receipt(rate_cases()[0],self.devices,before,after,"s")
+        self.assertEqual(result["submitted"],460)
+        self.assertAlmostEqual(result["mean_submitted_fps"],230/24)
+        self.assertTrue(result["transport_pass"])
+        self.assertEqual(result["visual_acceptance"],"pending")
+        self.assertFalse(result["hardware_qualified"])
+        after["transport_metrics"]["a"]["errors"] += 1
+        self.assertFalse(receipt(rate_cases()[0],self.devices,before,after,"s")["transport_pass"])
+        after["recovery_required"] = ["a"]
+        with self.assertRaises(ValueError):
+            receipt(rate_cases()[0],self.devices,before,after,"s")

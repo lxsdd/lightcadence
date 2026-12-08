@@ -13,6 +13,7 @@ from .runtime import PhysicalRuntime, PreviewRuntime, fields
 from .audio import FRAME_BYTES, FRAME_SAMPLES, SAMPLE_RATE
 from .deployment import configured_runtime, check_local_configuration, readable_file
 from .sessions import Conflict, StaleRevision
+from .enrollment import AdmissionTransportError
 from .simulation import SimulationRuntime
 
 RUNTIME = web.AppKey("runtime", PreviewRuntime)
@@ -85,6 +86,8 @@ def create_app(token, runtime=None, *, maintenance_authority_token=None, mainten
             return error("device_conflict", 409, owners=exc.owners)
         except StaleRevision:
             return error("stale_revision", 409)
+        except AdmissionTransportError as exc:
+            return error("transport_unavailable", 503, admission_failures=exc.failures)
         except OSError:
             return error("transport_unavailable", 503)
         except (ValueError, TypeError, OverflowError, KeyError, AttributeError):

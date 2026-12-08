@@ -142,6 +142,8 @@ class ChromaV2Adapter:
                     if result is not None:
                         return result
                     raise ChromaError("invalid correlated session response")
+        except ChromaError:
+            raise
         except (TimeoutError, OSError):
             raise ChromaError("session response unavailable or invalid") from None
         raise ChromaError("transport closed during handshake")

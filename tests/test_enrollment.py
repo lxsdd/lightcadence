@@ -9,7 +9,7 @@ from unittest.mock import patch
 from dataclasses import replace
 
 from engine.lightcadence_engine.effects import Effect, EffectKind, LightTarget
-from engine.lightcadence_engine.enrollment import ChromaProfile, Observation, PhysicalSessions
+from engine.lightcadence_engine.enrollment import AdmissionTransportError, ChromaProfile, Observation, PhysicalSessions
 from engine.lightcadence_engine.sessions import Conflict, DeviceState, Phase, SessionError, StopPolicy
 from engine.lightcadence_engine.recovery import RecoveryJournal
 
@@ -258,6 +258,19 @@ class EnrollmentTests(unittest.IsolatedAsyncioTestCase):
                 raise RuntimeError("manual failure")
         self.assertEqual((await self.start("new")).phase, Phase.RUNNING)
 
+    async def test_admission_diagnostics_collect_multiple_io_errors_and_preserve_cancel(self):
+        async def fail(exc):
+            raise exc
+        with self.assertRaises(AdmissionTransportError) as failure:
+            await self.runtime._settle([fail(OSError("private detail")), fail(OSError("invalid LAN state"))],
+                                       ("lamp", "other"), "state_read")
+        self.assertEqual(failure.exception.failures, (
+            {"device_id": "lamp", "phase": "state_read", "reason": "io_unavailable"},
+            {"device_id": "other", "phase": "state_read", "reason": "invalid_state"}))
+        with self.assertRaises(asyncio.CancelledError):
+            await self.runtime._settle([fail(OSError("private detail")), fail(asyncio.CancelledError())],
+                                       ("lamp", "other"), "state_read")
+
     async def test_parallel_acquisition_and_atomic_failure(self):
         second = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         second.bind(("127.0.0.1", 0))
@@ -282,9 +295,13 @@ class EnrollmentTests(unittest.IsolatedAsyncioTestCase):
             reply = {"id": msg["id"], "method": "udp_sess_token",
                      "params": {"token": "a" * 32}} if success else {"id": msg["id"], "error": {"code": -1}}
             peer.sendto(json.dumps(reply).encode(), addr)
-        with self.assertRaises(OSError):
+        with self.assertRaises(AdmissionTransportError) as failure:
             await pending
+        self.assertEqual(failure.exception.failures, ({"device_id": "other",
+            "phase": "transport_acquire", "reason": "chroma_peer_rejected"},))
         self.assertEqual(batch.manager.snapshots(), ())
+        self.assertFalse(batch._reserved or batch._pending)
+        self.assertEqual(self.state.writes, [])
         self.assertTrue(all(not a.transport.ready for a in batch._adapters.values()))
         pending = asyncio.create_task(batch.start("batch", "zone", ["lamp", "other"], EFFECT))
         first, other = await receive_both()

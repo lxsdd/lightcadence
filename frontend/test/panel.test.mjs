@@ -97,7 +97,7 @@ try {
     await page.getByRole("button",{name:"Review quota maintenance"}).click();
     await page.getByText("reported maintenance due · provider reported",{exact:true}).waitFor();
     await page.getByText("Historical manual evidence — not a current maintenance plan.",{exact:false}).waitFor();
-    await page.getByText("Restart blocked: restart not authorized",{exact:true}).waitFor();
+    await page.getByText("Restart blocked at review: restart not authorized",{exact:true}).waitFor();
     assert.equal(await page.evaluate(()=>window.quotaCalls.filter(x=>x.type==="lightcadence/physical").length),0);
     await page.evaluate(()=>window.quotaInstance="old-engine");
     await page.getByRole("button",{name:"Review quota maintenance"}).click();

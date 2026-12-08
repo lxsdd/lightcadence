@@ -72,4 +72,8 @@ trial remain prerequisites to preventive automatic restart.
 
 ## Receiver safety backport
 
-The manual review also returns the qualified fleet plan and observation expiry helpers from CHAT 4564990e6616349b8f31c64ef177735c4c81efb1. Guard lock state and post-observation restart are additional refusal conditions. The panel explicitly presents manual evidence as historical, not a current plan. No automatic monitor, durable maintenance reservation, restart authority or schedule is installed by this block.
+The manual review also returns the qualified fleet plan and observation expiry helpers from CHAT 4564990e6616349b8f31c64ef177735c4c81efb1. Guard lock state and post-observation restart are additional refusal conditions. The panel explicitly presents manual evidence as historical, not a current plan. No durable maintenance reservation, restart authority or reboot schedule is installed by the read-only review.
+
+## Automatic cache review (no execution)
+
+The native HA lifecycle subscribes only to existing Guard entity changes, coalesces events and performs an HA-only review every 15 minutes. It adds no provider coordinator listeners, forced provider refresh, tokens or device commands. Without a loaded provider, no scheduled engine review is performed. Manual and automatic review share the same lock; meaningful plan changes emit lightcadence_quota_maintenance_reviewed without endpoints or credentials. On read, project the original observation age, expire rows and recompute the review order; never use review age as a substitute for evidence age. Provider/engine replacement, clock reversal or review failure invalidate the report. Window is review-time only. Unload cancels timers/listeners and scheduled review. Historical manual evidence remains explicitly historical. This remains diagnostic-only, not an execution ticket. Durable local maintenance holds and the external common writer authority remain separate future receiver transfers.

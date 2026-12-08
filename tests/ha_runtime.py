@@ -189,8 +189,84 @@ def quota_cache_regression():
     print("PASS_QUOTA_GUARD_CACHE_BINDING_AND_POLL_FENCES_AND_FLEET_PLAN_AND_OBSERVATION_EXPIRY")
 
 
+async def quota_monitor_regression(hass):
+    from custom_components.lightcadence.quota_monitor import QuotaMonitor,EVENT
+    from time import time
+    events=[]
+    arrived=asyncio.Event()
+    def listener(event):
+        events.append(event.data)
+        arrived.set()
+    remove=hass.bus.async_listen(EVENT,listener)
+    provider=SimpleNamespace(entry_id="synthetic-provider",runtime_data=object())
+    calls=[]
+    count=[1]
+    fail=[False]
+    clock=[int(time())]
+    async def collector(_hass,_client):
+        calls.append(True)
+        if fail[0]:
+            raise ValueError("synthetic stale review")
+        return {"instance_id":"synthetic","provider_status":"diagnostic_only",
+                "fleet_plan":{"mode":"diagnostic_plan_only","automatic_restart_enabled":False,
+                    "reviewed_at":clock[0],"window_open":False,"counts":{"preventive_due":count[0]},
+                    "preventive_review_order":["synthetic"] if count[0] else [],
+                    "overflow_attention":[],"devices":{"synthetic":{
+                        "classification":"preventive_due","observed_at":clock[0]-899,
+                        "sample_age_seconds":899,"reported_power":"off","provider_reported_immune":False,
+                        "seconds_until_rollover_if_continuous":123,"blockers":["restart_not_authorized"]}} if count[0] else {}}}
+    monitor=QuotaMonitor(hass,object(),collector,clock=lambda:clock[0])
+    monitor._provider=lambda:provider
+    try:
+        monitor.start()
+        monitor.request()
+        monitor.request()
+        async with asyncio.timeout(5):
+            await arrived.wait()
+        assert len(calls)==1 and len(events)==1,(calls,events)
+        assert monitor.snapshot("synthetic")["fleet_plan"]["counts"]["preventive_due"]==1
+        clock[0]+=1
+        assert monitor.snapshot("synthetic")["fleet_plan"]["counts"]["preventive_due"]==1
+        clock[0]+=1
+        assert monitor.snapshot("synthetic")["fleet_plan"]["counts"]["preventive_due"]==0
+        assert monitor.snapshot("synthetic")["fleet_plan"]["expired_observations"]==1
+        assert len(calls)==1
+        clock[0]-=3
+        assert monitor.snapshot("synthetic")["status"]=="stale_review"
+        clock[0]+=1
+        assert monitor.snapshot("old")["status"]=="stale_review"
+        await monitor.review()
+        await hass.async_block_till_done()
+        assert len(events)==1
+        count[0]=0
+        arrived.clear()
+        await monitor.review()
+        async with asyncio.timeout(5):
+            await arrived.wait()
+        assert len(events)==2 and not events[-1]["automatic_restart_enabled"]
+        provider.runtime_data=object()
+        assert monitor.snapshot("synthetic")["status"]=="stale_review"
+        await monitor.review()
+        fail[0]=True
+        try:
+            await monitor.review()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("failed manual review accepted")
+        assert monitor.snapshot("synthetic")=={"status":"review_unavailable","automatic_restart_enabled":False}
+    finally:
+        await monitor.stop()
+        remove()
+    assert monitor.closed and monitor._interval is None and monitor._delay is None
+    monitor.request()
+    assert monitor._delay is None
+    print("PASS_NATIVE_QUOTA_MONITOR_COALESCING_AND_UNLOAD")
+
+
 async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, b):
     quota_cache_regression()
+    await quota_monitor_regression(hass)
     # Real HA WebSocket/config flow, original physical runtime, loopback peers,
     # synthetic state authority only. No real HA light platform or hardware.
     await hass.config_entries.async_remove(old_entry)

@@ -111,4 +111,4 @@ stop_scene:
 
 review_quota_maintenance:
   name: Review Yeelight quota maintenance
-  description: Return diagnostic-only cached evidence and enrolled device blockers. No lamp commands, refresh, restart or configuration changes.
+  description: Return diagnostic-only cached evidence, preventive fleet review order and enrolled device blockers. No lamp commands, provider refresh, restart or configuration changes.

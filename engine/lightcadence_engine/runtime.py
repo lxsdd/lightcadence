@@ -589,6 +589,7 @@ class PhysicalRuntime(PreviewRuntime):
         result.update(recovery_required=journal.snapshot() if journal is not None else [],
                       recovery_journal_fault=journal.fault if journal is not None else False,
                       maintenance_holds=journal.maintenance_snapshot() if journal is not None else [],
+                      maintenance_attempts=[{"device_id":d,"outcome":row["outcome"],"dispatched_at":row["dispatched_at"],"binding_matches":journal.keys.get(d)==row["binding"]} for d,row in sorted(journal.maintenance_history.items())] if journal is not None else [],
                       maintenance_supported_devices=[d for d in self.enrolled_devices
                                                      if self.physical.maintenance_supported(d)])
         return result

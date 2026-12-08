@@ -100,6 +100,32 @@ recovery. A cooperating exclusive external writer, fresh identity-bound uptime,
 confirmed power/colour and budgeted LAN readback remain necessary before
 automatic preventive maintenance.
 
+## Internal preventive execution transaction (not enabled in HA or deployment)
+
+The original physical session manager now has an internal executor and a
+read-only reconciliation path. The injected authority must provide an actual
+exclusive writer context and fresh authenticated raw miIO observations. No
+such production provider is wired and no HTTP/WS reboot operation exists.
+The executor requires matching Color4 2.1.7_0039, positive due uptime below
+rollover, off state in both native LAN and miIO, fresh observations, an
+explicit timezone-aware 03:00–05:00 window and no other active local operation
+at dispatch. It persists dispatch_uncertain and the original complete native
+state before one possible restart. History shares the recovery lock and
+atomic journal (v3); it blocks repeat attempts within six hours, including
+across restart. Older engines reject v3 even after a verified attempt; any
+future downgrade with such history needs explicit offline reconciliation.
+
+Lost reply, cancellation or disagreement retain the hold. Reconciliation
+cannot dispatch again. Only fresh positive raw uptime with a boot epoch at
+or after the recorded dispatch, within 180 seconds of dispatch, and an independent identical LAN state can
+clear the hold, after successful exit from the exclusive writer context.
+No automatic power/colour restoration or retry is attempted. These timing
+thresholds are conservative software policies, not hardware proof. The
+current external Guard cache is not the execution authority; the adapter
+also rejects its manual restart lock and observations superseded by a
+restart. An actual cooperating HA-owned executor, hardware and security
+qualification and owner approval remain necessary before activation.
+
 ## Receiver safety backport
 
 The manual review also returns the qualified fleet plan and observation expiry helpers from CHAT 4564990e6616349b8f31c64ef177735c4c81efb1. Guard lock state and post-observation restart are additional refusal conditions. The panel explicitly presents manual evidence as historical, not a current plan. The separate local reservation below does not authorize restart or install a reboot schedule.
@@ -107,3 +133,5 @@ The manual review also returns the qualified fleet plan and observation expiry h
 ## Automatic cache review (no execution)
 
 The native HA lifecycle subscribes only to existing Guard entity changes, coalesces events and performs an HA-only review every 15 minutes. It adds no provider coordinator listeners, forced provider refresh, tokens or device commands. Without a loaded provider, no scheduled engine review is performed. Manual and automatic review share the same lock; meaningful plan changes emit lightcadence_quota_maintenance_reviewed without endpoints or credentials. On read, project the original observation age, expire rows and recompute the review order; never use review age as a substitute for evidence age. Provider/engine replacement, clock reversal or review failure invalidate the report. Window is review-time only. Unload cancels timers/listeners and scheduled review. Historical manual evidence remains explicitly historical. This remains diagnostic-only, not an execution ticket. Durable local maintenance holds are separate from automatic diagnosis. External common writer authority remains unimplemented on this route.
+
+Delayed reconciliation may occur hours later, provided a fresh positive raw observation identifies a boot epoch within the dispatch window. Later unrelated boots and missing/default-zero uptime cannot prove recovery. LAN readback is deferred until compatible boot evidence exists, avoiding unnecessary quota consumption. The receiver exposes no execution endpoint and installs no production authority.

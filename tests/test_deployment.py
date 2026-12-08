@@ -141,6 +141,26 @@ class DeploymentTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(check_configuration(env), result)
         self.assertEqual(snapshot(), before)
 
+    async def test_preflight_reports_durable_maintenance_without_mutation(self):
+        root=self.path.parent
+        token=root/"token"
+        token.write_text("synthetic_"+"a"*32)
+        env={**self.env,"LIGHTCADENCE_TOKEN_FILE":str(token)}
+        self.save(self.document)
+        runtime=configured_runtime(self.env)
+        runtime.physical.reserve_maintenance("synthetic")
+        await runtime.close()
+        journal=root/"recovery-v1.json"
+        before=journal.read_bytes()
+        with patch("socket.socket",side_effect=AssertionError("unexpected network")):
+            result=check_configuration(env)
+        self.assertEqual(result["maintenance_reservations"],1)
+        self.assertEqual(result["unmatched_maintenance_reservations"],0)
+        self.assertEqual(journal.read_bytes(),before)
+        self.save({**self.document,"devices":[{**self.device,"firmware":"2"}]})
+        self.assertEqual(check_configuration(env)["unmatched_maintenance_reservations"],1)
+        self.assertEqual(journal.read_bytes(),before)
+
     async def test_preflight_invalid_input_and_pending_recovery(self):
         root = self.path.parent
         token = root / "token"

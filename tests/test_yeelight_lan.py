@@ -339,6 +339,47 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
         finally:
             adapter.close()
 
+    async def test_maintenance_hold_original_http_and_zero_device_traffic(self):
+        import tempfile
+        from aiohttp import ClientSession
+        from aiohttp.test_utils import TestServer
+        from engine.lightcadence_engine.recovery import RecoveryJournal
+        from engine.lightcadence_engine.server import create_app
+        token="synthetic_only_"+"x"*32
+        with tempfile.TemporaryDirectory() as directory:
+            journal=RecoveryJournal(directory,{"test":"binding"})
+            runtime=compose_lan_candidate([self.binding],enabled=True,timeout=.5,journal=journal)
+            async with TestServer(create_app(token,runtime)) as server, ClientSession() as client:
+                async def post(payload,authorized=True):
+                    async with client.post(server.make_url("/v1/physical"),
+                        json={"instance_id":runtime.instance_id,**payload},
+                        headers={"Authorization":"Bearer "+token} if authorized else {}) as response:
+                        return response.status,await response.json()
+                hold={"op":"maintenance_hold","device_id":"test"}
+                self.assertEqual((await post(hold,False))[0],401)
+                self.assertEqual((await post({**hold,"instance_id":"old"}))[0],409)
+                self.assertEqual((await post({**hold,"device_id":"foreign"}))[0],400)
+                code,state=await post(hold)
+                self.assertEqual(code,200)
+                self.assertEqual(state["maintenance_supported_devices"],["test"])
+                record=state["maintenance_holds"][0]["record_id"]
+                self.assertEqual((await post(hold))[0],409)
+                for body in ({"op":"start","request_id":"blocked","zone_id":"z","devices":["test"],"effect":{"kind":"rainbow"}},
+                             {"op":"manual_off","request_id":"off","device_id":"test"}):
+                    code,error=await post(body)
+                    self.assertEqual((code,error["error"]),(409,"device_conflict"))
+                _,review=await post({"op":"quota_maintenance_review","samples":{}})
+                self.assertIn("maintenance_reserved",review["quota_maintenance_review"]["devices"]["test"]["maintenance_blockers"])
+                self.assertFalse(review["quota_maintenance_review"]["automatic_restart_enabled"])
+                cancel={"op":"maintenance_cancel_unused","device_id":"test","record_id":record,"no_restart_attempted":True}
+                self.assertEqual((await post({**cancel,"record_id":"wrong"}))[0],400)
+                self.assertEqual((await post({**cancel,"no_restart_attempted":False}))[0],400)
+                code,state=await post(cancel)
+                self.assertEqual(code,200)
+                self.assertEqual(state["maintenance_holds"],[])
+                self.assertEqual((await post(cancel))[0],400)
+                self.assertEqual((self.commands,self.probes,self.chroma_messages,self.connections),([],[],[],0))
+
     async def test_quota_maintenance_review_is_bound_read_only_and_lease_aware(self):
         from dataclasses import replace
         p = replace(self.profile, model="color4", firmware="2.1.7_0039")

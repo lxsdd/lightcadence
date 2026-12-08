@@ -310,6 +310,9 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             denied = await command(ws, 2, "call_service", domain="lightcadence", service="turn_off",
                                    service_data={"entity_id": a.entity_id})
             assert not denied["success"], denied
+            denied_hold=await command(ws,89,"lightcadence/physical",entry_id=entry_id,
+                                      payload={"op":"maintenance_hold","instance_id":runtime.instance_id,"device_id":a.id})
+            assert not denied_hold["success"] and denied_hold["error"]["code"]=="unauthorized",denied_hold
             review_denied = await command(ws, 90, "lightcadence/quota_maintenance",entry_id=entry_id)
             assert not review_denied["success"] and review_denied["error"]["code"]=="unauthorized",review_denied
             assert not authority.writes
@@ -340,6 +343,26 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             assert review["result"]["quota_maintenance_review"]["automatic_restart_enabled"] is False
             service_review = await hass.services.async_call("lightcadence","review_quota_maintenance",{},blocking=True,return_response=True)
             assert service_review["provider_status"]=="provider_not_loaded",service_review
+            from engine.lightcadence_engine.recovery import RecoveryJournal
+            with tempfile.TemporaryDirectory() as hold_dir:
+                journal=RecoveryJournal(hold_dir,{a.id:"synthetic-a",b.id:"synthetic-b"})
+                runtime.physical.journal=journal
+                authority.maintenance_did_matches=lambda p,did:True
+                try:
+                    hold={"op":"maintenance_hold","instance_id":runtime.instance_id,"device_id":a.id}
+                    result=await command(review_ws,2,"lightcadence/physical",entry_id=entry_id,payload=hold)
+                    assert result["success"],result
+                    record=result["result"]["maintenance_holds"][0]["record_id"]
+                    denied=await command(review_ws,3,"lightcadence/physical",entry_id=entry_id,payload=start)
+                    assert not denied["success"] and denied["error"]["code"]=="device_conflict",denied
+                    result=await command(review_ws,4,"lightcadence/physical",entry_id=entry_id,
+                        payload={"op":"maintenance_cancel_unused","instance_id":runtime.instance_id,
+                            "device_id":a.id,"record_id":record,"no_restart_attempted":True})
+                    assert result["success"] and not result["result"]["maintenance_holds"],result
+                finally:
+                    del authority.maintenance_did_matches
+                    runtime.physical.journal=None
+                    journal.close()
             assert not fixture.chroma_messages and not authority.writes
         async with await auth(session, admin) as ws:
             cat = await command(ws, 1, "lightcadence/catalog")

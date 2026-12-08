@@ -6,7 +6,7 @@ import unittest
 from engine.lightcadence_engine.enrollment import ChromaProfile
 from engine.lightcadence_engine.yeelight_lan import (
     LanBinding, LanStateError, YeelightLanStatePort, compose_lan_candidate,
-    _decode, YeelightTcpOutput, NativeCommandBudget,
+    _decode, YeelightTcpOutput, NativeCommandBudget, NativeQuotaError,
 )
 
 
@@ -25,18 +25,26 @@ class Discovery(asyncio.DatagramProtocol):
                    "support: get_prop set_scene set_power set_ct_abx"]
         if f.duplicate:
             headers.append("ID: 0xdead")
-        self.transport.sendto(("\r\n".join(headers) + "\r\n\r\n").encode(), addr)
+        reply = ("\r\n".join(headers) + "\r\n\r\n").encode()
+        if f.foreign_reply:
+            f.foreign.sendto(reply, addr)
+        if not f.foreign_only:
+            (f.alternate if f.alternate_reply else self.transport).sendto(reply, addr)
 
 
 class LanTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.lan_id = "0x1234"
         self.duplicate = False
+        self.alternate_reply = False
+        self.foreign_reply = False
+        self.foreign_only = False
         self.probes = []
         self.commands = []
         self.properties = ["on", "60", "16711680", "1", "0", "0"]
         self.wrong_id = False
         self.reject = False
+        self.native_quota = False
         self.apply = True
         self.connections = 0
         self.handlers = set()
@@ -45,6 +53,10 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
         loop = asyncio.get_running_loop()
         self.discovery, _ = await loop.create_datagram_endpoint(
             lambda: Discovery(self), local_addr=("127.0.0.1", 0))
+        self.alternate, _ = await loop.create_datagram_endpoint(
+            asyncio.DatagramProtocol, local_addr=("127.0.0.1", 0))
+        self.foreign, _ = await loop.create_datagram_endpoint(
+            asyncio.DatagramProtocol, local_addr=("127.0.0.2", 0))
         self.chroma, _ = await loop.create_datagram_endpoint(
             lambda: ChromaPeer(self), local_addr=("127.0.0.1", 0))
         self.chroma_messages = []
@@ -57,6 +69,8 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         self.discovery.close()
+        self.alternate.close()
+        self.foreign.close()
         self.chroma.close()
         self.tcp.close()
         await self.tcp.wait_closed()
@@ -75,7 +89,9 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
                 # Deliberately interleave unsolicited props with the actual response.
                 writer.write(b'{"method":"props","params":{"power":"off"}}\r\n')
                 rid = obj["id"] + int(self.wrong_id)
-                if method == "get_prop":
+                if self.native_quota:
+                    response = {"id": rid, "error": {"code": -1, "message": "client quota exceeded"}}
+                elif method == "get_prop":
                     values = self.properties.copy()
                     if obj["params"] == ["power", "bright", "rgb", "ct", "color_mode", "flowing", "music_on"]:
                         power, bright, color, mode, flowing, music = values
@@ -323,6 +339,66 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
         finally:
             adapter.close()
 
+    async def test_native_quota_blocks_new_admission_but_preserves_restore_path(self):
+        binding = self.tcp_binding()
+        now = [0.]
+        authority = YeelightLanStatePort([binding], timeout=.5, clock=lambda: now[0])
+        adapter = YeelightTcpOutput(binding.profile, authority, lambda: now[0])
+        from types import SimpleNamespace
+        from engine.lightcadence_engine.effects import LightTarget
+        frame = SimpleNamespace(device_id="tcp-test", target=LightTarget(0,0,1,.8))
+        try:
+            await adapter.acquire()
+            self.native_quota = True
+            with self.assertRaises(NativeQuotaError):
+                await adapter.send_frame(frame)
+            self.assertIsNone(adapter.connection)
+            budget = authority.budget_snapshot(binding.profile)
+            self.assertEqual(budget["native_quota_rejections"], 1)
+            self.assertEqual(budget["attempts"], 1)
+            self.assertEqual(budget["admission_hold_seconds"], 60.)
+            for operation in ("start", "off_start", "manual"):
+                with self.assertRaises(NativeQuotaError):
+                    authority.check_capacity(binding.profile, operation)
+            self.assertEqual(self.connections, 1)
+            self.assertEqual(len(self.commands), 1)
+            self.native_quota = False
+            # Explicit restore transactions remain possible during the hold.
+            self.assertTrue(await authority.write(binding.profile, _decode("on", 60, 255)))
+            self.assertEqual((await authority.read(binding.profile)).state, _decode("on",60,255))
+            self.assertEqual(authority.budget_snapshot(binding.profile)["admission_rejected"], 3)
+            now[0] = 59.9
+            with self.assertRaises(NativeQuotaError):
+                authority.check_capacity(binding.profile,"start")
+            now[0] = 60.
+            authority.check_capacity(binding.profile,"start")
+            self.assertEqual(authority.budget_snapshot(binding.profile)["native_quota_rejections"], 1)
+        finally:
+            adapter.close()
+
+    async def test_native_quota_read_is_correlated_and_prevents_chroma_acquire(self):
+        runtime = compose_lan_candidate([self.binding], enabled=True, timeout=.5)
+        command = {"op":"start","request_id":"quota","zone_id":"zone",
+                   "devices":["test"],"effect":{"kind":"rainbow"}}
+        try:
+            self.native_quota = self.wrong_id = True
+            with self.assertRaises(LanStateError) as err:
+                await runtime.command(command)
+            self.assertNotIsInstance(err.exception, NativeQuotaError)
+            self.assertEqual(runtime.state()["communication_budgets"]["test"]["native_quota_rejections"],0)
+            self.wrong_id = False
+            with self.assertRaises(NativeQuotaError):
+                await runtime.command(command)
+            before = len(self.commands)
+            self.native_quota = False
+            with self.assertRaises(NativeQuotaError):
+                await runtime.command(command)
+            self.assertEqual(len(self.commands),before)
+            self.assertEqual(runtime.manager.snapshots(),())
+            self.assertEqual(self.chroma_messages,[])
+        finally:
+            await runtime.close()
+
     async def test_tcp_quota_and_identical_target_coalescing(self):
         binding = self.tcp_binding()
         authority = YeelightLanStatePort([binding], timeout=.5)
@@ -402,6 +478,34 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.connections, 2)
         self.assertEqual(len(self.probes), 2)
         self.assertTrue(self.probes[0].startswith(b"M-SEARCH * HTTP/1.1"))
+
+    async def test_directed_reply_from_distinct_port_with_foreign_packet(self):
+        self.alternate_reply = True
+        self.foreign_reply = True
+        self.assertNotEqual(self.alternate.get_extra_info("sockname")[1],
+                            self.binding.discovery_port)
+        original = await self.port.read(self.profile)
+        self.assertEqual(original.state, _decode("on", 60, 0xff0000))
+        self.assertEqual(self.connections, 1)
+        self.assertEqual(len(self.probes), 1)
+        self.assertEqual([m for m, _ in self.commands], ["get_prop"])
+
+    async def test_foreign_only_reply_never_opens_tcp_or_sends_write(self):
+        self.foreign_reply = self.foreign_only = True
+        with self.assertRaises(LanStateError):
+            await self.port.write(self.profile, _decode("on", 80, 255))
+        self.assertEqual(self.connections, 0)
+        self.assertEqual(self.commands, [])
+        self.assertEqual(len(self.probes), 1)
+        self.assertEqual(self.port.budget_snapshot(self.profile)["reserved"], 0)
+
+    async def test_alternate_port_wrong_identity_still_fails_closed(self):
+        self.alternate_reply = True
+        self.lan_id = "0x9999"
+        with self.assertRaises(LanStateError):
+            await self.port.read(self.profile)
+        self.assertEqual(self.connections, 0)
+        self.assertEqual(self.commands, [])
 
     async def test_wrong_identity_or_duplicate_header_never_opens_tcp(self):
         self.lan_id = "0x9999"

@@ -36,6 +36,10 @@ class LanStateError(OSError):
     """Safe error without device-provided content, addresses or identifiers."""
 
 
+class NativeQuotaError(LanStateError):
+    """Correlated native quota rejection, not a local capacity denial."""
+
+
 class NativeCommandBudget:
     """One bounded rolling TCP attempt ledger per explicitly bound device.
 
@@ -51,6 +55,26 @@ class NativeCommandBudget:
         self.attempts = deque()
         self.reserved = 0
         self.rejected = 0
+        self.native_quota_rejections = 0
+        self.last_native_quota_at = None
+        self.admission_rejected = 0
+
+    def note_native_quota(self):
+        self.native_quota_rejections += 1
+        self.last_native_quota_at = self.clock()
+
+    def admission_hold_seconds(self):
+        if self.last_native_quota_at is None:
+            return 0.
+        return max(0., 60. - (self.clock() - self.last_native_quota_at))
+
+    def require_admission(self, count):
+        # A new show/manual command is optional; a stop/recovery is not.
+        # This is not a diagnosis of a firmware lockup or a scheduled retry.
+        if self.admission_hold_seconds() > 0:
+            self.admission_rejected += 1
+            raise NativeQuotaError("new native admission held after device quota rejection")
+        self.require(count)
 
     @property
     def limit(self):
@@ -96,7 +120,10 @@ class NativeCommandBudget:
                 "continuous_limit":self.limit-CONTROL_HEADROOM,
                 "attempts":len(self.attempts),"reserved":self.reserved,
                 "remaining":self.limit-len(self.attempts)-self.reserved,
-                "rejected":self.rejected}
+                "rejected":self.rejected,
+                "native_quota_rejections":self.native_quota_rejections,
+                "admission_hold_seconds":self.admission_hold_seconds(),
+                "admission_rejected":self.admission_rejected}
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,10 +219,11 @@ def _capabilities(raw, binding):
 
 
 class _Connection:
-    def __init__(self, reader, writer, before_call=None):
+    def __init__(self, reader, writer, before_call=None, on_native_quota=None):
         self.reader, self.writer = reader, writer
         self.request_id = 0
         self.before_call = before_call
+        self.on_native_quota = on_native_quota
 
     async def call(self, method, params):
         if self.before_call is not None:
@@ -216,8 +244,16 @@ class _Connection:
                 raise LanStateError("invalid LAN response")
             if obj.get("method") == "props" and "id" not in obj:
                 continue  # unsolicited state is not a response or confirmation
-            if (type(obj.get("id")) is not int or obj["id"] != self.request_id
-                    or "error" in obj or not isinstance(obj.get("result"), list)):
+            if type(obj.get("id")) is not int or obj["id"] != self.request_id:
+                raise LanStateError("LAN request rejected or response uncorrelated")
+            error = obj.get("error")
+            if ("result" not in obj and isinstance(error, dict)
+                    and type(error.get("code")) is int and error["code"] == -1
+                    and error.get("message") == "client quota exceeded"):
+                if self.on_native_quota is not None:
+                    self.on_native_quota()
+                raise NativeQuotaError("device reported native TCP quota rejection")
+            if "error" in obj or not isinstance(obj.get("result"), list):
                 raise LanStateError("LAN request rejected or response uncorrelated")
             return obj["result"]
 
@@ -293,16 +329,24 @@ class YeelightLanStatePort:
         # Admission includes the original snapshot plus a full stop/restore;
         # OFF comparison also has one read/power/readback transaction.
         needed = {"start":1+CONTROL_HEADROOM,"off_start":4+CONTROL_HEADROOM,"manual":CONTROL_HEADROOM}[operation]
-        self.budget(profile).require(needed)
+        self.budget(profile).require_admission(needed)
 
     async def _probe(self, b):
         loop = asyncio.get_running_loop()
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.setblocking(False)
-            sock.connect((b.profile.host, b.discovery_port))
-            await loop.sock_sendall(sock, _SEARCH)
-            raw = await loop.sock_recv(sock, 65536)
-        _capabilities(raw, b)
+            # Devices may send discovery replies from a different UDP port.
+            # Keep the request directed and filter by the configured source IP
+            # before applying the existing full identity/capability fence.
+            deadline = loop.time() + self._timeout
+            await loop.sock_sendto(sock, _SEARCH, (b.profile.host, b.discovery_port))
+            while loop.time() < deadline:
+                raw, peer = await loop.sock_recvfrom(sock, 8193)
+                if peer[0] != b.profile.host:
+                    continue
+                _capabilities(raw, b)
+                return
+            raise TimeoutError("directed discovery deadline expired")
 
     @asynccontextmanager
     async def _transaction(self, profile, commands):
@@ -315,7 +359,8 @@ class YeelightLanStatePort:
                         reader, writer = await asyncio.open_connection(
                             profile.host, binding.tcp_port, family=socket.AF_INET, limit=8192)
                         try:
-                            yield _Connection(reader, writer, consume)
+                            yield _Connection(reader, writer, consume,
+                                              self.budget(profile).note_native_quota)
                         finally:
                             writer.close()
                             await writer.wait_closed()
@@ -397,7 +442,8 @@ class YeelightTcpOutput:
                 await self.authority._probe(binding)
                 reader, writer = await asyncio.open_connection(
                     self.profile.host, binding.tcp_port, family=socket.AF_INET, limit=8192)
-                self.connection = _Connection(reader, writer)
+                self.connection = _Connection(reader, writer,
+                                              on_native_quota=self.authority.budget(self.profile).note_native_quota)
         self.last = None
         # Keep the rolling local attempt history across acquisitions; never
         # treat reconnect as a way to bypass command quotas.

@@ -21,8 +21,12 @@ configured candidate. Only enrolled registry lights are offered for physical
 starts; stop/detach remain available for existing sessions if a registry
 entry changes. Admin-only physical WebSocket supports cooperative manual_set
 with exact linear RGB state, not interception of ordinary HA or Google Home
-actions. Device identity is protocol-reported, not cryptographic. No hardware
-qualification or automatic restart/restore claim.
+actions. Device identity is protocol-reported, not cryptographic. Directed Yeelight
+discovery accepts a reply from a different UDP source port only when its
+source IP matches the enrolled host; the exact protocol ID, model, firmware,
+TCP location and required capabilities must still match. Foreign-IP packets
+are ignored within the existing deadline. No multicast fallback or retry.
+No hardware qualification or automatic restart/restore claim.
 Actual installation and hardware commands require separate owner permission.
 
 

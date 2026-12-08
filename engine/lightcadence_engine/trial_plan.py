@@ -72,7 +72,7 @@ def request(case, devices, *, instance_id, request_id, spatial_positions=None):
     leaf = {"kind":"rainbow", "period_seconds":case.period, "brightness":case.brightness,
             "color":[1,0,0], "width":.25}
     effect = {"kind":"timeline", "loop":False, "auto_end":True, "brightness":1.,
-              "tracks":[{"name":case.label, "devices":list(devices),
+              "tracks":[{"name":"Color4 comparison", "devices":list(devices),
                          "clips":[{"start":0, "duration":DURATION, "fade_in":0, "fade_out":0,
                                    "keyframes":[], "layer":{"effect":leaf,"opacity":1,"blend":"over"}}]}]}
     decode_effect(effect).validate_targets(devices)

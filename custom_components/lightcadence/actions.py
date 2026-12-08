@@ -47,13 +47,10 @@ def register_actions(hass):
             user = await hass.auth.async_get_user(call.context.user_id)
             if user is None or not user.is_admin or not user.is_active:
                 raise HomeAssistantError("LightCadence action requires an administrator")
-        clients = hass.data.get(DOMAIN, {})
-        if len(clients) != 1:
-            raise ServiceValidationError("Exactly one loaded LightCadence entry required")
-        client = next(iter(clients.values()))
-        if not client.physical:
-            raise ServiceValidationError("Physical LightCadence candidate is not enabled")
-        return client
+        clients=[c for c in hass.data.get(DOMAIN,{}).values() if c.physical and not c.simulation]
+        if len(clients)!=1:
+            raise ServiceValidationError("Exactly one physical LightCadence candidate required")
+        return clients[0]
 
     async def action(call):
         client = await authorized_client(call)

@@ -18,8 +18,9 @@ class LightCadenceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return SceneSwitchOptions()
 
     async def async_step_user(self, user_input=None):
-        await self.async_set_unique_id("local_engine")
-        self._abort_if_unique_id_configured()
+        entries=self.hass.config_entries.async_entries(DOMAIN)
+        if {e.data.get(CONF_SIMULATION,False) for e in entries}=={False,True}:
+            return self.async_abort(reason="already_configured")
         errors = {}
         if user_input is not None:
             try:
@@ -33,7 +34,12 @@ class LightCadenceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             except EngineError as exc:
                 errors["base"] = "invalid_auth" if exc.code == "unauthorized" else "cannot_connect"
             else:
-                return self.async_create_entry(title="LightCadence", data=user_input)
+                await self.async_set_unique_id("local_simulation" if client.simulation else "local_engine")
+                self._abort_if_unique_id_configured()
+                if any(e.data.get(CONF_PORT)==user_input[CONF_PORT] for e in entries):
+                    errors["base"]="duplicate_port"
+                else:
+                    return self.async_create_entry(title="LightCadence Simulation" if client.simulation else "LightCadence", data=user_input)
         return self.async_show_form(step_id="user", errors=errors, data_schema=vol.Schema({
             vol.Required(CONF_PORT, default=DEFAULT_PORT): vol.All(int, vol.Range(min=1, max=65535)),
             vol.Required(CONF_TOKEN): str,

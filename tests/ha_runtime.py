@@ -928,6 +928,8 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             refused=await command(ws,50,"call_service",domain="lightcadence",service="start_scene",service_data=timed_data)
             assert not refused["success"] and runtime.manager.owner(a.id) is None,refused
             print("HA_RUNTIME_ABSOLUTE_TIMED_SCENE_ACTION=PASS")
+        # Run the same native simulation acceptance while the physical engine is still loaded.
+        await simulation_path(hass,session,admin,ordinary,a,physical_entry=entry_id,authority=authority)
         assert await hass.config_entries.async_unload(entry_id)
         try:
             await hass.services.async_call("lightcadence", "turn_off", {"entity_id": a.entity_id}, blocking=True)
@@ -945,7 +947,7 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
     print("HA_RUNTIME_PHYSICAL_MODE_COOPERATIVE_HANDOVER=PASS")
 
 
-async def simulation_path(hass, session, admin, ordinary, real_light):
+async def simulation_path(hass, session, admin, ordinary, real_light, *, physical_entry=None, authority=None):
     from engine.lightcadence_engine.simulation import runtime_for
     # Deliberately overlapping entity name, but disjoint synthetic registry ID.
     virtual="sim-"+"a"*64
@@ -976,17 +978,23 @@ async def simulation_path(hass, session, admin, ordinary, real_light):
                     denied=await command(ws,i,kind,**args)
                     assert not denied["success"] and denied["error"]["code"]=="unauthorized",denied
             async with await auth(session,admin) as ws:
-                cat=(await command(ws,1,"lightcadence/catalog"))["result"]
+                cat=(await command(ws,1,"lightcadence/catalog",workspace="simulation"))["result"]
                 assert cat["native_simulation"] and cat["simulation_only"] and not cat["physical_output_enabled"]
                 assert [l["id"] for l in cat["lights"]]==[virtual],cat
-                for i,kind,args in ((2,"lightcadence/physical",{"entry_id":eid,"payload":payload}),(3,"lightcadence/preview",{"entry_id":eid,"payload":payload}),(4,"lightcadence/quota_maintenance",{"entry_id":eid}),(5,"lightcadence/ha_scenes",{}),(6,"lightcadence/ha_scene_inspect",{"entry_id":eid,"scene_id":"untrusted"})):
+                for i,kind,args in ((2,"lightcadence/physical",{"entry_id":eid,"payload":payload}),(3,"lightcadence/preview",{"entry_id":eid,"payload":payload}),(4,"lightcadence/quota_maintenance",{"entry_id":eid}),(5,"lightcadence/ha_scenes",{"entry_id":eid}),(6,"lightcadence/ha_scene_inspect",{"entry_id":eid,"scene_id":"untrusted"})):
                     denied=await command(ws,i,kind,**args)
                     assert not denied["success"] and denied["error"]["code"]=="incompatible_engine",denied
                 for i,bad in ((7,{**payload,"devices":[real_light.id]}),(8,{**payload,"instance_id":"old"}),(9,{"op":"maintenance_hold","device_id":virtual,"instance_id":runtime.instance_id})):
                     denied=await command(ws,i,"lightcadence/simulation",entry_id=eid,payload=bad)
                     assert not denied["success"],denied
                 denied=await command(ws,10,"call_service",domain="lightcadence",service="turn_off",service_data={"entity_id":real_light.entity_id})
-                assert not denied["success"],denied
+                if physical_entry is None:
+                    assert not denied["success"],denied
+                else:
+                    assert denied["success"],denied
+                    assert authority.states[real_light.id].power is False
+                    assert not runtime.manager.snapshots()
+                physical_baseline=list(authority.writes) if authority is not None else None
                 result=await command(ws,11,"lightcadence/simulation",entry_id=eid,payload=payload)
                 assert result["success"],result
                 state=result["result"]
@@ -995,8 +1003,26 @@ async def simulation_path(hass, session, admin, ordinary, real_light):
                 stopped=await command(ws,12,"lightcadence/simulation",entry_id=eid,payload={"op":"stop","instance_id":runtime.instance_id,"session_id":show["id"],"revision":show["revision"]})
                 assert stopped["success"] and stopped["result"]["sessions"][0]["phase"]=="stopped",stopped
                 assert hass.states.get(real_light.entity_id)==before
+                if physical_entry is not None:
+                    assert authority.writes==physical_baseline
+                    primary=await command(ws,13,"lightcadence/catalog",workspace="primary")
+                    assert primary["success"] and primary["result"]["entries"]==[physical_entry] and primary["result"]["physical_output_enabled"],primary
+                    assert virtual not in {l["id"] for l in primary["result"]["lights"]}
+                    native=await command(ws,14,"lightcadence/ha_scenes",entry_id=physical_entry)
+                    assert native["success"],native
+                    rejected=await command(ws,15,"lightcadence/simulation",entry_id=physical_entry,payload=payload)
+                    assert not rejected["success"] and rejected["error"]["code"]=="incompatible_engine",rejected
+                else:
+                    missing=await command(ws,13,"lightcadence/catalog",workspace="primary")
+                    assert not missing["success"] and missing["error"]["code"]=="not_found",missing
             assert await hass.config_entries.async_unload(eid)
             await hass.config_entries.async_remove(eid)
+            async with await auth(session,admin) as ws:
+                gone=await command(ws,1,"lightcadence/catalog",workspace="simulation")
+                assert not gone["success"] and gone["error"]["code"]=="not_found",gone
+                if physical_entry is not None:
+                    retained=await command(ws,2,"lightcadence/catalog",workspace="primary")
+                    assert retained["success"] and retained["result"]["entries"]==[physical_entry],retained
         finally:
             await engine.cleanup()
     print("HA_RUNTIME_NATIVE_SIMULATION_ISOLATION=PASS")
@@ -1043,7 +1069,9 @@ async def main():
                 await hass.async_block_till_done()
                 assert flow["result"].state.value == "loaded", flow["result"].state
                 duplicate = await hass.config_entries.flow.async_init("lightcadence", context={"source": "user"})
-                assert duplicate["type"] == "abort"
+                assert duplicate["type"] == "form"
+                duplicate=await hass.config_entries.flow.async_configure(duplicate["flow_id"],{"port":PORT,"token":TOKEN})
+                assert duplicate["type"]=="abort" and duplicate["reason"]=="already_configured",duplicate
 
                 registry = er.async_get(hass)
                 a = registry.async_get_or_create("light", "demo", "synthetic-a",
@@ -1063,7 +1091,8 @@ async def main():
                     async with await auth(session, admin) as ws:
                         panels = await command(ws, 1, "get_panels")
                         panel = panels["result"]["lightcadence"]
-                        assert panel["config"]["_panel_custom"]["name"] == "lightcadence-panel"
+                        assert panel["config"]["_panel_custom"]["name"] == "lightcadence-ha-panel"
+                        assert panels["result"]["lightcadence-simulation"]["config"]["_panel_custom"]["name"]=="lightcadence-simulation-panel"
                         assert panel["config"]["_panel_custom"]["module_url"] == "/lightcadence_assets/panel.js"
                         async with session.get(f"http://127.0.0.1:{HA_PORT}/lightcadence_assets/panel.js") as asset:
                             assert asset.status == 200
@@ -1195,7 +1224,7 @@ async def main():
                         assert not repeated["success"] and repeated["error"]["code"] == "stale_revision"
                     async with await auth(session, ordinary) as ws:
                         panels = await command(ws, 1, "get_panels")
-                        assert "lightcadence" not in panels["result"]
+                        assert "lightcadence" not in panels["result"] and "lightcadence-simulation" not in panels["result"]
                         for i, kind, args in [
                             (2, "lightcadence/catalog", {}),
                             (3, "lightcadence/state", {"entry_id": entry_id}),

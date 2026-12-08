@@ -200,6 +200,7 @@ class LightCadencePanel extends LitElement {
   updated(changed: Map<PropertyKey,unknown>) {
     if(changed.has("hass") && !changed.get("hass") && this.hass) void this.refresh(true);
   }
+  protected get workspaceScope():"primary"|"simulation"|undefined{return undefined;}
   private get candidateMode(){return this.catalog?.physical_output_enabled===true||this.catalog?.native_simulation===true;}
   private get commandRoute(){return this.catalog?.native_simulation===true?"lightcadence/simulation":this.catalog?.physical_output_enabled?"lightcadence/physical":"lightcadence/preview";}
   private accept(s: Snapshot) {
@@ -235,9 +236,10 @@ class LightCadencePanel extends LitElement {
     this.refreshing=true;
     try {
       if(full || !this.entry || !this.catalog) {
-        const cat=await this.hass.callWS<Catalog>({type:"lightcadence/catalog"});
+        const scope=this.workspaceScope;
+        const cat=await this.hass.callWS<Catalog>({type:"lightcadence/catalog",...(scope?{workspace:scope}:{})});
         if(epoch!==this.epoch) return;
-        if(cat.schema_version!==1 || typeof cat.physical_output_enabled!=="boolean" || cat.entries.length!==1) throw new Error("engine entry unavailable");
+        if(cat.schema_version!==1 || typeof cat.physical_output_enabled!=="boolean" || cat.entries.length!==1 || (scope==="simulation"&&(cat.native_simulation!==true||cat.simulation_only!==true||cat.physical_output_enabled)) || (scope==="primary"&&(cat.native_simulation===true||cat.simulation_only===true))) throw new Error("engine workspace unavailable");
         this.catalog=cat; this.entry=cat.entries[0];this.lastCatalogRefresh=Date.now();
         this.chosen=this.chosen.filter(id=>cat.lights.some(l=>l.id===id));
       }
@@ -355,7 +357,7 @@ class LightCadencePanel extends LitElement {
       this.nativeProjection=undefined;
       if(action==="list"){
         this.nativeInspection=undefined;this.nativeFence=undefined;this.nativeSelected="";
-        const rows=await this.hass.callWS<NativeScene[]>({type:"lightcadence/ha_scenes"});
+        const rows=await this.hass.callWS<NativeScene[]>({type:"lightcadence/ha_scenes",entry_id:this.entry});
         if(epoch!==this.epoch)return;
         this.nativeScenes=rows;this.status="HA scene list loaded — no activation";
       }else if(action==="inspect"){
@@ -684,4 +686,10 @@ class LightCadencePanel extends LitElement {
   }
   static styles=workspaceStyles;
 }
+// The same production component, with immutable workspace selection per HA panel.
+// A disconnected simulation cannot fall through to the physical catalog.
+class LightCadenceHAPanel extends LightCadencePanel {protected override get workspaceScope(){return "primary" as const;}}
+class LightCadenceSimulationPanel extends LightCadencePanel {protected override get workspaceScope(){return "simulation" as const;}}
 customElements.define("lightcadence-panel",LightCadencePanel);
+customElements.define("lightcadence-ha-panel",LightCadenceHAPanel);
+customElements.define("lightcadence-simulation-panel",LightCadenceSimulationPanel);

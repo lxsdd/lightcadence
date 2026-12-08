@@ -1384,4 +1384,38 @@ try {
     assert.deepEqual(errors,[]);
     await page.close();
   });
+  await test("native workspaces have immutable separate catalogs and no fallback",async()=>{
+    const page=await browser.newPage({viewport:{width:1200,height:850}});
+    await page.goto(origin);
+    await page.evaluate(async()=>{
+      await customElements.whenDefined("lightcadence-ha-panel");
+      document.querySelector("lightcadence-panel")?.remove();
+      window.scopeCalls=[];window.primaryOffline=false;
+      const hass={callWS:async msg=>{
+        window.scopeCalls.push(structuredClone(msg));
+        const sim=msg.workspace==="simulation"||msg.entry_id==="sim";
+        const id=sim?"sim":"primary";
+        if(!sim&&window.primaryOffline)throw new Error("Primary unavailable");
+        const lamp={id:sim?"sim-a":"real-a",name:sim?"Virtual A":"Physical A",entity_id:"light.a",available:true,area_id:null};
+        if(msg.type==="lightcadence/catalog"){
+          if(!msg.workspace)throw new Error("Unscoped catalog");
+          return {schema_version:1,entries:[id],lights:[lamp],physical_output_enabled:!sim,...(sim?{simulation_only:true,native_simulation:true,private_reference:true}:{})};
+        }
+        return {schema_version:1,instance_id:id+"-instance",output_mode:sim?"simulation":"physical_candidate",physical_output_enabled:!sim,hardware_qualified:false,enrolled_devices:[lamp.id],sessions:[],targets:{},library:{revision:0,zones:[],scenes:[],persistent:true,fault:false},...(sim?{simulation_only:true}:{})};
+      }};
+      for(const tag of ["lightcadence-ha-panel","lightcadence-simulation-panel"]){const p=document.createElement(tag);p.hass=hass;document.body.append(p);}
+    });
+    const main=page.locator("lightcadence-ha-panel"),sim=page.locator("lightcadence-simulation-panel");
+    await main.getByText("Connected",{exact:true}).waitFor();await sim.getByText("Connected",{exact:true}).waitFor();
+    assert.equal(await main.getByText("Virtual A",{exact:false}).count(),0);
+    assert.equal(await sim.getByText("Physical A",{exact:false}).count(),0);
+    await page.evaluate(()=>window.primaryOffline=true);
+    await main.getByRole("button",{name:"Refresh",exact:true}).click();
+    await main.getByText("Disconnected",{exact:true}).waitFor();
+    await sim.getByText("Connected",{exact:true}).waitFor();
+    const calls=await page.evaluate(()=>window.scopeCalls.filter(x=>x.type==="lightcadence/catalog"));
+    assert.ok(calls.some(x=>x.workspace==="primary")&&calls.some(x=>x.workspace==="simulation"));
+    assert.ok(calls.every(x=>["primary","simulation"].includes(x.workspace)));
+    await page.close();
+  });
 } finally {await browser.close();await new Promise(resolve=>server.close(resolve));}

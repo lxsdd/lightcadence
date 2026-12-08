@@ -35,6 +35,9 @@ async def async_setup_entry(hass, entry):
     try:
         client = EngineClient(async_get_clientsession(hass), entry.data[CONF_PORT], entry.data[CONF_TOKEN], entry.data.get(CONF_PHYSICAL, False), simulation=entry.data.get(CONF_SIMULATION, False))
         await client.state()
+        peers=[c for eid,c in hass.data.get(DOMAIN,{}).items() if eid!=entry.entry_id]
+        if any(c.simulation==client.simulation or c.base==client.base for c in peers):
+            raise ValueError("duplicate engine workspace")
     except ValueError:
         raise ConfigEntryAuthFailed("Invalid local engine configuration") from None
     except EngineError as exc:
@@ -149,11 +152,13 @@ async def ws_simulation(hass, connection, msg):
 
 
 @websocket_api.require_admin
-@websocket_api.websocket_command({"type": "lightcadence/ha_scenes"})
+@websocket_api.websocket_command({"type": "lightcadence/ha_scenes",vol.Optional("entry_id"):str})
 @websocket_api.async_response
 async def ws_ha_scenes(hass, connection, msg):
-    if any(c.simulation for c in hass.data.get(DOMAIN,{}).values()):
-        connection.send_error(msg["id"], "incompatible_engine", "Native scenes unavailable in simulation")
+    clients=hass.data.get(DOMAIN,{})
+    primary=[c for eid,c in clients.items() if not c.simulation and ("entry_id" not in msg or msg["entry_id"]==eid)]
+    if len(primary)!=1:
+        connection.send_error(msg["id"],"incompatible_engine","Native scenes require the primary workspace")
         return
     connection.send_result(msg["id"], scene_catalog(hass))
 
@@ -254,13 +259,24 @@ async def ws_ha_scene_compare(hass, connection, msg):
 
 
 @websocket_api.require_admin
-@websocket_api.websocket_command({"type": "lightcadence/catalog"})
+@websocket_api.websocket_command({"type": "lightcadence/catalog",
+                                  vol.Optional("workspace"):vol.In(("primary","simulation"))})
 @websocket_api.async_response
 async def ws_catalog(hass, connection, msg):
     # Registry identities survive HA entity_id renames. They are preview
     # targets, not proof of a distinct physical lamp or transport capability.
     clients = hass.data.get(DOMAIN, {})
-    if len(clients)==1 and (client:=next(iter(clients.values()))).simulation:
+    scope=msg.get("workspace")
+    if scope is not None:
+        clients={eid:c for eid,c in clients.items() if c.simulation==(scope=="simulation")}
+    elif len(clients)>1:
+        # Legacy unscoped clients retain the primary workspace. New HA panels
+        # always request one explicit scope; never fall back on disconnection.
+        clients={eid:c for eid,c in clients.items() if not c.simulation}
+    if len(clients)!=1:
+        connection.send_error(msg["id"],"not_found","Requested LightCadence workspace unavailable")
+        return
+    if (client:=next(iter(clients.values()))).simulation:
         try:
             state=await client.state()
         except EngineError as exc:

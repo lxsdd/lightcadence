@@ -57,11 +57,15 @@ jobs:
       - name: Prepare and verify exact-source preview build (local only)
         run: |
           python3 -m unittest discover -s deployment -p 'test_*.py' -v
+          # The host-side coexistence preflight needs only the Python standard library.
+          python3 -B -m unittest discover -s tests -p test_simulation_preflight.py -v
           stage="$RUNNER_TEMP/lightcadence-preview"
           python3 deployment/prepare_preview.py prepare --repo . --sha "$(git rev-parse HEAD)" --destination "$stage"
           python3 deployment/prepare_preview.py verify "$stage"
           cmp custom_components/lightcadence/frontend/panel.js "$stage/custom_components/lightcadence/frontend/panel.js"
           LIGHTCADENCE_TOKEN_PATH="$RUNNER_TEMP/synthetic-token" docker compose -f "$stage/compose.yaml" config --quiet
+          cmp compose.simulation.yaml "$stage/compose.simulation.yaml"
+          python3 deployment/check_simulation_compose.py "$stage"
       - name: Prepare and verify explicit hardware candidate bundle (no device I/O)
         run: |
           stage="$RUNNER_TEMP/lightcadence-hardware"
@@ -69,6 +73,8 @@ jobs:
           python3 deployment/prepare_preview.py verify "$stage"
           cmp custom_components/lightcadence/frontend/panel.js "$stage/custom_components/lightcadence/frontend/panel.js"
           cmp compose.hardware-test.yaml "$stage/compose.hardware-test.yaml"
+          cmp compose.simulation.yaml "$stage/compose.simulation.yaml"
+          python3 deployment/check_simulation_compose.py "$stage"
           LIGHTCADENCE_TOKEN_PATH="$RUNNER_TEMP/synthetic-token" LIGHTCADENCE_DEVICE_PATH="$RUNNER_TEMP/synthetic-devices" LIGHTCADENCE_JOURNAL_PATH="$RUNNER_TEMP/synthetic-journal" LIGHTCADENCE_LIBRARY_PATH="$RUNNER_TEMP/synthetic-library" docker compose -f "$stage/compose.yaml" -f "$stage/compose.hardware-test.yaml" -f "$stage/compose.library.yaml" config --quiet
       - name: Native NAS archive build without host Git or Node in builder
         run: |
@@ -83,7 +89,10 @@ jobs:
           python3 deployment/prepare_preview.py verify "$stage"
           cmp custom_components/lightcadence/frontend/panel.js "$stage/custom_components/lightcadence/frontend/panel.js"
           LIGHTCADENCE_BUILD_PATH="$stage" LIGHTCADENCE_TOKEN_PATH="$RUNNER_TEMP/synthetic-token" LIGHTCADENCE_LIBRARY_PATH="$RUNNER_TEMP/synthetic-library" docker compose -f "$stage/compose.yaml" -f "$stage/compose.library.yaml" config --quiet
+          cmp compose.simulation.yaml "$stage/compose.simulation.yaml"
+          python3 deployment/check_simulation_compose.py "$stage"
           docker build -t lightcadence-native-ci "$stage"
+          python3 deployment/check_simulation_compose.py "$stage" --probe-image lightcadence-native-ci
           # The deployed UID must read every original engine byte, not just build the image.
           docker run --rm -i --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint python lightcadence-native-ci -c '
           import hashlib, json, os, pathlib, sys

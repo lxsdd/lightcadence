@@ -200,43 +200,118 @@ at 64 MiB for this browser-decoding path. This is not a streaming media library,
 WASAPI capture, Android capture, or verified playback-clock synchronization.
 The synthetic CI tone is generated in memory and never published as an artifact.
 
-### Native simulation engine (first source slice)
+### Isolated native simulation and 104-clip regression
 
-The original simulation authority and reference loader are shared with the engine.
-The authenticated engine exposes only /v1/simulation for commands and reports
-output_mode=simulation, simulation_only=true, physical_output_enabled=false.
-Its dedicated library is bound to the reference digest and refused by normal
-preview and hardware deployment. The owner-local ZIP is read only, outside
-source and build contexts. The check-config path validates without creating
-markers or locks. The HA client and panel must support this explicit mode before
-installation; do not select physical candidate to connect to a simulation.
+The shared original simulation authority and transport are used by the standalone workbench and native engine. The authenticated loopback engine registers `/v1/simulation` only for this mode, reports `physical_output_enabled=false`, and rejects real device configuration, physical or preview routes and private maintenance authority composition. Its separate library marker binds to the verified owner-local archive digest. Config check is read-only. Source reference data is never copied into this repository. The native HA client/panel mode and dedicated installation composition are still required before an HA deployment; never connect the physical integration to a simulation endpoint. The original 104-clip workbench import/persistence/restart regressions are transferred from qualified donor 4564990e6616349b8f31c64ef177735c4c81efb1. Receiver CI required. Real optical performance NOT_MEASURED.
 
-## Native NAS preparation without host Git or Node
+### Native HA simulation entry
 
-The common preparation command now supports an independently verified Git
-tree and a bounded HTTPS source archive from the fixed repository (or an
-explicit local tar.gz for CI). It reconstructs Git blob/tree identities,
-rejects path conflicts and nonregular entries, and never extracts unverified
-archive paths. The original frontend build uses a digest-pinned Node image
-in a disposable nonroot container with no Docker socket or HA mounts.
-The same sealing and offline activation implementation is used; no second
-installation mechanism. The original input bytes and executable modes are
-checked after frontend compilation. Only the verified runtime trees and
-generated panel/lock enter the sealed payload; the source and build scratch
-directory is removed. No engine service, HA restart or hardware is started.
+The existing single-entry HA config flow now offers an explicit mutually exclusive `simulation` choice. A simulation entry authenticates only to `/v1/simulation`, uses the engine's isolated synthetic catalog instead of HA's real registry, and never forwards physical actions, switches, native HA scene imports, or quota monitoring. Admin-only WebSocket commands preserve engine-instance and revision fences. The common panel identifies the simulation and uses the same scene/timeline/calibration controls with virtual output. This is a source candidate, not an installed environment. Existing preview and physical entry data remain valid; concurrent real and simulation entries are not supported in this slice. Dedicated installation composition, real owner archive acceptance and independent review remain open; physical performance NOT_MEASURED.
 
-Use a protected local parent and an absent destination. Record exact trusted
-commit and tree independently before invocation:
+### Concurrent native workspaces
+
+A primary preview/physical entry retains the legacy `local_engine` identity. A second isolated simulation entry uses `local_simulation` and a distinct port. Both use the same production Lit module with separate admin-only HA panels and immutable workspace-scoped catalogs; disconnecting one never chooses the other. The legacy unscoped catalog returns the primary when both exist. HA services select exactly one physical client, never the simulation, and native scene reads can be entry-scoped. The simulation has no switch platform, Guard monitor or real registry actions. Existing primary entry IDs, scene-switch IDs and library paths are not migrated. Original single-mode tests remain and real HA/desktop-browser coexistence regressions cover identity collisions and unload. Separate Compose packaging and protected owner-local installation still require qualification and approval. No optical performance measured.
+
+### Workspace lifecycle admission fence
+
+The internal client registry also serves native switch platform setup, so its presence alone is not evidence that a workspace is ready. External HA WebSocket and service routing now selects only ready clients. During setup the workspace is not routable; failed or cancelled setup removes the reservation and stops the diagnostic monitor. During unload new requests are denied before platform teardown; a refused platform unload restores previous readiness, and successful unload removes the client before stopping the monitor. Service and native-scene paths recheck readiness after their state read before dispatch. Already dispatched engine requests remain subject to the existing engine lease/session fences; this is not remote cancellation or a hardware guarantee. Native HA regression injects platform failure/refusal at the original boundary, exercises authenticated commands during transitions and verifies re-setup and zero synthetic physical writes. Performance NOT_MEASURED; independent second review and hardware acceptance remain open.
+
+### Sealed separate simulation Compose project
+
+New preview and hardware-candidate bundles include the same integrity-sealed
+`compose.simulation.yaml`. Historic sealed builds without this file remain
+verifiable as rollback references; never substitute an unsealed composition.
+The simulation file is standalone (project `lightcadence-simulation`), not an
+overlay to merge with the existing primary service. It uses the original engine
+image/build and the explicit simulation mode at loopback port 17844; the primary
+port 17842 and primary Compose files are unchanged. The owner must supply five
+simulation-specific settings: LIGHTCADENCE_SIM_TOKEN_PATH (different random token
+from primary), LIGHTCADENCE_SIM_REFERENCE_PATH (original read-only private ZIP),
+LIGHTCADENCE_SIM_REFERENCE_MEMBER, LIGHTCADENCE_SIM_REFERENCE_SHA256, and
+LIGHTCADENCE_SIM_LIBRARY_PATH (dedicated existing empty or correctly marked
+simulation directory). Use absolute local paths and verify the archive digest;
+never reuse the primary library, recovery directory or a parent/child of either.
+Only the reference and token are mounted read-only and the dedicated simulation
+library read-write; no physical device configuration or recovery journal is
+mounted. All bind sources must already exist, with the original UID/GID 10001
+permissions. No host paths are created by Compose. The runtime verifies the
+archive and library marker; the marker does not establish host path separation,
+so the protected owner-local preflight must check actual path identities before
+any start. Host networking is required for the existing HA loopback client; it
+is not an OS-level network sandbox. The simulation runtime uses only synthetic
+transport and the HTTP server binds 127.0.0.1. No published ports or device
+transport is configured. A port collision must be resolved explicitly.
+
+With those paths verified and the exact local image built, the advisory check
+is `docker compose -f compose.simulation.yaml run --rm --no-deps --pull never lightcadence-simulation python -m engine.lightcadence_engine.server --check-config`.
+It must return configuration_valid and simulation_only true and hardware_qualified
+false; no listener, hardware action or library mutation is authorized by this
+check. Real installation and persistent owner reference acceptance still require
+separate approval. CI renders the actual sealed Compose file in all three build
+paths with synthetic environment values, tests each missing required setting,
+checks mounts, port, privileges and no path creation, and retains original native
+simulation/physical coexistence and engine no-device-I/O tests. Independent second
+review and hardware acceptance OPEN; performance NOT_MEASURED.
+
+### Read-only host binding preflight
+
+Before any separately authorized coexistence deployment, verify the sealed bundle
+and run the following from that exact bundle with the actual primary and simulation
+Compose bind settings exported (not example paths):
+
 ```sh
-python3 deployment/prepare_preview.py prepare-archive --sha FULL_COMMIT_SHA --tree FULL_TREE_SHA --destination /absolute/protected-parent/new-build --hardware-candidate
+python3 -B -m engine.lightcadence_engine.simulation_preflight --primary-mode physical_candidate
 ```
-The hardware overlay is included but not selected or activated. First use the
-normal preview Compose and library overlay in the **same permanent OMV Compose
-project** with a matching HA preview entry. LIGHTCADENCE_BUILD_PATH can point
-to the absolute sealed bundle from the OMV project directory. Keep the port
-loopback-only and use the HA administrator login, not a separate web server.
-All host binds now disable automatic missing-path creation. Journal and
-library have separate nonnested container mountpoints (the host journal path
-and file format are unchanged). Provision owner-local paths and credentials
-only with concrete installation permission. The native simulation engine
-is retained for regression/development, not a required user-facing mode.
+
+Use `--primary-mode preview` only for an actual primary preview with no physical
+bind settings. A persistent primary library is required for this coexistence
+check; an ephemeral primary is not covered. The checker requires the explicit
+primary token/library and, for physical mode, device/journal paths. It rejects
+relative, missing, wrong-type and symlinked sources; equal and nested paths,
+shared endpoint inodes, token reuse (including equal contents), incorrect archive
+digest, and unmarked nonempty or differently bound simulation libraries. The
+preflight reads only the two tokens, archive digest and marker; it never prints
+private paths, tokens, contents or exceptions and does not create files, run
+Docker, contact HA or touch devices. Token files up to 4096 bytes are accepted
+for this host check. The original container check-config must still validate
+ZIP members, persistence and actual container UID access. Bind mounts that expose
+subtrees through unrelated mount roots, later path replacement and incorrect or
+incomplete operator-supplied primary paths are not guaranteed detectable; compare
+actual primary mounts locally before using this check. It is an advisory point-in-time
+check, not authorization, an atomic mount reservation or proof of network isolation.
+No port probe, service start, chmod, data migration or installation is performed.
+The original rollback manifest test now removes only its disposable synthetic
+manifest before resealing; the production refusal to seal over an existing
+manifest is unchanged. Performance NOT_MEASURED.
+
+### Native Compose missing-bind regression
+
+Compose's normalized JSON may omit false-valued `create_host_path` fields.
+The regression now checks the explicit sealed source setting and accepts the
+normalized omission only as false. The NAS archive CI also exercises the actual
+sealed composition with its locally built image, an inert `/bin/true` entrypoint,
+network mode `none`, synthetic existing bind sources and an isolated CI project.
+A positive control must succeed; each missing source must be rejected with the
+actual missing-source error and remain absent. No engine listener or device I/O,
+no image pull or artifact publication. This is a Docker mount-behavior test,
+not an installed simulation or real NAS acceptance.
+
+The Compose mount probe uses an explicit CI-only `!reset null` build override,
+existing local image and `pull_policy: never`, rather than the unsupported
+`compose run --no-build` flag observed in exact run 48095914774. The effective
+model is verified before execution (no build, no network, same three mounts).
+The six host preflight regressions run early on the host as well as in the
+original engine suite; they require only the standard library. The earlier
+run already confirmed preview and hardware bundle preparation and all three
+sealed composition configuration checks; the inert mount execution was not run.
+
+### CHAT receiver consolidation — 8 December 2026
+
+Transfer of the sealed simulation, native HA coexistence/lifecycle and all
+original software regression paths from exact donor e45ab87585ca3cc897e662a166254e0bb50a16c3,
+push 48099066541, engine-core 16/16, 216 engine tests and 28 browser tests PASS,
+zero artifacts. Three additional receiver quota assertions are retained in
+native HA regression. Existing CHAT calibration, quota and timeline product
+documentation is retained rather than replaced by historical donor notes.
+Separate receiver CI is mandatory. Hardware acceptance, independent second
+review and measured physical performance remain open. No installation.

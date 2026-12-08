@@ -21,6 +21,7 @@ MANIFEST = "build-manifest.json"
 INTEGRATION = Path("custom_components/lightcadence")
 ROOT_FILES = (".dockerignore", "Dockerfile", "compose.yaml", "compose.library.yaml")
 HARDWARE_OVERLAY = "compose.hardware-test.yaml"
+SIMULATION_COMPOSE = "compose.simulation.yaml"
 REQUIRED = {*ROOT_FILES, "frontend-lock.json", "engine/requirements.txt",
             "engine/lightcadence_engine/server.py", str(INTEGRATION / "manifest.json"),
             str(INTEGRATION / "frontend/panel.js")}
@@ -70,7 +71,7 @@ def valid_inventory(files, mode="preview"):
     extra = {HARDWARE_OVERLAY} if mode == "hardware_candidate" else set()
     return (isinstance(files, dict) and (REQUIRED | extra) <= files.keys()
             and all(isinstance(value, str) and DIGEST.fullmatch(value)
-                    and (name in ROOT_FILES or name in extra or name == "frontend-lock.json"
+                    and (name in ROOT_FILES or name in extra or name in (SIMULATION_COMPOSE, "frontend-lock.json")
                          or name.startswith("engine/")
                          or name.startswith(str(INTEGRATION) + "/"))
                     for name, value in files.items()))
@@ -148,7 +149,9 @@ def publish_bundle(source, work, destination, sha, node, npm, *, hardware_candid
     stage.mkdir()
     for folder in (Path("engine"), INTEGRATION):
         shutil.copytree(source / folder, stage / folder)
-    for filename in ROOT_FILES + ((HARDWARE_OVERLAY,) if hardware_candidate else ()):
+    # Old sealed bundles remain valid for rollback; every new build includes
+    # the explicit, separate simulation composition in its sealed inventory.
+    for filename in ROOT_FILES + (SIMULATION_COMPOSE,) + ((HARDWARE_OVERLAY,) if hardware_candidate else ()):
         shutil.copyfile(source / filename, stage / filename)
     shutil.copyfile(source / "frontend/package-lock.json", stage / "frontend-lock.json")
     doc = seal(stage, sha, node, npm, hardware_candidate=hardware_candidate)

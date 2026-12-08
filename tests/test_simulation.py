@@ -47,6 +47,8 @@ class NativeSimulationTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(all(d.startswith("sim-") for d in state["enrolled_devices"]))
             with self.assertRaises(ValueError): configured_runtime({"LIGHTCADENCE_LIBRARY_DIR":str(directory)})
             token="synthetic_"+ "a"*32
+            with self.assertRaises(ValueError):
+                create_app(token,runtime,maintenance_authority_token="separate_"+"b"*32,maintenance_clock=lambda:0.)
             async with TestClient(TestServer(create_app(token,runtime))) as client:
                 headers={"Authorization":"Bearer "+token}
                 async with client.get("/v1/state",headers=headers) as res:
@@ -54,6 +56,9 @@ class NativeSimulationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((await res.json())["output_mode"],"simulation")
                 payload={"op":"start","request_id":"simulated","zone_id":"study","devices":[state["enrolled_devices"][0]],
                          "effect":{"kind":"rainbow"},"instance_id":runtime.instance_id}
+                for op in ("quota_maintenance_review","maintenance_hold","maintenance_cancel_unused"):
+                    async with client.post("/v1/simulation",headers=headers,json={"op":op,"instance_id":runtime.instance_id}) as res:
+                        self.assertEqual(res.status,400)
                 for path in ("/v1/physical","/v1/preview"):
                     async with client.post(path,headers=headers,json=payload) as res: self.assertEqual(res.status,404)
                 for bad in ({**payload,"instance_id":"old"},{**payload,"devices":["real-registry-id"]}):

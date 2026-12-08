@@ -1115,93 +1115,6 @@ try {
     await page.close();
   });
 
-  await test("private scene draft import edit review persistence and responsive workspace",async()=>{
-    const page=await browser.newPage({viewport:{width:390,height:844}});
-    await page.goto(origin);
-    await page.evaluate(async()=>{
-      await customElements.whenDefined("lightcadence-panel");
-      const panel=document.querySelector("lightcadence-panel");window.draftCalls=[];
-      const lights=[{id:"a",entity_id:"light.a",name:"Synthetic A",available:true,area_id:null}];
-      const goal={state:"on",color_mode:"hs",hs_color:[120,50],brightness:100};
-      const value={name:"Draft",source_schema:"lightcadence-handoff.v1",
-        devices:[{key:"one",entity_id:"light.a",related_entity_ids:[],source_registry_id:null,binding:null},
-                 {key:"two",entity_id:"light.b",related_entity_ids:[],source_registry_id:null,binding:null}],
-        scenes:[{key:"s",name:"Scene",original:{one:goal,two:null},targets:{one:structuredClone(goal),two:null}}]};
-      const state={schema_version:1,instance_id:"draft",output_mode:"preview",physical_output_enabled:false,sessions:[],targets:{},
-        library:{revision:0,zones:[],scenes:[],scene_drafts:[],persistent:true,fault:false}};
-      panel.hass={callWS:async msg=>{
-        if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["entry"],physical_output_enabled:false,lights};
-        const p=msg.payload;if(p){window.draftCalls.push(structuredClone(p));
-          if(p.op==="scene_draft_prepare")return {...structuredClone(state),prepared_scene_draft:structuredClone(value)};
-          if(p.op==="scene_draft_review")return {...structuredClone(state),scene_draft_review:{instance_id:"draft",revision:p.revision,scene_key:p.scene_key,name:"Scene",complete:false,comparison_ready:false,hardware_qualified:false,targets:{one:{original:goal,goal:p.value.scenes[0].targets.one,device_id:"a",status:"preview_only",ab_status:"nominal_only",ab_reason:"No native transport projection"},two:{original:null,goal:null,device_id:null,status:"unchanged",ab_status:"unchanged"}}}};
-          if(p.op==="library_save"){state.library.revision++;state.library.scene_drafts=[{...structuredClone(p.value),id:"saved-draft",revision:1}];}
-        }
-        return structuredClone(state);
-      }};
-    });
-    await page.getByText("Connected",{exact:true}).waitFor();
-    await page.getByText("Private scene draft workspace",{exact:true}).click();
-    const source={schema:"lightcadence-handoff.v1",status:"LOCAL_PRIVATE_REVIEW_ONLY_NOT_LIBRARY_IMPORT",devices:[],native_scenes:[],scene_matrix:[],private_other:"not sent"};
-    await page.getByLabel("Private handoff JSON",{exact:true}).setInputFiles({name:"synthetic.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(source))});
-    await page.getByText("Private source loaded locally — prepare to validate.",{exact:true}).waitFor();
-    assert.equal(await page.evaluate(()=>window.draftCalls.length),0);
-    await page.getByRole("button",{name:"Prepare private scene draft",exact:true}).click();
-    await page.getByText("Inactive draft prepared — originals retained; save explicitly.",{exact:true}).waitFor();
-    assert.equal(await page.evaluate(()=>Object.hasOwn(window.draftCalls[0].document,"private_other")),false);
-    await page.getByRole("button",{name:"Stage exact HA registry matches",exact:true}).click();
-    await page.getByText("1 exact registry matches staged; 1 unresolved or ambiguous. Review and save explicitly.",{exact:true}).waitFor();
-    assert.equal(await page.getByLabel("one registry binding",{exact:true}).inputValue(),"a");
-    assert.equal(await page.getByLabel("two registry binding",{exact:true}).inputValue(),"");
-    await page.getByRole("button",{name:"Undo draft edit",exact:true}).click();
-    assert.equal(await page.getByLabel("one registry binding",{exact:true}).inputValue(),"");
-    await page.getByRole("button",{name:"Redo draft edit",exact:true}).click();
-    assert.equal(await page.getByLabel("one registry binding",{exact:true}).inputValue(),"a");
-    assert.equal(await page.evaluate(()=>window.draftCalls.length),1);
-    const brightness=page.getByLabel("one Brightness (1–255)",{exact:true});
-    const undo=page.getByRole("button",{name:"Undo draft edit",exact:true}),redo=page.getByRole("button",{name:"Redo draft edit",exact:true});
-    await brightness.fill("140");
-    await undo.click();assert.equal(await brightness.inputValue(),"100");
-    await redo.click();assert.equal(await brightness.inputValue(),"140");
-    await page.getByLabel("Show scene lights",{exact:true}).selectOption("unresolved");
-    assert.equal(await brightness.count(),0);
-    assert.equal(await page.getByLabel("two registry binding",{exact:true}).count(),1);
-    await page.getByLabel("Show scene lights",{exact:true}).selectOption("changed");
-    assert.equal(await page.getByLabel("two registry binding",{exact:true}).count(),0);
-    await page.getByRole("button",{name:"Restore all original targets in this scene",exact:true}).click();
-    assert.equal(await brightness.count(),0);
-    await undo.click();assert.equal(await brightness.inputValue(),"140");
-    await page.getByLabel("Show scene lights",{exact:true}).selectOption("all");
-    assert.equal(await page.evaluate(()=>window.draftCalls.length),1);
-    await page.getByRole("button",{name:"Review edited scene targets",exact:true}).click();
-    await page.getByText("Draft reviewed — no lamp or scene changed.",{exact:true}).waitFor();
-    await page.getByText("Physical A/B not established — inspect per-light reasons. Visual floor comparison remains read-only.",{exact:true}).waitFor();
-    await page.getByText("A/B: nominal_only — No native transport projection",{exact:true}).waitFor();
-    await page.getByLabel("one Brightness (1–255)",{exact:true}).fill("141");
-    assert.equal(await page.getByText("Incomplete or nominal-only proposal",{exact:false}).count(),0);
-    assert.equal(await redo.isDisabled(),true);
-    await undo.click();assert.equal(await brightness.inputValue(),"140");
-    assert.equal(await page.getByText("Incomplete or nominal-only proposal",{exact:false}).count(),0);
-    await redo.click();assert.equal(await brightness.inputValue(),"141");
-    await page.getByRole("button",{name:"Save inactive scene draft",exact:true}).click();
-    await page.getByText("Inactive draft saved.",{exact:true}).waitFor();
-    assert.deepEqual(await page.evaluate(()=>window.draftCalls.map(p=>p.op)),["scene_draft_prepare","scene_draft_review","library_save"]);
-    const stored=await page.evaluate(()=>window.draftCalls.at(-1).value.scenes[0]);
-    assert.equal(stored.original.one.brightness,100);assert.equal(stored.targets.one.brightness,141);
-    await page.getByLabel("Saved inactive draft",{exact:true}).selectOption("");
-    await page.getByLabel("Saved inactive draft",{exact:true}).selectOption("saved-draft");
-    assert.equal(await page.getByLabel("one Brightness (1–255)",{exact:true}).inputValue(),"141");
-    assert.equal(await undo.isDisabled(),true);assert.equal(await redo.isDisabled(),true);
-    await brightness.fill("142");await undo.click();
-    assert.equal(await brightness.inputValue(),"141");
-    assert.equal(await page.getByRole("button",{name:"Save inactive scene draft",exact:true}).isDisabled(),true);
-    await redo.click();await brightness.fill("143");assert.equal(await redo.isDisabled(),true);
-    assert.equal(await page.evaluate(()=>window.draftCalls.length),3);
-    for(const width of [390,820,1280]){
-      await page.setViewportSize({width,height:844});
-      assert.equal(await page.evaluate(()=>{const e=document.querySelector("lightcadence-panel").shadowRoot.querySelector("lightcadence-scene-drafts");return e.scrollWidth<=e.clientWidth+1;}),true);
-    }
-    await page.close();
-  });
   await test("reviewed nominal scene goal stages calibration without applying corrected commands",async()=>{
     const page=await browser.newPage({viewport:{width:390,height:844}});
     const errors=[];page.on("pageerror",e=>errors.push(e.message));
@@ -1319,6 +1232,94 @@ try {
     assert.deepEqual(await page.evaluate(()=>window.newSceneCalls.map(x=>x.op)),["scene_draft_create","scene_draft_review"]);
     await page.close();
   });
+
+  await test("private scene draft import edit review persistence and responsive workspace",async()=>{
+    const page=await browser.newPage({viewport:{width:390,height:844}});
+    await page.goto(origin);
+    await page.evaluate(async()=>{
+      await customElements.whenDefined("lightcadence-panel");
+      const panel=document.querySelector("lightcadence-panel");window.draftCalls=[];
+      const lights=[{id:"a",entity_id:"light.a",name:"Synthetic A",available:true,area_id:null}];
+      const goal={state:"on",color_mode:"hs",hs_color:[120,50],brightness:100};
+      const value={name:"Draft",source_schema:"lightcadence-handoff.v1",
+        devices:[{key:"one",entity_id:"light.a",related_entity_ids:[],source_registry_id:null,binding:null},
+                 {key:"two",entity_id:"light.b",related_entity_ids:[],source_registry_id:null,binding:null}],
+        scenes:[{key:"s",name:"Scene",original:{one:goal,two:null},targets:{one:structuredClone(goal),two:null}}]};
+      const state={schema_version:1,instance_id:"draft",output_mode:"preview",physical_output_enabled:false,sessions:[],targets:{},
+        library:{revision:0,zones:[],scenes:[],scene_drafts:[],persistent:true,fault:false}};
+      panel.hass={callWS:async msg=>{
+        if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["entry"],physical_output_enabled:false,lights};
+        const p=msg.payload;if(p){window.draftCalls.push(structuredClone(p));
+          if(p.op==="scene_draft_prepare")return {...structuredClone(state),prepared_scene_draft:structuredClone(value)};
+          if(p.op==="scene_draft_review")return {...structuredClone(state),scene_draft_review:{instance_id:"draft",revision:p.revision,scene_key:p.scene_key,name:"Scene",complete:false,comparison_ready:false,hardware_qualified:false,targets:{one:{original:goal,goal:p.value.scenes[0].targets.one,device_id:"a",status:"preview_only",ab_status:"nominal_only",ab_reason:"No native transport projection"},two:{original:null,goal:null,device_id:null,status:"unchanged",ab_status:"unchanged"}}}};
+          if(p.op==="library_save"){state.library.revision++;state.library.scene_drafts=[{...structuredClone(p.value),id:"saved-draft",revision:1}];}
+        }
+        return structuredClone(state);
+      }};
+    });
+    await page.getByText("Connected",{exact:true}).waitFor();
+    await page.getByText("Private scene draft workspace",{exact:true}).click();
+    const source={schema:"lightcadence-handoff.v1",status:"LOCAL_PRIVATE_REVIEW_ONLY_NOT_LIBRARY_IMPORT",devices:[],native_scenes:[],scene_matrix:[],private_other:"not sent"};
+    await page.getByLabel("Private handoff JSON",{exact:true}).setInputFiles({name:"synthetic.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(source))});
+    await page.getByText("Private source loaded locally — prepare to validate.",{exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>window.draftCalls.length),0);
+    await page.getByRole("button",{name:"Prepare private scene draft",exact:true}).click();
+    await page.getByText("Inactive draft prepared — originals retained; save explicitly.",{exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>Object.hasOwn(window.draftCalls[0].document,"private_other")),false);
+    await page.getByRole("button",{name:"Stage exact HA registry matches",exact:true}).click();
+    await page.getByText("1 exact registry matches staged; 1 unresolved or ambiguous. Review and save explicitly.",{exact:true}).waitFor();
+    assert.equal(await page.getByLabel("one registry binding",{exact:true}).inputValue(),"a");
+    assert.equal(await page.getByLabel("two registry binding",{exact:true}).inputValue(),"");
+    await page.getByRole("button",{name:"Undo draft edit",exact:true}).click();
+    assert.equal(await page.getByLabel("one registry binding",{exact:true}).inputValue(),"");
+    await page.getByRole("button",{name:"Redo draft edit",exact:true}).click();
+    assert.equal(await page.getByLabel("one registry binding",{exact:true}).inputValue(),"a");
+    assert.equal(await page.evaluate(()=>window.draftCalls.length),1);
+    const brightness=page.getByLabel("one Brightness (1–255)",{exact:true});
+    const undo=page.getByRole("button",{name:"Undo draft edit",exact:true}),redo=page.getByRole("button",{name:"Redo draft edit",exact:true});
+    await brightness.fill("140");
+    await undo.click();assert.equal(await brightness.inputValue(),"100");
+    await redo.click();assert.equal(await brightness.inputValue(),"140");
+    await page.getByLabel("Show scene lights",{exact:true}).selectOption("unresolved");
+    assert.equal(await brightness.count(),0);
+    assert.equal(await page.getByLabel("two registry binding",{exact:true}).count(),1);
+    await page.getByLabel("Show scene lights",{exact:true}).selectOption("changed");
+    assert.equal(await page.getByLabel("two registry binding",{exact:true}).count(),0);
+    await page.getByRole("button",{name:"Restore all original targets in this scene",exact:true}).click();
+    assert.equal(await brightness.count(),0);
+    await undo.click();assert.equal(await brightness.inputValue(),"140");
+    await page.getByLabel("Show scene lights",{exact:true}).selectOption("all");
+    assert.equal(await page.evaluate(()=>window.draftCalls.length),1);
+    await page.getByRole("button",{name:"Review edited scene targets",exact:true}).click();
+    await page.getByText("Draft reviewed — no lamp or scene changed.",{exact:true}).waitFor();
+    await page.getByText("Physical A/B not established — inspect per-light reasons. Visual floor comparison remains read-only.",{exact:true}).waitFor();
+    await page.getByText("A/B: nominal_only — No native transport projection",{exact:true}).waitFor();
+    await page.getByLabel("one Brightness (1–255)",{exact:true}).fill("141");
+    assert.equal(await page.getByText("Incomplete or nominal-only proposal",{exact:false}).count(),0);
+    assert.equal(await redo.isDisabled(),true);
+    await undo.click();assert.equal(await brightness.inputValue(),"140");
+    assert.equal(await page.getByText("Incomplete or nominal-only proposal",{exact:false}).count(),0);
+    await redo.click();assert.equal(await brightness.inputValue(),"141");
+    await page.getByRole("button",{name:"Save inactive scene draft",exact:true}).click();
+    await page.getByText("Inactive draft saved.",{exact:true}).waitFor();
+    assert.deepEqual(await page.evaluate(()=>window.draftCalls.map(p=>p.op)),["scene_draft_prepare","scene_draft_review","library_save"]);
+    const stored=await page.evaluate(()=>window.draftCalls.at(-1).value.scenes[0]);
+    assert.equal(stored.original.one.brightness,100);assert.equal(stored.targets.one.brightness,141);
+    await page.getByLabel("Saved inactive draft",{exact:true}).selectOption("");
+    await page.getByLabel("Saved inactive draft",{exact:true}).selectOption("saved-draft");
+    assert.equal(await page.getByLabel("one Brightness (1–255)",{exact:true}).inputValue(),"141");
+    assert.equal(await undo.isDisabled(),true);assert.equal(await redo.isDisabled(),true);
+    await brightness.fill("142");await undo.click();
+    assert.equal(await brightness.inputValue(),"141");
+    assert.equal(await page.getByRole("button",{name:"Save inactive scene draft",exact:true}).isDisabled(),true);
+    await redo.click();await brightness.fill("143");assert.equal(await redo.isDisabled(),true);
+    assert.equal(await page.evaluate(()=>window.draftCalls.length),3);
+    for(const width of [390,820,1280]){
+      await page.setViewportSize({width,height:844});
+      assert.equal(await page.evaluate(()=>{const e=document.querySelector("lightcadence-panel").shadowRoot.querySelector("lightcadence-scene-drafts");return e.scrollWidth<=e.clientWidth+1;}),true);
+    }
+    await page.close();
+  });
   await test("local candidate import exact participant list and original validation before staging",async()=>{
     const page=await browser.newPage({viewport:{width:390,height:844}});
     await page.goto(origin);
@@ -1356,6 +1357,73 @@ try {
     assert.deepEqual(calls[0].devices,["a","b"]);
     assert.deepEqual(calls[0].effect.tracks.map(t=>t.devices),[["a"],["b"]]);
     assert.deepEqual(calls[0].effect.markers,[{time:300,name:"Cue"}]);assert.equal(calls[0].effect.auto_end,true);
+    await page.close();
+  });
+  await test("native HA simulation uses only isolated command route",async()=>{
+    const page=await browser.newPage({viewport:{width:390,height:844}});
+    const errors=[];page.on("pageerror",e=>errors.push(e.message));
+    await page.goto(origin);
+    await page.evaluate(async()=>{
+      await customElements.whenDefined("lightcadence-panel");
+      const panel=document.querySelector("lightcadence-panel");window.simCalls=[];
+      const light={id:"sim-a",entity_id:"light.a",name:"SIM A",available:true,area_id:null};
+      const state={schema_version:1,instance_id:"native-sim",output_mode:"simulation",simulation_only:true,physical_output_enabled:false,hardware_qualified:false,enrolled_devices:["sim-a"],sessions:[],targets:{},
+        library:{revision:0,zones:[],scenes:[],scene_drafts:[],persistent:true,fault:false},calibration_bindings:{"sim-a":{model:"synthetic",firmware:"1",transport:"yeelight_tcp"}}};
+      panel.hass={callWS:async msg=>{
+        if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["sim-entry"],physical_output_enabled:false,simulation_only:true,native_simulation:true,private_reference:true,lights:[light],spatial_lights:[light]};
+        if(msg.payload){window.simCalls.push(structuredClone(msg));const p=msg.payload;
+          if(p.op==="start")state.sessions=[{id:"s",zone_id:p.zone_id,phase:"running",revision:0,devices:p.devices,effect:p.effect}];
+          if(p.op==="stop")state.sessions[0].phase="stopped";
+        }return structuredClone(state);
+      }};
+    });
+    await page.getByText("Connected",{exact:true}).waitFor();
+    await page.getByText("Isolated HA simulation",{exact:true}).waitFor();
+    assert.equal(await page.getByRole("button",{name:"Review quota maintenance",exact:true}).count(),0);
+    assert.equal(await page.getByRole("button",{name:"Load HA scenes",exact:true}).count(),0);
+    await page.getByLabel("Zone name",{exact:true}).fill("Virtual study");
+    await page.getByLabel(/SIM A/).check();
+    await page.getByRole("button",{name:"Start simulated show",exact:true}).click();
+    await page.getByRole("button",{name:"Stop show",exact:true}).click();
+    await page.getByText("No active shows.",{exact:false}).waitFor();
+    const calls=await page.evaluate(()=>window.simCalls);
+    assert.deepEqual(calls.map(x=>[x.type,x.payload.op,x.payload.instance_id]),[["lightcadence/simulation","start","native-sim"],["lightcadence/simulation","stop","native-sim"]]);
+    assert.deepEqual(calls[0].payload.devices,["sim-a"]);
+    assert.deepEqual(errors,[]);
+    await page.close();
+  });
+  await test("native workspaces have immutable separate catalogs and no fallback",async()=>{
+    const page=await browser.newPage({viewport:{width:1200,height:850}});
+    await page.goto(origin);
+    await page.evaluate(async()=>{
+      await customElements.whenDefined("lightcadence-ha-panel");
+      document.querySelector("lightcadence-panel")?.remove();
+      window.scopeCalls=[];window.primaryOffline=false;
+      const hass={callWS:async msg=>{
+        window.scopeCalls.push(structuredClone(msg));
+        const sim=msg.workspace==="simulation"||msg.entry_id==="sim";
+        const id=sim?"sim":"primary";
+        if(!sim&&window.primaryOffline)throw new Error("Primary unavailable");
+        const lamp={id:sim?"sim-a":"real-a",name:sim?"Virtual A":"Physical A",entity_id:"light.a",available:true,area_id:null};
+        if(msg.type==="lightcadence/catalog"){
+          if(!msg.workspace)throw new Error("Unscoped catalog");
+          return {schema_version:1,entries:[id],lights:[lamp],physical_output_enabled:!sim,...(sim?{simulation_only:true,native_simulation:true,private_reference:true}:{})};
+        }
+        return {schema_version:1,instance_id:id+"-instance",output_mode:sim?"simulation":"physical_candidate",physical_output_enabled:!sim,hardware_qualified:false,enrolled_devices:[lamp.id],sessions:[],targets:{},library:{revision:0,zones:[],scenes:[],persistent:true,fault:false},...(sim?{simulation_only:true}:{})};
+      }};
+      for(const tag of ["lightcadence-ha-panel","lightcadence-simulation-panel"]){const p=document.createElement(tag);p.hass=hass;document.body.append(p);}
+    });
+    const main=page.locator("lightcadence-ha-panel"),sim=page.locator("lightcadence-simulation-panel");
+    await main.getByText("Connected",{exact:true}).waitFor();await sim.getByText("Connected",{exact:true}).waitFor();
+    assert.equal(await main.getByText("Virtual A",{exact:false}).count(),0);
+    assert.equal(await sim.getByText("Physical A",{exact:false}).count(),0);
+    await page.evaluate(()=>window.primaryOffline=true);
+    await main.getByRole("button",{name:"Refresh",exact:true}).click();
+    await main.getByText("Disconnected",{exact:true}).waitFor();
+    await sim.getByText("Connected",{exact:true}).waitFor();
+    const calls=await page.evaluate(()=>window.scopeCalls.filter(x=>x.type==="lightcadence/catalog"));
+    assert.ok(calls.some(x=>x.workspace==="primary")&&calls.some(x=>x.workspace==="simulation"));
+    assert.ok(calls.every(x=>["primary","simulation"].includes(x.workspace)));
     await page.close();
   });
 } finally {await browser.close();await new Promise(resolve=>server.close(resolve));}

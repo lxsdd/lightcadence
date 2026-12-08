@@ -295,6 +295,7 @@ class EnrollmentTests(unittest.IsolatedAsyncioTestCase):
             journal=RecoveryJournal(directory,{"lamp":"binding"})
             runtime=PhysicalRuntime([profile],self.state,enabled=True,journal=journal)
             record=runtime.physical.reserve_maintenance("lamp")
+            self.assertNotIn("/v1/maintenance/authority", {r.resource.canonical for r in create_app(token,runtime).router.routes()})
             with self.assertRaises(ValueError):
                 create_app(token,runtime,maintenance_authority_token=token,maintenance_clock=lambda:now)
             async with TestServer(create_app(token,runtime,maintenance_authority_token=secret,

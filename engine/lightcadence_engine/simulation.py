@@ -264,7 +264,8 @@ class SimulationRuntime(PhysicalRuntime):
         return state
 
     async def command(self, body):
-        if not isinstance(body,dict) or body.get("op") in ("library_import", "recover"):
+        if not isinstance(body,dict) or body.get("op") in ("library_import", "recover", "quota_maintenance_review",
+                                                        "maintenance_hold", "maintenance_cancel_unused"):
             raise ValueError("operation unavailable in simulation")
         body=dict(body)
         lights=lights_for(self,self.reference)

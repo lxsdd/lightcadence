@@ -17,6 +17,7 @@ async def async_setup(hass, config):
     if not await register_panel(hass):
         return False
     websocket_api.async_register_command(hass, ws_state)
+    websocket_api.async_register_command(hass, ws_quota_maintenance)
     websocket_api.async_register_command(hass, ws_preview)
     websocket_api.async_register_command(hass, ws_catalog)
     websocket_api.async_register_command(hass, ws_physical)
@@ -91,6 +92,23 @@ async def _bridge(hass, connection, msg, mutate=False, physical=False):
 @websocket_api.async_response
 async def ws_state(hass, connection, msg):
     await _bridge(hass, connection, msg)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({"type":"lightcadence/quota_maintenance",vol.Required("entry_id"):str})
+@websocket_api.async_response
+async def ws_quota_maintenance(hass, connection, msg):
+    from .quota_maintenance import async_review
+    client = hass.data.get(DOMAIN,{}).get(msg["entry_id"])
+    if client is None or not client.physical:
+        connection.send_error(msg["id"],"incompatible_engine","Physical engine required")
+        return
+    try:
+        report = await async_review(hass,client)
+    except (EngineError,ValueError,KeyError,AttributeError,TypeError):
+        connection.send_error(msg["id"],"maintenance_review_unavailable","Quota maintenance evidence unavailable")
+    else:
+        connection.send_result(msg["id"],report)
 
 
 @websocket_api.require_admin

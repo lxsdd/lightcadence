@@ -2,7 +2,7 @@
 import asyncio
 from dataclasses import asdict
 from math import isfinite, ceil, floor
-from time import monotonic
+from time import monotonic, time
 from uuid import uuid4
 
 from .effects import LightTarget, KelvinTarget, PowerOffTarget, linear_channel, decode_effect, Effect, EffectKind
@@ -500,6 +500,7 @@ class PhysicalRuntime(PreviewRuntime):
         if enabled is not True:
             raise ValueError("physical candidate requires explicit opt-in")
         self.clock = clock
+        self.wall_clock = time
         self.instance_id = str(uuid4())
         profiles = tuple(profiles)
         self.physical = PhysicalSessions(profiles, state_port, enabled=True, clock=clock, journal=journal,
@@ -822,9 +823,64 @@ class PhysicalRuntime(PreviewRuntime):
                             "scope":"device" if "device_id" in key else "model"}
         return None
 
+    def review_quota_maintenance(self, body):
+        """No device I/O; no new lease, recovery action or persisted evidence."""
+        from .quota_maintenance import review_uptime
+        fields(body, ("op", "samples"))
+        samples = body["samples"]
+        if not isinstance(samples, dict):
+            raise ValueError("maintenance samples must be keyed by enrolled device")
+        ports = {d:a for d,a in self.physical._adapters.items()
+                 if a.profile.transport in ("yeelight_tcp", "chroma_v2")
+                 and callable(getattr(a.state_port, "budget_snapshot", None))}
+        if not set(samples) <= ports.keys():
+            raise ValueError("sample for non-Yeelight or unenrolled device")
+        now = self.wall_clock()
+        if type(now) not in (int, float) or not isfinite(now) or now < 0:
+            raise ValueError("invalid local observation clock")
+        # A local pending start/manual/recovery operation is also a busy state.
+        busy = bool(self.physical._reserved or
+                    any(self.manager.owner(d) is not None for d in self.enrolled_devices))
+        journal = self.physical.journal
+        rows = {}
+        for d, adapter in ports.items():
+            sample = samples.get(d)
+            source = "caller_reported" if sample is not None else "none"
+            if isinstance(sample, dict) and "miio_did" in sample:
+                did = sample["miio_did"]
+                if type(did) is not int or not 0 < did <= 0xffffffff:
+                    raise ValueError("invalid reported miIO identity")
+                match = getattr(adapter.state_port, "maintenance_did_matches", None)
+                if not callable(match) or not match(adapter.profile,did):
+                    sample, source = None, "provider_did_mismatch"
+                else:
+                    sample = {k:v for k,v in sample.items() if k != "miio_did"}
+                    source = "provider_did_matched_reported"
+            row = review_uptime(adapter.profile, sample, now)
+            row["sample_source"] = source
+            budget = adapter.state_port.budget_snapshot(adapter.profile)
+            blockers = ["external_writer_coordination_unverified", "device_uptime_unverified",
+                        "restart_not_authorized"]
+            if busy:
+                blockers.append("local_show_or_operation_active")
+            if journal is None or journal.fault or d in journal.recovery:
+                blockers.append("recovery_unresolved_or_journal_unavailable")
+            row.update(native_quota_rejections=budget["native_quota_rejections"],
+                       native_quota_hold_seconds=budget["admission_hold_seconds"],
+                       quota_history_scope="engine_process_only",
+                       firmware_lockup_confirmed=False, reboot_authorized=False,
+                       maintenance_blockers=blockers)
+            rows[d] = row
+        # The existing HA client validates the full engine snapshot envelope.
+        return {**self.state(), "quota_maintenance_review": {
+            "mode":"reported_evidence_only", "hardware_qualified":False,
+            "automatic_restart_enabled":False, "devices":rows}}
+
     async def command(self, body):
         if self._closing:
             raise ValueError("runtime closing")
+        if isinstance(body, dict) and body.get("op") == "quota_maintenance_review":
+            return self.review_quota_maintenance(body)
         if isinstance(body,dict) and body.get("op")=="effect_template_review":
             return self.review_effect_template(body)
         if isinstance(body,dict) and body.get("op") in ("scene_draft_prepare","scene_draft_review"):

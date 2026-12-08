@@ -4,6 +4,7 @@ Only synthetic registry entries and test users; runs in a private, internal Dock
 container with a disposable configuration. Never loads a real light platform.
 """
 import asyncio
+from datetime import datetime
 from pathlib import Path
 import shutil
 import tempfile
@@ -76,7 +77,120 @@ class SyntheticStatePort:
         return True
 
 
+def quota_cache_regression():
+    from custom_components.lightcadence.quota_maintenance import collect_samples,parse_did
+    from datetime import timezone
+    from types import SimpleNamespace as N
+    now=2_000_000_000
+    state={"communication_budgets":{"a":{},"b":{}},
+           "calibration_bindings":{d:{"model":"color4","firmware":"2.1.7_0039"} for d in ("a","b")}}
+    native=N(domain="yeelight",disabled_by=None,data={"id":"0x1234"},unique_id="0x00001234")
+    registry={"light.a":N(id="a",domain="light",platform="yeelight",disabled=False,hidden=False,config_entry_id="entry")}
+    config=N(async_get_entry=lambda key:native if key=="entry" else None)
+    row=N(did=0x1234,reachable=True,model="yeelink.light.color4",firmware="2.1.7_0039",
+          checked=datetime.fromtimestamp(now-30,timezone.utc),life_s=45*86400,last_restart=None)
+    records={0x1234:row}
+    provider=N(data=records,_states=records,settings=N(prevent=False,repair=False),
+               _acting=False,last_update_success=True,_parallel=N(_value=4),_lock=N(locked=lambda:False))
+    def collect(at=now):
+        return collect_samples(state,registry,config,provider,at)
+    mode,rows,samples=collect()
+    assert mode=="diagnostic_only" and rows=={"a":"provider_reported","b":"native_registry_unbound"}
+    assert samples=={"a":{"ha_registry_id":"a","miio_did":0x1234,"model":"color4",
+                        "firmware":"2.1.7_0039","uptime_seconds":45*86400,"observed_at":now-30}}
+    assert collect(now+1000)[2]==samples
+    for obj,attr,value,expected in (
+        (provider.settings,"prevent",True,"autonomous_restart_enabled_or_unknown"),
+        (provider.settings,"repair",True,"autonomous_restart_enabled_or_unknown"),
+        (provider,"_acting",True,"restart_activity_unknown_or_active"),
+        (provider._lock,"locked",lambda:True,"restart_activity_unknown_or_active"),
+        (provider,"_lock",None,"restart_activity_unknown_or_active"),
+        (provider._parallel,"_value",3,"provider_poll_active_or_unknown"),
+        (provider,"last_update_success",False,"provider_cache_unavailable"),
+        (native,"unique_id","0x99","native_identity_ambiguous"),
+        (row,"did",999,"provider_device_unbound"),
+        (row,"reachable",False,"provider_device_unreachable"),
+        (row,"model","another","provider_model_or_firmware_mismatch"),
+        (row,"firmware","other","provider_model_or_firmware_mismatch"),
+        (row,"life_s",True,"provider_uptime_unknown"),
+        (row,"last_restart",datetime.fromtimestamp(now-20,timezone.utc),"provider_restart_after_observation"),
+        (row,"checked",datetime.fromtimestamp(now+1,timezone.utc),"provider_clock_invalid"),
+        (row,"checked",datetime.fromtimestamp(now),"provider_uptime_unknown")):
+        old=getattr(obj,attr)
+        setattr(obj,attr,value)
+        _,status,empty=collect()
+        assert status["a"]==expected and empty=={},(attr,status)
+        setattr(obj,attr,old)
+    for value in (True,None,-1,0,2**32,"0x100000000"," 1","1.0","",[], "0x0"):
+        assert parse_did(value) is None
+    assert parse_did("0x00001234")==4660
+    from custom_components.lightcadence.quota_maintenance import build_fleet_plan,project_fleet_plan
+    from datetime import timedelta
+    def evidence(status,life,age=20,source="provider_did_matched_reported"):
+        return {"uptime_status":status,"reported_uptime_seconds":life,"sample_age_seconds":age,
+                "sample_source":source,"provider_status":"provider_reported",
+                "reboot_authorized":False,"maintenance_blockers":["restart_not_authorized"]}
+    rows={"first":evidence("reported_maintenance_due",49*86400),
+          "second":evidence("reported_maintenance_due",45*86400),
+          "overflow":evidence("reported_overflow_window",4294968),
+          "stale":evidence("stale",49*86400,901),
+          "forged":evidence("reported_maintenance_due",49*86400,20,"caller_reported"),
+          "low":evidence("reported_below_preventive_threshold",1),
+          "other":evidence("risk_unestablished",123)}
+    result={"quota_maintenance_review":{"automatic_restart_enabled":False,"devices":rows},
+            "maintenance_holds":[{"device_id":"first"}],
+            "maintenance_attempts":[{"device_id":"second","binding_matches":True,
+                                     "outcome":"verified","dispatched_at":now-60}]}
+    clock=datetime.fromtimestamp(now,timezone.utc).replace(hour=4)
+    facts={d:{"observed_at":int(clock.timestamp())-r["sample_age_seconds"]} for d,r in rows.items()}
+    facts["first"].update(reported_power="off",native_ha_entry_loaded=True)
+    facts["second"].update(reported_power="on")
+    plan=build_fleet_plan(result,facts,clock)
+    assert plan["preventive_review_order"]==["first","second"],plan
+    assert plan["overflow_attention"]==["overflow"] and plan["counts"]["unknown"]==2,plan
+    assert plan["window_open"] and not plan["automatic_restart_enabled"]
+    assert "native_ha_writer_loaded" in plan["devices"]["first"]["blockers"]
+    assert "external_guard_manual_path_unfenced" in plan["devices"]["first"]["blockers"]
+    assert "another_or_existing_maintenance_hold" in plan["devices"]["first"]["blockers"]
+    assert "maintenance_history_unresolved_or_cooldown" in plan["devices"]["second"]["blockers"]
+    assert "cached_power_not_off" in plan["devices"]["second"]["blockers"]
+    assert not build_fleet_plan(result,facts,clock+timedelta(hours=2))["window_open"]
+    assert plan["devices"]["stale"]["seconds_until_rollover_if_continuous"] is None
+    # SH-QA-01: actual observation expiry, not review age; mixed fresh/stale.
+    stamp=int(clock.timestamp())
+    fixtures={"old":evidence("reported_maintenance_due",49*86400,899),
+              "boundary":evidence("reported_maintenance_due",48*86400,900),
+              "new":evidence("reported_maintenance_due",45*86400,0)}
+    fs={d:{"observed_at":stamp-r["sample_age_seconds"],"reported_power":"off",
+           "provider_reported_immune":True} for d,r in fixtures.items()}
+    rp=build_fleet_plan({"quota_maintenance_review":{"automatic_restart_enabled":False,"devices":fixtures}},fs,clock)
+    assert project_fleet_plan(rp,stamp)["counts"]["preventive_due"]==3
+    one=project_fleet_plan(rp,stamp+1)
+    assert one["preventive_review_order"]==["old","new"] and one["expired_observations"]==1,one
+    two=project_fleet_plan(rp,stamp+2)
+    assert two["preventive_review_order"]==["new"] and two["expired_observations"]==2,two
+    assert two["counts"]["unknown"]==2 and two["devices"]["old"]["sample_age_seconds"]==901
+    assert two["devices"]["old"]["reported_power"]=="unknown"
+    assert not two["devices"]["old"]["provider_reported_immune"]
+    assert two["devices"]["old"]["seconds_until_rollover_if_continuous"] is None
+    assert "observation_expired" in two["devices"]["old"]["blockers"]
+    assert project_fleet_plan(rp,stamp+900)["preventive_review_order"]==["new"]
+    for invalid in (stamp-1,stamp+901):
+        try:
+            project_fleet_plan(rp,invalid)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid review clock accepted")
+    assert rp["counts"]["preventive_due"]==3 and rp["devices"]["old"]["reported_power"]=="off"
+    # The HA loopback roundtrip may itself cross the sample expiry boundary.
+    delayed=build_fleet_plan({"quota_maintenance_review":{"automatic_restart_enabled":False,"devices":fixtures}},fs,clock+timedelta(seconds=2))
+    assert delayed["preventive_review_order"]==["new"],delayed
+    print("PASS_QUOTA_GUARD_CACHE_BINDING_AND_POLL_FENCES_AND_FLEET_PLAN_AND_OBSERVATION_EXPIRY")
+
+
 async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, b):
+    quota_cache_regression()
     # Real HA WebSocket/config flow, original physical runtime, loopback peers,
     # synthetic state authority only. No real HA light platform or hardware.
     await hass.config_entries.async_remove(old_entry)
@@ -120,6 +234,8 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             denied = await command(ws, 2, "call_service", domain="lightcadence", service="turn_off",
                                    service_data={"entity_id": a.entity_id})
             assert not denied["success"], denied
+            review_denied = await command(ws, 90, "lightcadence/quota_maintenance",entry_id=entry_id)
+            assert not review_denied["success"] and review_denied["error"]["code"]=="unauthorized",review_denied
             assert not authority.writes
         # A disabled enrollment must be visible diagnostically but not selectable.
         registry.async_update_entity(b.entity_id, disabled_by=er.RegistryEntryDisabler.USER)
@@ -142,6 +258,16 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             cat = await command(ws, 1, "lightcadence/catalog")
             assert cat["success"] and cat["result"]["physical_output_enabled"], cat
             assert {l["id"] for l in cat["result"]["lights"]} == {a.id, b.id}
+        async with await auth(session, admin) as review_ws:
+            review = await command(review_ws,1,"lightcadence/quota_maintenance",entry_id=entry_id)
+            assert review["success"] and review["result"]["provider_status"]=="provider_not_loaded",review
+            assert review["result"]["quota_maintenance_review"]["automatic_restart_enabled"] is False
+            service_review = await hass.services.async_call("lightcadence","review_quota_maintenance",{},blocking=True,return_response=True)
+            assert service_review["provider_status"]=="provider_not_loaded",service_review
+            assert not fixture.chroma_messages and not authority.writes
+        async with await auth(session, admin) as ws:
+            cat = await command(ws, 1, "lightcadence/catalog")
+            assert cat["success"] and cat["result"]["physical_output_enabled"], cat
             denied = await command(ws, 2, "lightcadence/preview", entry_id=entry_id, payload=start)
             assert not denied["success"] and denied["error"]["code"] == "incompatible_engine"
             denied = await command(ws, 3, "lightcadence/physical", entry_id=entry_id,

@@ -90,6 +90,7 @@ jobs:
           cmp compose.simulation.yaml "$stage/compose.simulation.yaml"
           python3 deployment/check_simulation_compose.py "$stage"
           docker build -t lightcadence-native-ci "$stage"
+          python3 deployment/check_simulation_compose.py "$stage" --probe-image lightcadence-native-ci
           # The deployed UID must read every original engine byte, not just build the image.
           docker run --rm -i --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint python lightcadence-native-ci -c '
           import hashlib, json, os, pathlib, sys

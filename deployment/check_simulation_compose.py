@@ -1,13 +1,13 @@
-"""Original sealed Compose configuration regression; synthetic paths, no service start."""
+"""Original sealed Compose regression; synthetic paths and optional inert mount probe."""
+import argparse
 import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 
 
-def verify_composition(bundle):
+def verify_composition(bundle, *, probe_image=None):
     bundle = Path(bundle).resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="lc-compose-contract-") as tmp:
         root = Path(tmp)
@@ -58,7 +58,8 @@ def verify_composition(bundle):
             v = mounts[target]
             assert v["type"] == "bind" and v["source"] == simulation[key]
             assert v.get("read_only", False) is readonly
-            assert v["bind"]["create_host_path"] is False
+            # Compose JSON serialization can omit false-valued Go fields.
+            assert v.get("bind", {}).get("create_host_path", False) is False
         for key in simulation:
             # Missing simulation-specific settings cannot fall back to primary settings.
             missing = dict(env)
@@ -66,8 +67,55 @@ def verify_composition(bundle):
             result = subprocess.run(command, env=missing, capture_output=True)
             assert result.returncode != 0, key
         assert not list(root.iterdir()), "config unexpectedly created a bind source"
-        print("SEALED_SIMULATION_COMPOSE_ISOLATION=PASS")
+        # Explicit source setting remains mandatory even when normalized JSON
+        # omits it. The actual engine-level mount probe below tests semantics.
+        assert (bundle / "compose.simulation.yaml").read_text().count("create_host_path: false") == len(expected)
+        print("SEALED_SIMULATION_COMPOSE_ISOLATION=PASS", flush=True)
+        if probe_image is not None:
+            probe_mounts(bundle, root, env, expected, probe_image)
+
+
+def probe_mounts(bundle, root, env, expected, image):
+    # CI-only synthetic fixtures. No engine process, port, device, HA or
+    # network: override only the image and network mode, retaining every
+    # original mount setting. No pull or build is permitted for this probe.
+    for target, (key, readonly) in expected.items():
+        path = Path(env[key])
+        if readonly:
+            path.write_bytes(b"synthetic mount probe")
+        else:
+            path.mkdir()
+    override = root / "probe.json"
+    override.write_text(json.dumps({"services": {"lightcadence-simulation": {
+        "image": image, "network_mode": "none"}}}), encoding="utf-8")
+    base = ["docker", "compose", "--env-file", "/dev/null",
+            "--project-name", "lc-bind-probe-" + str(os.getpid()),
+            "-f", str(bundle / "compose.simulation.yaml"), "-f", str(override)]
+    run = [*base, "run", "--rm", "--no-deps", "--no-build",
+           "--pull", "never", "--entrypoint", "/bin/true", "lightcadence-simulation"]
+    try:
+        # Positive control rules out false PASS from an unavailable image,
+        # invalid Compose options or a broken Docker engine.
+        subprocess.run(run, env=env, check=True, timeout=60)
+        for target, (key, _) in expected.items():
+            missing = root / ("missing-" + key.lower())
+            result = subprocess.run(run, env={**env, key: str(missing)},
+                                    capture_output=True, text=True, timeout=60)
+            assert result.returncode != 0, "missing bind unexpectedly admitted"
+            assert not missing.exists(), "Docker created missing bind source"
+            # Require the actual missing-source rejection, not any failure.
+            detail = result.stdout + result.stderr
+            assert str(missing) in detail and ("does not exist" in detail or
+                                               "no such file or directory" in detail.lower()), detail
+        print("SEALED_SIMULATION_MISSING_BIND_REJECTION=PASS", flush=True)
+    finally:
+        subprocess.run([*base, "down", "--remove-orphans"], env=env,
+                       check=True, timeout=60)
 
 
 if __name__ == "__main__":
-    verify_composition(sys.argv[1])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("bundle")
+    parser.add_argument("--probe-image", help="CI only: existing local synthetic test image")
+    args = parser.parse_args()
+    verify_composition(args.bundle, probe_image=args.probe_image)

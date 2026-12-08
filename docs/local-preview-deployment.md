@@ -283,3 +283,15 @@ No port probe, service start, chmod, data migration or installation is performed
 The original rollback manifest test now removes only its disposable synthetic
 manifest before resealing; the production refusal to seal over an existing
 manifest is unchanged. Performance NOT_MEASURED.
+
+### Native Compose missing-bind regression
+
+Compose's normalized JSON may omit false-valued `create_host_path` fields.
+The regression now checks the explicit sealed source setting and accepts the
+normalized omission only as false. The NAS archive CI also exercises the actual
+sealed composition with its locally built image, an inert `/bin/true` entrypoint,
+network mode `none`, synthetic existing bind sources and an isolated CI project.
+A positive control must succeed; each missing source must be rejected with the
+actual missing-source error and remain absent. No engine listener or device I/O,
+no image pull or artifact publication. This is a Docker mount-behavior test,
+not an installed simulation or real NAS acceptance.

@@ -8,7 +8,8 @@ measurements and never grant hardware qualification.
 from dataclasses import dataclass
 from math import isfinite
 
-from .effects import decode_effect
+from .effects import decode_effect, linear_channel
+from .chroma import scene_parameters
 
 RATES = (10, 15, 20, 25)
 BRIGHTNESSES = (.10, .25, .50)
@@ -23,6 +24,7 @@ class TrialCase:
     period: int
     phase: float
     spatial: bool = False
+    curve: str = "linear_light"
 
     def __post_init__(self):
         if (not isinstance(self.label, str) or not self.label
@@ -33,7 +35,11 @@ class TrialCase:
                 or type(self.phase) not in (int, float) or self.phase not in (0., .5)
                 or type(self.spatial) is not bool
                 or (self.period == 72) != (self.phase == .5)
-                or (self.spatial and self.phase != 0.)):
+                or (self.spatial and self.phase != 0.)
+                or self.curve not in ("linear_light", "srgb_code", "shifted_linear")
+                or (self.curve != "linear_light" and
+                    (self.spatial or self.period != 72 or self.phase != .5
+                     or self.fps != 25 or self.brightness != .25))):
             raise ValueError("invalid bounded comparison case")
 
 
@@ -49,6 +55,43 @@ def colour_cases(fps, *, include_spatial=False):
     if include_spatial:
         cases += (TrialCase("spatial", fps, .25, 16, 0., True),)
     return cases
+
+
+def blue_probe_cases():
+    """Two controlled alternatives to the existing 25-FPS blue-25 baseline.
+
+    These are hypotheses, not a calibrated correction or hardware guarantee.
+    The second moves the pure-blue crossing from 12 to 6 seconds, distinct
+    from the usual 8-second renewal cadence.
+    """
+    return (TrialCase("blue-code-ramp",25,.25,72,.5,curve="srgb_code"),
+            TrialCase("blue-shifted",25,.25,72,.5,curve="shifted_linear"))
+
+
+def _blue_tracks(case, devices):
+    # Existing static layers and MAX compositing: blue stays at full channel
+    # value, while green decreases and red increases. Master sets brightness.
+    def track(name, color, points):
+        leaf = {"kind":"static","period_seconds":4,"brightness":1.,
+                "color":color,"width":.25}
+        return {"name":name,"devices":list(devices),"clips":[{
+            "start":0,"duration":DURATION,"fade_in":0,"fade_out":0,
+            "keyframes":[{"time":at,"value":level,"curve":"linear"} for at,level in points],
+            "layer":{"effect":leaf,"opacity":1.,"blend":"max"}}]}
+    if case.curve == "srgb_code":
+        # Piecewise-linear approximation of equal 8-bit code increments,
+        # using the existing canonical conversion (not double gamma).
+        codes = [*range(0,256,16),255]
+        red = [(0.,0.)]+[(12+12*k/255,linear_channel(k)) for k in codes]
+        green = [(12*(255-k)/255,linear_channel(k)) for k in reversed(codes)]+[(24.,0.)]
+    elif case.curve == "shifted_linear":
+        green = [(0.,.5),(6.,0.),(24.,0.)]
+        red = [(0.,0.),(6.,0.),(18.,1.),(24.,1.)]
+    else:
+        raise ValueError("unknown blue probe")
+    return [track("Blue base",[0,0,1],[(0.,1.)]),
+            track("Green ramp",[0,1,0],green),
+            track("Red ramp",[1,0,0],red)]
 
 
 def request(case, devices, *, instance_id, request_id, spatial_positions=None):
@@ -75,10 +118,36 @@ def request(case, devices, *, instance_id, request_id, spatial_positions=None):
               "tracks":[{"name":"Color4 comparison", "devices":list(devices),
                          "clips":[{"start":0, "duration":DURATION, "fade_in":0, "fade_out":0,
                                    "keyframes":[], "layer":{"effect":leaf,"opacity":1,"blend":"over"}}]}]}
+    if case.curve != "linear_light":
+        effect["tracks"] = _blue_tracks(case, devices)
+        effect["brightness"] = case.brightness
     decode_effect(effect).validate_targets(devices)
     return {"op":"start","instance_id":instance_id,"request_id":request_id,
             "zone_id":"color4-comparison","devices":list(devices),"effect":effect,
             "positions":positions,"stop_policy":"restore","trial_fps":case.fps}
+
+
+def blue_wire_audit(case):
+    """Nominal uncalibrated original-renderer/Chroma mapping, no device I/O."""
+    if not isinstance(case, TrialCase) or case.period != 72 or case.spatial:
+        raise ValueError("select a blue-sector comparison")
+    payload = request(case, ["synthetic"], instance_id="audit", request_id="audit")
+    effect = decode_effect(payload["effect"])
+    frames = []
+    for i in range(DURATION*case.fps):
+        at = i/case.fps
+        target = effect.render(at, payload["positions"]["synthetic"], device_id="synthetic")
+        _,rgb,level,_,_ = scene_parameters(target)
+        frames.append((rgb >> 16, (rgb >> 8)&255, rgb&255, level))
+    steps = [max(abs(a-b) for a,b in zip(left[:3],right[:3]))
+             for left,right in zip(frames,frames[1:])]
+    pure_blue = [i/case.fps for i,(r,g,b,level) in enumerate(frames) if r==g==0 and b==255]
+    return {"curve":case.curve,"samples":len(frames),"black_frames":sum(not any(f[:3]) for f in frames),
+            "minimum_blue_code":min(f[2] for f in frames),
+            "brightness_codes":sorted({f[3] for f in frames}),
+            "max_rgb_step":max(steps,default=0),
+            "first_pure_blue_seconds":min(pure_blue,default=None),
+            "calibration_applied":False,"optical_measurement":False}
 
 
 COUNTERS = ("submitted","deduplicated","capacity_deferred","errors","prepare_errors",
@@ -139,7 +208,7 @@ def receipt(case, devices, before, admitted, after, session_id):
         rows[d] = delta
     submitted = sum(row["submitted"] for row in rows.values())
     clean = all(row["submitted"] > 0 and not any(row[k] for k in COUNTERS[2:]) for row in rows.values())
-    return {"case":case.label,"requested_fps":case.fps,"brightness":case.brightness,
+    return {"case":case.label,"curve":case.curve,"requested_fps":case.fps,"brightness":case.brightness,
             "duration_seconds":DURATION,"participants":len(rows),"submitted":submitted,
             "mean_submitted_fps":submitted/(DURATION*len(rows)),
             "per_device":rows,"transport_pass":clean,

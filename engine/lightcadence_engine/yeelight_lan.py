@@ -283,8 +283,22 @@ class _Connection:
             color = kelvin if ct else rgb
         else:
             power, bright, color, mode, flowing, music = result
-        if mode != ("2" if ct else "1") or flowing != "0" or music != "0":
-            raise LanStateError("unsupported or active external device mode")
+        # Distinguish modes using the same single correlated get_prop.
+        # Never normalize an unknown original or interrupt an external writer.
+        if flowing not in ("0","1") or music not in ("0","1"):
+            raise LanStateError("invalid native mode flags")
+        if flowing == "1" and music == "1":
+            raise LanStateError("native flow and music mode active")
+        if flowing == "1":
+            raise LanStateError("native flow mode active")
+        if music == "1":
+            raise LanStateError("native music mode active")
+        if mode == "3":
+            raise LanStateError("native HSV state not supported")
+        if mode not in ("1","2"):
+            raise LanStateError("unknown native color mode")
+        if mode != ("2" if ct else "1"):
+            raise LanStateError("native color mode not enrolled")
         if not re.fullmatch(r"[0-9]{1,3}", bright) or not re.fullmatch(r"[0-9]{1,8}", color):
             raise LanStateError("invalid LAN state")
         if ct:

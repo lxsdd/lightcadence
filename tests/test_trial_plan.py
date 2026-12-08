@@ -4,7 +4,7 @@ from copy import deepcopy
 
 from engine.lightcadence_engine.effects import decode_effect
 from engine.lightcadence_engine.trial_plan import (
-    COUNTERS, colour_cases, rate_cases, receipt, request,
+    COUNTERS, colour_cases, rate_cases, receipt, request, blue_probe_cases, blue_wire_audit,
 )
 
 
@@ -52,6 +52,31 @@ class TrialPlanTests(unittest.TestCase):
             self.payload(cases[-1],spatial_positions={"a":0})
         row = self.payload(cases[-1],spatial_positions={"a":.25,"b":.75})
         self.assertEqual(row["positions"],{"a":.25,"b":.75})
+
+    def test_blue_wire_mapping_and_phase_shift_use_original_renderer(self):
+        base = colour_cases(25)[1]
+        code, shifted = blue_probe_cases()
+        a,b,c = (blue_wire_audit(case) for case in (base,code,shifted))
+        for row in (a,b,c):
+            self.assertEqual(row["samples"],600)
+            self.assertEqual(row["black_frames"],0)
+            self.assertEqual(row["minimum_blue_code"],255)
+            self.assertEqual(row["brightness_codes"],[25])
+            self.assertFalse(row["calibration_applied"])
+            self.assertFalse(row["optical_measurement"])
+        self.assertEqual(a["first_pure_blue_seconds"],12.)
+        self.assertAlmostEqual(c["first_pure_blue_seconds"],6.,delta=.05)
+        self.assertLess(b["max_rgb_step"],a["max_rgb_step"])
+        self.assertLessEqual(b["max_rgb_step"],2)
+        for case in (code,shifted):
+            payload = self.payload(case)
+            effect = decode_effect(payload["effect"])
+            self.assertEqual(effect.duration,24)
+            self.assertTrue(effect.auto_end)
+            self.assertEqual(payload["trial_fps"],25)
+            self.assertEqual(payload["stop_policy"],"restore")
+            self.assertEqual(effect.render(6,.5,device_id="a"),
+                             effect.render(6,.5,device_id="b"))
 
     def test_receipt_is_delta_only_and_never_optical_pass(self):
         metric = dict.fromkeys(COUNTERS,0)

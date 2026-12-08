@@ -159,6 +159,34 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await runtime.close()
 
+    async def test_mode_diagnostics_do_not_write_or_acquire(self):
+        runtime = compose_lan_candidate([self.dual_binding()], enabled=True, timeout=.5)
+        command = {"op":"start","request_id":"mode","zone_id":"zone",
+                   "devices":["dual"],"effect":{"kind":"static","color":[0,0,1]}}
+        cases = [
+            ("3","0","0","native_hsv_unsupported"),
+            ("1","1","0","external_flow_active"),
+            ("2","0","1","external_music_active"),
+            ("3","1","1","external_flow_and_music_active"),
+            ("1","","0","invalid_native_mode_flags"),
+            ("unexpected","0","0","unknown_native_color_mode"),
+        ]
+        try:
+            for mode,flow,music,reason in cases:
+                self.properties = ["off","60","3000",mode,flow,music]
+                before = len(self.commands)
+                with self.assertRaises(LanStateError) as caught:
+                    await runtime.command(command)
+                self.assertEqual(caught.exception.admission_details.failures,
+                    ({"device_id":"dual","phase":"state_read","reason":reason},))
+                self.assertEqual(len(self.commands),before+1)
+                self.assertEqual(self.commands[-1][0],"get_prop")
+                self.assertEqual(runtime.manager.snapshots(),())
+                self.assertIsNone(runtime.manager.owner("dual"))
+                self.assertEqual(self.chroma_messages,[])
+        finally:
+            await runtime.close()
+
     async def test_dual_mode_invalid_state_and_unconfirmed_restore(self):
         runtime = compose_lan_candidate([self.dual_binding()], enabled=True, timeout=.5)
         command = {"op": "start", "request_id": "dual", "zone_id": "zone",

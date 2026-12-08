@@ -473,12 +473,16 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIsInstance(err.exception, NativeQuotaError)
             self.assertEqual(runtime.state()["communication_budgets"]["test"]["native_quota_rejections"],0)
             self.wrong_id = False
-            with self.assertRaises(NativeQuotaError):
+            with self.assertRaises(NativeQuotaError) as rejection:
                 await runtime.command(command)
+            self.assertEqual(rejection.exception.admission_details.failures, (
+                {"device_id": "test", "phase": "state_read", "reason": "native_quota_rejected"},))
             before = len(self.commands)
             self.native_quota = False
-            with self.assertRaises(NativeQuotaError):
+            with self.assertRaises(NativeQuotaError) as hold:
                 await runtime.command(command)
+            self.assertEqual(hold.exception.admission_details.failures, (
+                {"device_id": "test", "phase": "capacity", "reason": "native_quota_held"},))
             self.assertEqual(len(self.commands),before)
             self.assertEqual(runtime.manager.snapshots(),())
             self.assertEqual(self.chroma_messages,[])

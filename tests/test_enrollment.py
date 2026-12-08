@@ -9,7 +9,8 @@ from unittest.mock import patch
 from dataclasses import replace
 
 from engine.lightcadence_engine.effects import Effect, EffectKind, LightTarget
-from engine.lightcadence_engine.enrollment import AdmissionTransportError, ChromaProfile, Observation, PhysicalSessions
+from engine.lightcadence_engine.chroma import ChromaError
+from engine.lightcadence_engine.enrollment import ChromaProfile, Observation, PhysicalSessions
 from engine.lightcadence_engine.sessions import Conflict, DeviceState, Phase, SessionError, StopPolicy
 from engine.lightcadence_engine.recovery import RecoveryJournal
 
@@ -261,10 +262,12 @@ class EnrollmentTests(unittest.IsolatedAsyncioTestCase):
     async def test_admission_diagnostics_collect_multiple_io_errors_and_preserve_cancel(self):
         async def fail(exc):
             raise exc
-        with self.assertRaises(AdmissionTransportError) as failure:
-            await self.runtime._settle([fail(OSError("private detail")), fail(OSError("invalid LAN state"))],
+        original = OSError("private detail")
+        with self.assertRaises(OSError) as failure:
+            await self.runtime._settle([fail(original), fail(OSError("invalid LAN state"))],
                                        ("lamp", "other"), "state_read")
-        self.assertEqual(failure.exception.failures, (
+        self.assertIs(failure.exception, original)
+        self.assertEqual(failure.exception.admission_details.failures, (
             {"device_id": "lamp", "phase": "state_read", "reason": "io_unavailable"},
             {"device_id": "other", "phase": "state_read", "reason": "invalid_state"}))
         with self.assertRaises(asyncio.CancelledError):
@@ -295,9 +298,9 @@ class EnrollmentTests(unittest.IsolatedAsyncioTestCase):
             reply = {"id": msg["id"], "method": "udp_sess_token",
                      "params": {"token": "a" * 32}} if success else {"id": msg["id"], "error": {"code": -1}}
             peer.sendto(json.dumps(reply).encode(), addr)
-        with self.assertRaises(AdmissionTransportError) as failure:
+        with self.assertRaises(ChromaError) as failure:
             await pending
-        self.assertEqual(failure.exception.failures, ({"device_id": "other",
+        self.assertEqual(failure.exception.admission_details.failures, ({"device_id": "other",
             "phase": "transport_acquire", "reason": "chroma_peer_rejected"},))
         self.assertEqual(batch.manager.snapshots(), ())
         self.assertFalse(batch._reserved or batch._pending)

@@ -18,11 +18,17 @@ from .output import DeviceOutput, OutputCoordinator
 from .sessions import Conflict, DeviceState, SessionError, SessionManager, StopPolicy, TimelineStart
 
 
-class AdmissionTransportError(OSError):
+class AdmissionFailureDetails:
     """Authenticated API admission diagnostic; never serialize raw exceptions."""
 
     _REASONS = {
         "local aggregate TCP command budget exhausted": "local_budget_exhausted",
+        "device reported native TCP quota rejection": "native_quota_rejected",
+        "new native admission held after device quota rejection": "native_quota_held",
+        "invalid RGB state": "invalid_state",
+        "invalid CT state": "invalid_state",
+        "Tuya status unavailable or unsupported": "tuya_state_unavailable",
+        "Tuya transport unavailable": "tuya_transport_unavailable",
         "discovery identity or capabilities mismatch": "identity_or_capability_mismatch",
         "unsupported or active external device mode": "unsupported_or_external_mode",
         "incomplete LAN state": "incomplete_state",
@@ -36,7 +42,6 @@ class AdmissionTransportError(OSError):
     }
 
     def __init__(self, phase, failures):
-        super().__init__("physical admission transport unavailable")
         self.failures = tuple({"device_id": device, "phase": phase,
                                "reason": self._REASONS.get(str(exc), "io_unavailable")}
                               for device, exc in failures)
@@ -351,7 +356,8 @@ class PhysicalSessions:
                 try:
                     check(adapter.profile,"off_start" if d in off else "start")
                 except OSError as exc:
-                    raise AdmissionTransportError("capacity", [(d, exc)]) from None
+                    exc.admission_details = AdmissionFailureDetails("capacity", [(d, exc)])
+                    raise
         self._reserved.update(selected)
         self._pending.add(request_id)
         attempted = []
@@ -404,7 +410,8 @@ class PhysicalSessions:
                     failures = [(device, value) for device, value in
                                 zip(devices, results, strict=True)
                                 if isinstance(value, OSError)]
-                    raise AdmissionTransportError(phase, failures) from None
+                    result.admission_details = AdmissionFailureDetails(phase, failures)
+                    raise result
                 raise result
         return results
 

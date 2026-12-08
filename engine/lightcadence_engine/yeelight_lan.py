@@ -448,8 +448,11 @@ class YeelightTcpOutput:
         # Keep the rolling local attempt history across acquisitions; never
         # treat reconnect as a way to bypass command quotas.
 
+    def terminal_failure(self):
+        return self.connection is None or self.connection.writer.is_closing()
+
     async def maintain(self):
-        if self.connection is None or self.connection.writer.is_closing():
+        if self.terminal_failure():
             raise LanStateError("TCP output unavailable; explicit stop required")
 
     async def send_frame(self, frame):

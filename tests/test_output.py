@@ -70,6 +70,72 @@ class OutputTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([f.target_time for f in self.a.frames], [101, 104])
         self.assertEqual(self.output.status["a"].outcome, "submitted_unverified")
 
+    async def test_preparation_does_not_shorten_actual_submission_interval(self):
+        async def prepare():
+            self.at+=.125
+        self.output.devices["a"]=DeviceOutput(self.a,.25,prepare=prepare)
+        session=self.start("show",["a"])
+        self.tick(session,101)
+        await self.output.drain()
+        self.assertEqual(len(self.a.frames),1)
+        self.tick(session,101.25)
+        await self.output.drain()
+        self.assertEqual(len(self.a.frames),1)
+        self.tick(session,101.374)
+        await self.output.drain()
+        self.assertEqual(len(self.a.frames),1)
+        self.tick(session,101.375)
+        await self.output.drain()
+        self.assertEqual(len(self.a.frames),2)
+        self.assertEqual(self.a.frames[-1].target_time,101.375)
+
+    async def test_terminal_failure_fences_one_of_fifteen_until_explicit_release(self):
+        ids=[f"lamp-{i}" for i in range(15)]
+        devices={d:RecordingAdapter() for d in ids}
+        broken=ids[0]
+        terminal=[False]
+        calls=[0]
+        async def prepare():
+            calls[0]+=1
+            if terminal[0]:
+                raise OSError("closed acquired transport")
+        self.output=OutputCoordinator(self.manager,{
+            d:DeviceOutput(adapter,0,prepare=prepare if d==broken else None,
+                           terminal=(lambda:terminal[0]) if d==broken else None)
+            for d,adapter in devices.items()},lambda:self.at)
+        session=self.start("fleet",ids,StopPolicy.HOLD)
+        self.tick(session,101)
+        await self.output.drain()
+        terminal[0]=True
+        self.tick(session,102)
+        await self.output.drain()
+        for i in range(100):
+            self.tick(session,103+i)
+            await self.output.drain()
+        metrics=self.output.metrics()
+        self.assertEqual(calls[0],2)
+        self.assertEqual(len(devices[broken].frames),1)
+        self.assertEqual(metrics[broken]["prepare_errors"],1)
+        self.assertTrue(metrics[broken]["terminal_fenced"])
+        self.assertEqual(metrics[broken]["queued"],0)
+        self.assertEqual(self.manager.owner(broken),session.id)
+        self.assertEqual(self.output.status[broken].outcome,"transport_error")
+        for d in ids[1:]:
+            self.assertEqual(len(devices[d].frames),102)
+            self.assertFalse(metrics[d]["terminal_fenced"])
+        # A transport becoming available by itself does not grant ownership.
+        terminal[0]=False
+        self.tick(session,203)
+        await self.output.drain()
+        self.assertEqual(calls[0],2)
+        self.assertEqual((await self.output.stop(session.id,session.revision)).phase,Phase.STOPPED)
+        self.assertFalse(self.output.metrics()[broken]["terminal_fenced"])
+        new=self.start("explicit-new",[broken])
+        self.tick(new,204)
+        await self.output.drain()
+        self.assertEqual(calls[0],3)
+        self.assertEqual(len(devices[broken].frames),2)
+
     async def test_device_specific_cadence_preserves_latest(self):
         s = self.start("show", ["a", "b"])
         self.tick(s, 101)

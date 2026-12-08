@@ -111,3 +111,28 @@ firmware lockup diagnosis. An uncorrelated reply or unrelated -1 error
 does not establish native quota exhaustion. The UDP RGB path remains
 independent of the normal streaming quota, but its TCP state admission and
 restore are not assumed exempt. No automatic reboot or fallback.
+
+
+## Terminal transport fence and actual submission cadence — 8 December 2026
+
+Baseline `44a57d572c1f7628c4be524fb3759bd99fe2be49` exact
+engine-core run 48034379077 completed successfully, including native HA.
+Review findings in output.py: _send set next_due before potentially slow
+preparation; subsequent frame could run before a full profiled interval
+after actual submission. A closed native transport also continued to
+schedule failed workers each render tick. Corrections use the existing
+coordinator and original Chroma, Yeelight TCP and Tuya adapter states:
+pace from submission start, and latch terminal failure to the acquired
+owner until successful stop or explicit handover. Never reopen on render
+or generation changes. Temporary quota/capacity refusal is not terminal.
+Other devices remain independent. Stop/restore and journal semantics
+unchanged. A visible diagnostic distinguishes terminal fence from a
+transient error. No UDP deduplication (unconfirmed delivery) or new driver.
+Tests exercise slow preparation, 15-device synthetic fleet, 100 further
+ticks after terminal failure, explicit new ownership and original UDP
+late-renewal failure. Deterministic work-count acceptance: two preparation
+calls for the failing device (initial successful call, first failure),
+zero subsequent attempts; unaffected peers continue 102 frames. No
+hardware timing improvement claimed (NOT_MEASURED). Independent second
+review, real optical/HA handover qualification and native external writer
+fence remain open. No production activation or device writes.

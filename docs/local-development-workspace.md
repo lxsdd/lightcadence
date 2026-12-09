@@ -126,3 +126,25 @@ Browser regression exercises the built native component at desktop, tablet and
 mobile sizes, selection without commands, stale library and lease refusal,
 identical explicit retry, stop, and manual editor target separation. Synthetic
 browser inputs are not visual or optical hardware acceptance.
+
+
+### Primary workspace status and recovery guidance
+
+The primary HA workspace now presents its connection banner, update action,
+ordinary command responses, manual readback and running/stop actions in
+German. Existing structured API states remain the source of truth. A stop
+response with phase stopping is explicitly incomplete; only a stopped phase
+indicates that the selected stop behavior completed. Neither a submitted
+command nor native state readback is optical confirmation. A missing session
+in a response is not itself proof of restored physical light. Recovery
+choices explicitly describe retaining current light versus restoring the
+recorded original. Uncertain manual requests remain accessible in the global
+session bar; identical explicit retry preserves the original request, and
+manual discard in the primary panel requires an explicit acknowledgement of
+checking the affected lamp. Discard performs no light action. Existing
+standalone test workspace messages and transport/lease semantics remain.
+Responsive production-component regression covers pending/completed stop,
+confirmed/unconfirmed manual readback, uncertain identical manual retry and
+navigation back to the outstanding request. No optical or owner visual
+acceptance is inferred. Advanced editor and diagnostic localization remains
+incomplete.

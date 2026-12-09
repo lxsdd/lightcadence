@@ -1528,21 +1528,22 @@ try {
         const other={...lamp,id:"b",name:"Reference B",entity_id:"light.b",area_id:"bedroom",area_name:"Schlafzimmer",observation:{source:"ha_cache",status:"cached_rgb",power:true,rgb:[32,64,128],brightness:102}};
         const missing={id:"t",name:"Tresen",entity_id:"light.tresen",available:true,area_id:"living",area_name:"Wohnzimmer",platform:"tuya_local"};
         const s={schema_version:1,instance_id:"focused",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a","b"],sessions:[],targets:{},library:{revision:1,zones:[{id:"zone",name:"Wohnzimmer",revision:1,devices:["a"]}],scenes:[{id:"scene",name:"Sofalicht",revision:1,zone_id:"zone",effect:{kind:"static",period_seconds:4,brightness:.5,color:[1,.5,0],width:.25},stop_policy:"restore"}],floorplans:[],calibrations:[],persistent:true,fault:false},calibration_bindings:{a:{model:"color4",firmware:"synthetic",transport:"chroma_v2"},b:{model:"color4",firmware:"synthetic",transport:"chroma_v2"}}};
-        window.focusState=s;window.focusStartUncertain=false;
+        window.focusState=s;window.focusStartUncertain=false;window.focusStopPending=false;window.focusManualResult="confirmed";
         el.hass={callWS:async msg=>{
           window.focusCalls.push(structuredClone(msg));
           if(msg.workspace==="simulation")throw new Error("No simulation configured");
           if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["primary"],physical_output_enabled:true,lights:[lamp,other],spatial_lights:[lamp,other,missing]};
-          if(msg.payload?.op==="manual_set")return {...s,manual_result:"confirmed"};
+          if(msg.payload?.op==="manual_set"){if(window.focusManualResult==="uncertain")throw {code:"engine_error"};return {...s,manual_result:window.focusManualResult};}
           if(msg.payload?.op==="calibration_start"){const p=msg.payload;const toLinear=v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;};s.sessions=[{id:"comparison",zone_id:"Calibration comparison",phase:"running",revision:1,generation:1,devices:p.devices,effect:{kind:"static"},comparison:{reference:p.reference,targets:Object.fromEntries(Object.entries(p.targets).map(([id,t])=>[id,{red:toLinear(t.rgb[0]),green:toLinear(t.rgb[1]),blue:toLinear(t.rgb[2]),brightness:t.brightness}]))}}];s.transport_status=Object.fromEntries(p.devices.map(id=>[id,{session_id:"comparison",generation:1,outcome:"submitted_unverified"}]));}
           if(msg.payload?.op==="scene_start"){const p=msg.payload;if(window.focusStartUncertain)throw {code:"engine_error"};const scene=s.library.scenes.find(r=>r.id===p.scene_id);s.sessions=[{id:"played",zone_id:scene.zone_id,phase:"running",revision:1,generation:1,devices:p.devices,effect:scene.effect,scene_origin:{scene_id:scene.id,scene_revision:scene.revision,scene_name:scene.name}}];}
-          if(msg.payload?.op==="stop")s.sessions=[];
+          if(msg.payload?.op==="stop")s.sessions=s.sessions.map(row=>row.id===msg.payload.session_id?{...row,revision:row.revision+1,phase:window.focusStopPending?"stopping":"stopped"}:row);
           return structuredClone(s);
         }};
         document.body.append(el);
       });
       const main=page.locator("lightcadence-ha-panel");
-      await main.getByText("Connected",{exact:true}).waitFor();
+      await main.getByText("Verbunden",{exact:true}).waitFor();
+      await main.getByRole("button",{name:"Aktualisieren",exact:true}).waitFor();
       await main.getByRole("heading",{name:"Dein Licht im Überblick"}).waitFor();
       assert.equal(await main.locator("section[aria-labelledby=setup]").isVisible(),false);
       const nav=main.getByRole("navigation",{name:"Funktionsbereiche"});
@@ -1581,7 +1582,13 @@ try {
       const starts=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="scene_start").map(x=>x.payload));
       assert.equal(starts.length,2);assert.deepEqual(starts[0],starts[1]);assert.equal(starts[0].scene_id,"scene");
       assert.deepEqual(starts[0].devices,["a"]);assert.equal(starts[0].library_revision,2);assert.equal(starts[0].effect,undefined);
+      await page.evaluate(()=>window.focusStopPending=true);
       await main.getByRole("button",{name:"Beenden: Sofalicht",exact:true}).click();
+      await main.getByText("Beenden noch nicht abgeschlossen. Prüfe die Leuchten und versuche das Beenden erneut.",{exact:true}).waitFor();
+      await main.getByRole("button",{name:"Beenden erneut prüfen: Sofalicht",exact:true}).waitFor();
+      await page.evaluate(()=>window.focusStopPending=false);
+      await main.getByRole("button",{name:"Beenden erneut prüfen: Sofalicht",exact:true}).click();
+      await main.getByText("Wiedergabe beendet. Das gewählte Verhalten beim Beenden ist abgeschlossen (keine optische Bestätigung).",{exact:true}).waitFor();
       await main.getByRole("heading",{name:"Aktive Wiedergaben · 0",exact:true}).waitFor();
       await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
       await main.locator(".home-summary").getByRole("button",{name:"Licht einstellen",exact:true}).click();
@@ -1596,10 +1603,25 @@ try {
       await main.getByRole("button",{name:"Weißlicht",exact:true}).click();
       await main.getByLabel("Farbtemperatur (K)").fill("2700");
       assert.equal(await main.locator("section[aria-labelledby=library]").isVisible(),false);
-      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),3);
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),4);
       await main.getByRole("button",{name:"Weißlicht anwenden"}).click();
-      await main.getByRole("status").filter({hasText:"Manual state readback confirmed"}).waitFor();
+      await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       assert.deepEqual(await page.evaluate(()=>window.focusCalls.find(x=>x.payload?.op==="manual_set").payload.state),{power:true,kelvin:2700,brightness_pct:50});
+      await page.evaluate(()=>window.focusManualResult="unconfirmed");
+      await main.getByRole("button",{name:"Weißlicht anwenden"}).click();
+      await main.getByRole("status").filter({hasText:"Gerätezustand nicht bestätigt. Prüfe die Leuchte vor einer neuen Änderung."}).waitFor();
+      await page.evaluate(()=>window.focusManualResult="uncertain");
+      await main.getByRole("button",{name:"Weißlicht anwenden"}).click();
+      await main.getByRole("button",{name:"Gleiche Lichtänderung prüfen",exact:true}).waitFor();
+      await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
+      await main.getByRole("button",{name:"Offene Lichtänderung prüfen",exact:true}).click();
+      await main.getByText("Offene Anfrage verwerfen",{exact:true}).click();
+      assert.equal(await main.getByRole("button",{name:"Anfrage bewusst verwerfen",exact:true}).isDisabled(),true);
+      await page.evaluate(()=>window.focusManualResult="confirmed");
+      await main.getByRole("button",{name:"Gleiche Lichtänderung prüfen",exact:true}).click();
+      await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
+      const manualRequests=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="manual_set").map(x=>x.payload));
+      assert.equal(manualRequests.length,4);assert.deepEqual(manualRequests[2],manualRequests[3]);
       await nav.getByText("Weitere Werkzeuge",{exact:true}).click();
       await nav.getByRole("button",{name:"Kalibrierung",exact:false}).click();
       await main.getByRole("heading",{name:"Farben und Weißlicht abstimmen"}).waitFor();
@@ -1610,7 +1632,7 @@ try {
       await cal.getByLabel("Vergleichsleuchte",{exact:true}).selectOption("b");
       await cal.getByRole("button",{name:"Warmes Licht",exact:true}).click();
       await cal.getByText("Vorbereitet: Warmes Licht.",{exact:false}).waitFor();
-      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),4);
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),8);
       assert.equal(await cal.getByRole("button",{name:"Farbpunkt festhalten"}).isDisabled(),true);
       await cal.getByRole("button",{name:"Vergleich starten",exact:true}).click();
       await cal.getByText("Ausgabe gesendet – beide Leuchten visuell prüfen, erst dann Messpunkt festhalten.",{exact:true}).waitFor();
@@ -1630,7 +1652,7 @@ try {
       assert.equal(await main.locator("section[aria-labelledby=manual]").isVisible(),false);
       await main.getByRole("button",{name:"Zurück zum Grundriss"}).click();
       assert.equal(await main.locator("#simulation").isVisible(),false);
-      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),6);
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),10);
       await page.close();
     }
   });
@@ -1656,12 +1678,12 @@ try {
       for(const tag of ["lightcadence-ha-panel","lightcadence-simulation-panel"]){const p=document.createElement(tag);p.hass=hass;document.body.append(p);}
     });
     const main=page.locator("lightcadence-ha-panel"),sim=page.locator("lightcadence-simulation-panel");
-    await main.getByText("Connected",{exact:true}).waitFor();await sim.getByText("Connected",{exact:true}).waitFor();
+    await main.getByText("Verbunden",{exact:true}).waitFor();await sim.getByText("Connected",{exact:true}).waitFor();
     assert.equal(await main.getByText("Virtual A",{exact:false}).count(),0);
     assert.equal(await sim.getByText("Physical A",{exact:false}).count(),0);
     await page.evaluate(()=>window.primaryOffline=true);
     await main.getByRole("button",{name:"Refresh",exact:true}).click();
-    await main.getByText("Disconnected",{exact:true}).waitFor();
+    await main.getByText("Nicht verbunden",{exact:true}).waitFor();
     await sim.getByText("Connected",{exact:true}).waitFor();
     const calls=await page.evaluate(()=>window.scopeCalls.filter(x=>x.type==="lightcadence/catalog"));
     assert.ok(calls.some(x=>x.workspace==="primary")&&calls.some(x=>x.workspace==="simulation"));

@@ -27,8 +27,17 @@ settled. Older library-v1.json remains byte-compatible. A failed result save
 does not mark the main library corrupt. History is loaded on demand, not on
 every refresh; explicit local export excludes device IDs and profile identities.
 Full historic import, calibrated transition attribution, complete localization,
-exact native HSV restoration, additional physical bindings and adapters remain
-open. No real device, HA
+additional physical bindings and adapters remain open.
+Color4 Chroma dual-mode original-state capture now accepts native HSV
+only when the correlated read supplies valid hue, saturation and brightness.
+Restore uses the published Yeelight LAN set_scene HSV class, with unchanged
+command reservation and independent mode/value/power readback. The existing
+binding-specific native HSV journal field preserves original integer values;
+RGB targets are not used to reconstruct them. No HSV streaming claim, no
+forced mode change, and no new hardware acceptance. Other profiles retain
+their existing admission rules. Protocol reference:
+https://www.yeelight.com/download/Yeelight_Inter-Operation_Spec.pdf
+(pages 6 and 14 as printed). No real device, HA
 installation or scene writes in development qualification.
 
 Prepare a complete local hardware development bundle using the existing

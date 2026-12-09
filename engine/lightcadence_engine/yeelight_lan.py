@@ -8,6 +8,7 @@ Default deployment remains preview-only.
 import asyncio
 from contextlib import asynccontextmanager, contextmanager
 from collections import deque
+from colorsys import hsv_to_rgb
 from dataclasses import dataclass, replace
 import json
 from math import isfinite
@@ -173,9 +174,36 @@ def _decode_ct(power, brightness, kelvin, profile):
     return DeviceState(power == "on", LightTarget(1, 1, 1, brightness / 100), kelvin)
 
 
+def _decode_hsv(power, brightness, hue, saturation):
+    """Preserve native integer H/S/brightness, not an RGB roundtrip.
+
+    The existing journal HSV string stores hue / per-mille saturation /
+    per-mille value. For this identity-bound Yeelight profile the latter
+    is the independent native brightness. The RGB target is only an
+    approximate display/render representation; the raw integer state is
+    the restoration authority. Tuya interpretation remains unchanged.
+    """
+    if (power not in ("on","off") or any(type(v) is not int for v in (brightness,hue,saturation))
+            or not 1<=brightness<=100 or not 0<=hue<=359 or not 0<=saturation<=100):
+        raise LanStateError("invalid native HSV state")
+    rgb = hsv_to_rgb(hue/360,saturation/100,1.)
+    native = f"{hue:04x}{saturation*10:04x}{brightness*10:04x}"
+    return DeviceState(power=="on",LightTarget(
+        *(linear_channel(round(v*255)) for v in rgb),brightness/100),native_hsv=native)
+
+
 def _state_parameters(state, profile):
     if not isinstance(state, DeviceState):
         raise ValueError("invalid device state")
+    if state.native_hsv is not None:
+        if not profile.yeelight_hsv_snapshot:
+            raise ValueError("native HSV state not enrolled")
+        hue,sat,bright = (int(state.native_hsv[i:i+4],16) for i in (0,4,8))
+        if sat%10 or bright%10:
+            raise ValueError("native HSV state not exactly representable")
+        if _decode_hsv("on" if state.power else "off",bright//10,hue,sat//10) != state:
+            raise ValueError("native HSV snapshot inconsistent")
+        return ["hsv",hue,sat//10,bright//10]
     if state.kelvin is None:
         if profile.white_kelvin is not None:
             raise ValueError("explicit CT state required")
@@ -190,7 +218,7 @@ def _state_parameters(state, profile):
 
 
 def _encode(state):
-    if not isinstance(state, DeviceState) or state.kelvin is not None:
+    if not isinstance(state, DeviceState) or state.kelvin is not None or state.native_hsv is not None:
         raise ValueError("invalid RGB state")
     t = state.target
     rgb = 0
@@ -274,11 +302,15 @@ class _Connection:
         properties = (["power", "bright", "rgb", "ct", "color_mode", "flowing", "music_on"]
                       if profile.dual_mode else
                       ["power", "bright", "ct", "color_mode", "flowing", "music_on"] if ct else _PROPERTIES)
+        if profile.yeelight_hsv_snapshot:
+            # One correlated read; no extra command or probe. RGB/CT may
+            # legitimately leave the HSV fields empty.
+            properties = properties + ["hue","sat"]
         result = await self.call("get_prop", properties)
         if len(result) != len(properties) or not all(isinstance(v, str) for v in result):
             raise LanStateError("incomplete LAN state")
         if profile.dual_mode:
-            power, bright, rgb, kelvin, mode, flowing, music = result
+            power, bright, rgb, kelvin, mode, flowing, music = result[:7]
             ct = mode == "2"
             color = kelvin if ct else rgb
         else:
@@ -294,7 +326,12 @@ class _Connection:
         if music == "1":
             raise LanStateError("native music mode active")
         if mode == "3":
-            raise LanStateError("native HSV state not supported")
+            if not profile.yeelight_hsv_snapshot:
+                raise LanStateError("native HSV state not supported")
+            hue,sat = result[7:]
+            if not all(re.fullmatch(r"[0-9]{1,3}",v) for v in (bright,hue,sat)):
+                raise LanStateError("invalid native HSV state")
+            return _decode_hsv(power,int(bright),int(hue),int(sat))
         if mode not in ("1","2"):
             raise LanStateError("unknown native color mode")
         if mode != ("2" if ct else "1"):
@@ -403,7 +440,7 @@ class YeelightLanStatePort:
         async with self._transaction(profile,1) as conn:
             state = await conn.state(profile)
         return Observation(profile.device_id, profile.ha_registry_id, profile.model,
-                           profile.firmware, "ct" if state.kelvin is not None else "rgb", state)
+                           profile.firmware, profile.snapshot_mode(state), state)
 
     async def power_off(self, profile, original):
         """Power only, conditional on the captured complete state; never set_scene."""
@@ -426,7 +463,8 @@ class YeelightLanStatePort:
             if not state.power and not current.power:
                 # Do not flash an already-off lamp to change hidden attributes.
                 return False
-            if state.power or current.target != state.target or current.kelvin != state.kelvin:
+            if (state.power or current.target != state.target or current.kelvin != state.kelvin
+                    or current.native_hsv != state.native_hsv):
                 # An OFF target can still require set_scene first. Guard the
                 # actual energizing command, not just the final power flag.
                 if params[0] == "ct" and self._ct_allowed is not None and not self._ct_allowed(profile.device_id, (params[1], params[2])):

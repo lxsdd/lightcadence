@@ -37,6 +37,7 @@ class AdmissionFailureDetails:
         "native flow mode active": "external_flow_active",
         "native music mode active": "external_music_active",
         "native HSV state not supported": "native_hsv_unsupported",
+        "invalid native HSV state": "native_hsv_invalid",
         "unknown native color mode": "unknown_native_color_mode",
         "native color mode not enrolled": "native_color_mode_not_enrolled",
         "incomplete LAN state": "incomplete_state",
@@ -97,6 +98,20 @@ class ChromaProfile:
     def dual_mode(self):
         return self.white_kelvin is None and self.ct_min_kelvin is not None
 
+    @property
+    def yeelight_hsv_snapshot(self):
+        # Narrow to the already enrolled Color4 Chroma profiles. This is
+        # original-state fidelity, not a new Chroma HSV streaming capability.
+        return self.model == "color4" and self.transport == "chroma_v2" and self.dual_mode
+
+    def snapshot_mode(self, state):
+        if state.kelvin is not None:
+            return "ct"
+        if self.yeelight_hsv_snapshot and state.native_hsv is not None:
+            return "hsv"
+        # Tuya retains its existing rgb observation contract.
+        return "rgb"
+
 
 @dataclass(frozen=True, slots=True)
 class Observation:
@@ -138,7 +153,7 @@ class ProfiledChroma:
                 or (value.device_id, value.ha_registry_id, value.model, value.firmware)
                 != (p.device_id, p.ha_registry_id, p.model, p.firmware)
                 or not isinstance(value.state, DeviceState)
-                or value.mode != ("ct" if value.state.kelvin is not None else "rgb")
+                or value.mode != p.snapshot_mode(value.state)
                 or not self.supports_state(value.state)):
             raise SessionError("state identity or supported complete snapshot unavailable")
         return value.state
@@ -148,7 +163,16 @@ class ProfiledChroma:
         if p.transport == "tuya_v35":
             return state.kelvin is None
         if state.native_hsv is not None:
-            return False
+            if not p.yeelight_hsv_snapshot:
+                return False
+            # Validate the canonical stored native state before admitting an
+            # injected snapshot or accepting a recovery/manual target.
+            from .yeelight_lan import _state_parameters
+            try:
+                _state_parameters(state,p)
+            except (ValueError,OSError):
+                return False
+            return True
         if state.kelvin is None:
             return p.white_kelvin is None
         return (p.ct_min_kelvin is not None
@@ -315,7 +339,7 @@ class PhysicalSessions:
                 else:
                     rows.append({"device_id":d,"phase":"state_read","reason":"snapshot_readable",
                                  "power":original.power,
-                                 "mode":"ct" if original.kelvin is not None else "rgb"})
+                                 "mode":adapter.profile.snapshot_mode(original)})
             return rows
         finally:
             self._reserved.difference_update(selected)

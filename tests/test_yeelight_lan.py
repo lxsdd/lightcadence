@@ -20,7 +20,7 @@ class Discovery(asyncio.DatagramProtocol):
     def datagram_received(self, data, addr):
         f = self.fixture
         f.probes.append(data)
-        headers = ["HTTP/1.1 200 OK", f"id: {f.lan_id}", "model: synthetic",
+        headers = ["HTTP/1.1 200 OK", f"id: {f.lan_id}", f"model: {f.model}",
                    "fw_ver: 1", f"Location: yeelight://127.0.0.1:{f.tcp_port}",
                    "support: get_prop set_scene set_power set_ct_abx"]
         if f.duplicate:
@@ -35,6 +35,10 @@ class Discovery(asyncio.DatagramProtocol):
 class LanTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.lan_id = "0x1234"
+        self.model = "synthetic"
+        self.hue = "214"
+        self.saturation = "73"
+        self.wrong_hsv_readback = False
         self.duplicate = False
         self.alternate_reply = False
         self.foreign_reply = False
@@ -93,18 +97,27 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
                     response = {"id": rid, "error": {"code": -1, "message": "client quota exceeded"}}
                 elif method == "get_prop":
                     values = self.properties.copy()
-                    if obj["params"] == ["power", "bright", "rgb", "ct", "color_mode", "flowing", "music_on"]:
+                    dual=["power","bright","rgb","ct","color_mode","flowing","music_on"]
+                    if obj["params"] in (dual,dual+["hue","sat"]):
                         power, bright, color, mode, flowing, music = values
                         values = [power, bright, color if mode == "1" else "",
                                   color if mode == "2" else "", mode, flowing, music]
+                        if obj["params"][-2:]==["hue","sat"]:
+                            values += [self.hue,self.saturation] if mode=="3" else ["",""]
                     response = {"id": rid, "result": values}
                 elif self.reject:
                     response = {"id": rid, "error": {"code": -1}}
                 else:
                     if self.apply:
                         if method == "set_scene":
-                            kind, color, bright = obj["params"]
-                            self.properties[:4] = ["on", str(bright), str(color), "2" if kind == "ct" else "1"]
+                            if obj["params"][0]=="hsv":
+                                _,hue,sat,bright=obj["params"]
+                                self.hue=str((hue+1)%360 if self.wrong_hsv_readback else hue)
+                                self.saturation=str(sat)
+                                self.properties[:4]=["on",str(bright),"","3"]
+                            else:
+                                kind, color, bright = obj["params"]
+                                self.properties[:4] = ["on", str(bright), str(color), "2" if kind == "ct" else "1"]
                         elif method == "set_power":
                             self.properties[0] = obj["params"][0]
                     response = {"id": rid, "result": ["ok"]}
@@ -132,6 +145,104 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
                           1., self.tcp_port, "yeelight_tcp", None, 2700, 6500)
         return LanBinding(p, self.lan_id, self.tcp_port,
                           self.discovery.get_extra_info("sockname")[1])
+
+    def color4_binding(self):
+        from dataclasses import replace
+        self.model="color4"
+        return replace(self.binding,profile=replace(self.profile,model="color4",
+                                                   ct_min_kelvin=1700,ct_max_kelvin=6500))
+
+    async def test_color4_hsv_original_exact_mode_and_power_restore(self):
+        from tempfile import TemporaryDirectory
+        from engine.lightcadence_engine.recovery import RecoveryJournal
+        from engine.lightcadence_engine.yeelight_lan import _decode_hsv,_state_parameters
+        binding=self.color4_binding()
+        for power,hue,sat in (("on",214,73),("off",359,0)):
+            self.properties=[power,"60","","3","0","0"]
+            self.hue,self.saturation=str(hue),str(sat)
+            with TemporaryDirectory() as directory:
+                journal=RecoveryJournal(directory,{"test":"synthetic-bound-color4"})
+                runtime=compose_lan_candidate([binding],enabled=True,timeout=.5,journal=journal)
+                try:
+                    original=_decode_hsv(power,60,hue,sat)
+                    before=len(self.commands)
+                    check=await runtime.command({"op":"admission_review","devices":["test"]})
+                    self.assertEqual(check["admission_review"]["devices"],[
+                        {"device_id":"test","phase":"state_read","reason":"snapshot_readable",
+                         "power":power=="on","mode":"hsv"}])
+                    self.assertEqual(len(self.commands),before+1)
+                    self.assertEqual(self.commands[-1][1][-2:],["hue","sat"])
+                    start=await runtime.command({"op":"start","request_id":"hsv",
+                         "zone_id":"zone","devices":["test"],
+                         "effect":{"kind":"static","color":[1,1,1],"brightness":.6}})
+                    await runtime.physical.output.drain()
+                    self.assertEqual(journal.records["test"]["original"]["native_hsv"],original.native_hsv)
+                    self.assertEqual(RecoveryJournal.read_records(journal.path)["test"]["original"]["native_hsv"],original.native_hsv)
+                    # Simulate the output changing the lamp's native mode.
+                    self.properties=["on","60","16777215","1","0","0"]
+                    sid=start["sessions"][0]
+                    before=len(self.commands)
+                    stopped=await runtime.command({"op":"stop","session_id":sid["id"],"revision":sid["revision"]})
+                    self.assertEqual(stopped["sessions"][0]["phase"],"stopped")
+                    commands=self.commands[before:]
+                    expected=[("set_scene",["hsv",hue,sat,60])]
+                    if power=="off":
+                        expected.append(("set_power",["off","sudden",0]))
+                    self.assertEqual([x for x in commands if x[0]!="get_prop"],expected)
+                    self.assertLessEqual(len(commands),5)
+                    self.assertEqual((self.properties[0],self.properties[3],self.hue,self.saturation),
+                                     (power,"3",str(hue),str(sat)))
+                    self.assertEqual(journal.records,{})
+                    self.assertEqual(_state_parameters(original,binding.profile),["hsv",hue,sat,60])
+                finally:
+                    await runtime.close()
+
+    async def test_color4_hsv_wrong_native_hue_does_not_confirm_white_restore(self):
+        binding=self.color4_binding()
+        self.properties=["on","60","","3","0","0"]
+        self.hue,self.saturation="359","0"
+        runtime=compose_lan_candidate([binding],enabled=True,timeout=.5)
+        try:
+            result=await runtime.command({"op":"start","request_id":"hsv","zone_id":"zone",
+                         "devices":["test"],"effect":{"kind":"static","color":[1,1,1],"brightness":.6}})
+            await runtime.physical.output.drain()
+            self.properties=["on","60","16777215","1","0","0"]
+            self.wrong_hsv_readback=True
+            sid=result["sessions"][0]
+            pending=await runtime.command({"op":"stop","session_id":sid["id"],"revision":sid["revision"]})
+            self.assertEqual(pending["sessions"][0]["phase"],"stopping")
+            self.assertEqual(runtime.manager.owner("test"),sid["id"])
+            self.assertEqual(self.hue,"0")
+            self.wrong_hsv_readback=False
+            stopped=await runtime.command({"op":"stop","session_id":sid["id"],"revision":pending["sessions"][0]["revision"]})
+            self.assertEqual(stopped["sessions"][0]["phase"],"stopped")
+            self.assertEqual(self.hue,"359")
+        finally:
+            await runtime.close()
+
+    async def test_color4_invalid_hsv_and_external_mode_never_acquire(self):
+        binding=self.color4_binding()
+        runtime=compose_lan_candidate([binding],enabled=True,timeout=.5)
+        try:
+            for h,sat,flow,music,reason in (
+                ("360","73","0","0","native_hsv_invalid"),
+                ("214","101","0","0","native_hsv_invalid"),
+                ("","73","0","0","native_hsv_invalid"),
+                ("214","73","1","0","external_flow_active"),
+                ("214","73","0","1","external_music_active")):
+                self.properties=["off","60","","3",flow,music]
+                self.hue,self.saturation=h,sat
+                before=len(self.commands)
+                with self.assertRaises(LanStateError) as caught:
+                    await runtime.command({"op":"start","request_id":"bad","zone_id":"zone",
+                         "devices":["test"],"effect":{"kind":"static","color":[1,0,0]}})
+                self.assertEqual(caught.exception.admission_details.failures,
+                    ({"device_id":"test","phase":"state_read","reason":reason},))
+                self.assertEqual(len(self.commands),before+1)
+                self.assertEqual(runtime.manager.snapshots(),())
+                self.assertEqual(self.chroma_messages,[])
+        finally:
+            await runtime.close()
 
     async def test_dual_mode_rgb_show_restores_native_ct_and_off(self):
         from engine.lightcadence_engine.sessions import DeviceState

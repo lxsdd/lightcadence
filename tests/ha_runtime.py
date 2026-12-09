@@ -622,7 +622,8 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
                 return await original_read(profile)
             authority.read = refused_read
             try:
-                refused = await command(ws, 95, "lightcadence/physical", entry_id=entry_id, payload=start)
+                async with await auth(session, admin) as refusal_ws:
+                    refused = await command(refusal_ws, 1, "lightcadence/physical", entry_id=entry_id, payload=start)
                 assert not refused["success"] and refused["error"]["code"] == "admission_refused", refused
                 assert json.loads(refused["error"]["message"]) == {"admission_failures": [
                     {"participant": 1, "phase": "state_read", "reason": "native_quota_rejected"}]}, refused

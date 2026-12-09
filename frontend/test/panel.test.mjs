@@ -779,13 +779,13 @@ try {
       await customElements.whenDefined("lightcadence-panel");
       const panel=document.querySelector("lightcadence-panel");
       const binding={model:"synthetic",firmware:"1",transport:"chroma_v2"};
-      const state={schema_version:1,instance_id:"calibration",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a","b"],sessions:[],targets:{},calibration_bindings:{a:{...binding,transport:"yeelight_tcp"},b:binding},library:{revision:0,zones:[],scenes:[],calibrations:[],calibration_drafts:[],persistent:true,fault:false}};
+      const state={schema_version:1,instance_id:"calibration",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a","b","c"],sessions:[],targets:{},calibration_bindings:{a:{...binding,transport:"yeelight_tcp"},b:binding,c:binding},library:{revision:0,zones:[],scenes:[],calibrations:[],calibration_drafts:[],persistent:true,fault:false}};
       window.calibrationCalls=[];window.calibrationState=state;state.transport_status={};
       const coverageRow={profile:null,related:false,rgb_capable:true,native_white:false,rgb_anchors:0,brightness_anchors:0,white_goals_kelvin:[],missing_rgb_goals:[[255,255,255]],missing_brightness_pct:[25,50,75],model_exclusions:0,device_exclusions:0,compatible_drafts:0,incompatible_drafts:0};
-      state.calibration_coverage={revision:0,fault:false,devices:{a:{...coverageRow,native_white:true},b:coverageRow},unmatched_profiles:[],missing_device_drafts:0};
+      state.calibration_coverage={revision:0,fault:false,devices:{a:{...coverageRow,native_white:true},b:coverageRow,c:coverageRow},unmatched_profiles:[],missing_device_drafts:0};
       const linear=v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;};
       panel.hass={callWS:async msg=>{
-        if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["entry"],physical_output_enabled:true,lights:["a","b"].map(id=>({id,name:"Lamp "+id,entity_id:"light."+id,available:true,area_id:null,...(id==="a"?{transport:{kind:"yeelight_tcp",ct_min_kelvin:2700,ct_max_kelvin:6500}}:{})}))};
+        if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["entry"],physical_output_enabled:true,lights:["a","b","c"].map(id=>({id,name:"Lamp "+id,entity_id:"light."+id,available:true,area_id:null,...(id==="a"?{transport:{kind:"yeelight_tcp",ct_min_kelvin:2700,ct_max_kelvin:6500}}:{})}))};
         if(msg.payload){const p=msg.payload;window.calibrationCalls.push(structuredClone(p));
           if(p.op==="calibration_start")state.sessions=[{id:"compare",zone_id:"Calibration comparison",phase:"running",revision:1,generation:1,devices:p.devices,effect:{kind:"static"},comparison:{reference:p.reference,targets:{}}}];
           if(p.op==="calibration_adjust"){state.sessions[0].revision++;state.sessions[0].generation++;}
@@ -800,7 +800,7 @@ try {
     });
     await page.getByText("Connected",{exact:true}).waitFor();
     await page.getByRole("button",{name:"Open calibration assistant"}).click();
-    await page.getByText("Calibration coverage · 0 individual · 0 model · 2 no profile",{exact:true}).click();
+    await page.getByText("Calibration coverage · 0 individual · 0 model · 3 no profile",{exact:true}).click();
     await page.getByText("No matching active profile",{exact:true}).first().waitFor();
     assert.equal(await page.evaluate(()=>window.calibrationCalls.length),0);
     await page.getByLabel("Calibration reference",{exact:true}).selectOption("a");
@@ -903,6 +903,16 @@ try {
     assert.equal(await page.evaluate(()=>window.calibrationCalls.length),beforeGuide+1);
     await page.getByRole("button",{name:"Stop show",exact:true}).click();
     await page.getByText("No active shows.",{exact:false}).waitFor();
+    const beforeReferenceChange=await page.evaluate(()=>window.calibrationCalls.length);
+    await page.getByLabel("Profile name",{exact:true}).fill("Reference-bound correction");
+    await page.getByLabel("Calibration reference",{exact:true}).selectOption("c");
+    await page.getByText("Reference changed — existing measurements belong to the previous reference.",{exact:false}).waitFor();
+    assert.equal(await page.getByRole("button",{name:"Save calibration profile",exact:true}).isDisabled(),true);
+    assert.equal(await page.getByRole("button",{name:"Record colour point",exact:true}).isDisabled(),true);
+    await page.getByLabel("Calibration reference",{exact:true}).selectOption("a");
+    await page.getByText("Reference changed — existing measurements belong to the previous reference.",{exact:false}).waitFor({state:"detached"});
+    assert.equal(await page.getByRole("button",{name:"Save calibration profile",exact:true}).isDisabled(),false);
+    assert.equal(await page.evaluate(()=>window.calibrationCalls.length),beforeReferenceChange);
     await page.getByLabel("Native Kelvin comparison",{exact:true}).check();
     await page.getByLabel("Calibration reference",{exact:true}).selectOption("a");
     const beforeWhiteGuide=await page.evaluate(()=>window.calibrationCalls.length);
@@ -928,6 +938,14 @@ try {
     assert.equal(await page.getByLabel("Calibration goal Kelvin",{exact:true}).inputValue(),"4600");
     assert.equal(await page.getByLabel("Profile name",{exact:true}).inputValue(),"Incomplete warm profile");
     await page.getByText("Colour anchors: 1; brightness anchors: 0; white anchors: 0",{exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>window.calibrationCalls.length),afterSave);
+    await page.getByLabel("Native Kelvin comparison",{exact:true}).uncheck();
+    await page.getByLabel("Calibration reference",{exact:true}).selectOption("c");
+    await page.getByText("Reference changed — existing measurements belong to the previous reference.",{exact:false}).waitFor();
+    assert.equal(await page.getByRole("button",{name:"Save inactive draft",exact:true}).isDisabled(),true);
+    assert.equal(await page.getByRole("button",{name:"Save calibration profile",exact:true}).isDisabled(),true);
+    await page.getByLabel("Native Kelvin comparison",{exact:true}).check();
+    await page.getByLabel("Calibration reference",{exact:true}).selectOption("a");
     assert.equal(await page.evaluate(()=>window.calibrationCalls.length),afterSave);
     await page.getByRole("button",{name:"Save inactive draft",exact:true}).click();
     await page.getByText("Library updated — no lamp commands sent",{exact:true}).waitFor();
@@ -1516,6 +1534,7 @@ try {
           if(msg.workspace==="simulation")throw new Error("No simulation configured");
           if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["primary"],physical_output_enabled:true,lights:[lamp,other],spatial_lights:[lamp,other,missing]};
           if(msg.payload?.op==="manual_set")return {...s,manual_result:"confirmed"};
+          if(msg.payload?.op==="calibration_start"){const p=msg.payload;const toLinear=v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;};s.sessions=[{id:"comparison",zone_id:"Calibration comparison",phase:"running",revision:1,generation:1,devices:p.devices,effect:{kind:"static"},comparison:{reference:p.reference,targets:Object.fromEntries(Object.entries(p.targets).map(([id,t])=>[id,{red:toLinear(t.rgb[0]),green:toLinear(t.rgb[1]),blue:toLinear(t.rgb[2]),brightness:t.brightness}]))}}];s.transport_status=Object.fromEntries(p.devices.map(id=>[id,{session_id:"comparison",generation:1,outcome:"submitted_unverified"}]));}
           if(msg.payload?.op==="scene_start"){const p=msg.payload;if(window.focusStartUncertain)throw {code:"engine_error"};const scene=s.library.scenes.find(r=>r.id===p.scene_id);s.sessions=[{id:"played",zone_id:scene.zone_id,phase:"running",revision:1,generation:1,devices:p.devices,effect:scene.effect,scene_origin:{scene_id:scene.id,scene_revision:scene.revision,scene_name:scene.name}}];}
           if(msg.payload?.op==="stop")s.sessions=[];
           return structuredClone(s);
@@ -1587,6 +1606,22 @@ try {
       await main.getByLabel("Referenzleuchte",{exact:true}).selectOption("a");
       assert.equal(await main.getByRole("button",{name:"Vergleich starten",exact:true}).isDisabled(),true);
       await main.getByText("Wähle zwei Leuchten aus.",{exact:true}).waitFor();
+      const cal=main.locator("lightcadence-calibration");
+      await cal.getByLabel("Vergleichsleuchte",{exact:true}).selectOption("b");
+      await cal.getByRole("button",{name:"Warmes Licht",exact:true}).click();
+      await cal.getByText("Vorbereitet: Warmes Licht.",{exact:false}).waitFor();
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),4);
+      assert.equal(await cal.getByRole("button",{name:"Farbpunkt festhalten"}).isDisabled(),true);
+      await cal.getByRole("button",{name:"Vergleich starten",exact:true}).click();
+      await cal.getByText("Ausgabe gesendet – beide Leuchten visuell prüfen, erst dann Messpunkt festhalten.",{exact:true}).waitFor();
+      assert.equal(await cal.getByRole("button",{name:"Helligkeitspunkt festhalten"}).isDisabled(),true);
+      await cal.getByRole("button",{name:"Farbpunkt festhalten"}).click();
+      assert.equal(await cal.getByRole("button",{name:"Kalibrierungsprofil speichern / aktivieren"}).isDisabled(),true);
+      await cal.getByRole("button",{name:"Vergleich beenden und Licht wiederherstellen"}).click();
+      await cal.getByRole("button",{name:"Vergleich starten",exact:true}).waitFor();
+      assert.equal(await cal.getByLabel("Vergleichsleuchte",{exact:true}).isDisabled(),true);
+      assert.equal(await cal.getByRole("button",{name:"Kalibrierungsprofil speichern / aktivieren"}).isDisabled(),false);
+      assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-2).map(x=>x.payload.op)),["calibration_start","stop"]);
       assert.equal(await main.locator("section[aria-labelledby=manual]").isVisible(),false);
       await nav.getByRole("button",{name:"Grundriss",exact:false}).click();
       assert.equal(await page.evaluate(()=>window.focusCalls.some(x=>x.workspace==="simulation")),false);
@@ -1595,7 +1630,7 @@ try {
       assert.equal(await main.locator("section[aria-labelledby=manual]").isVisible(),false);
       await main.getByRole("button",{name:"Zurück zum Grundriss"}).click();
       assert.equal(await main.locator("#simulation").isVisible(),false);
-      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),4);
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),6);
       await page.close();
     }
   });

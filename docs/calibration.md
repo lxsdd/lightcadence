@@ -444,3 +444,39 @@ optical acceptance; independent second review remains open.
 CI repair 48045279594: 25/26 browser cases passed; new scene-goal fixture
 omitted required hardware_qualified:false, correctly rejected by original
 panel API admission. Correct fixture only; preserve all assertions and gates.
+
+
+## Reference-bound measurement editing
+
+Newly recorded pair measurements retain the selected reference registry ID and
+its current model/firmware/transport binding in the editor. Reopened inactive
+checkpoints use their saved reference binding. Switching to another reference,
+or changing the reference binding, blocks recording and both active-profile
+and checkpoint saves while measured anchors remain. Selecting the original
+matching reference restores editing; anchors are not silently discarded.
+Explicit new profile/device selection resets the editing fence. Legacy active
+profiles do not store reference provenance, so loading one cannot attest the
+reference used for its historical anchors; new recordings establish the local
+fence only. This is an editor guard, not a new persistent active-profile schema
+or optical measurement. No device I/O, automatic comparison, scene write or
+change to the restore path is introduced.
+
+## Guided primary HA calibration
+
+In the primary German workspace, the original calibration assistant now
+exposes the comparison sequence and proposed anchors directly, not behind
+an expert disclosure. Steps stage form values only; no automatic sweep or
+transport command. A staged anchor identifies its type and enables only its
+matching record action while that goal and level remain selected. Recording
+still requires matching current-generation transport submission and a human
+visual check. The same page exposes an explicit revisioned Stop for the
+selected comparison and a retry for an unfinished restore. Active-profile
+save in this workspace waits until that pair's session is stopped; an inactive
+checkpoint remains available. Changing the comparison device via the pair
+selector with anchors requires an explicit discard action; saved data is not
+deleted. Existing model/profile operations remain in the original assistant.
+The original standalone tests retain the previous manual workflow. Reference
+binding is local editor/checkpoint provenance, not retroactive proof of older
+active profiles. No native mode expansion, new light commands, inferred
+Tuya parameters, calibration measurements, or scene writes. Actual UI visual
+acceptance and optical calibration remain separate.

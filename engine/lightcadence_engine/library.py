@@ -242,7 +242,48 @@ class ProjectLibrary:
             self._save(doc)
         self.data = doc
 
-    def _save(self, doc):
+    def save_test_result(self, result):
+        # Same owner-local library lock and atomic fsync path, but no
+        # schema change to library-v1.json; older engines ignore these files.
+        if self.directory is None or self.lock is None or self.fault:
+            raise OSError("persistent library required")
+        if (not isinstance(result,dict) or result.get("hardware_qualified") is not False
+                or result.get("schema_version")!=1 or str(UUID(result["id"]))!=result["id"]):
+            raise ValueError("invalid test result")
+        path = self.directory / ("test-result-"+result["id"]+".json")
+        if path.is_symlink() or path.exists():
+            if self.read_test_result(result["id"])!=result:
+                raise ValueError("saved result is immutable")
+            return
+        self._save(result,destination=path,mark_fault=False)
+
+    def read_test_result(self, key):
+        if self.directory is None or str(UUID(key))!=key:
+            raise ValueError("invalid test result identity")
+        path = self.directory / ("test-result-"+key+".json")
+        if path.is_symlink() or not path.is_file() or path.stat().st_size>16*1024*1024:
+            raise ValueError("test result unavailable")
+        result=json.loads(path.read_text(encoding="utf-8"),object_pairs_hook=_unique_pairs)
+        if (not isinstance(result,dict) or result.get("id")!=key
+                or result.get("schema_version")!=1 or result.get("hardware_qualified") is not False):
+            raise ValueError("invalid saved test result")
+        return result
+
+    def test_history(self):
+        rows=[]
+        invalid=0
+        if self.directory is not None:
+            for path in sorted(self.directory.glob("test-result-*.json")):
+                try:
+                    row=self.read_test_result(path.name[12:-5])
+                    rows.append({k:row[k] for k in ("id","requested_fps","duration_seconds",
+                        "active_seconds","stop_reason","measurement_complete","cadence_assessable",
+                        "restore_confirmed_by_engine","participants","visual")})
+                except (ValueError,KeyError,OSError,TypeError):
+                    invalid+=1
+        return {"persistent":self.directory is not None,"results":rows,"invalid_count":invalid}
+
+    def _save(self, doc, *, destination=None, mark_fault=True):
         temp = None
         try:
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.directory, prefix=".library-", delete=False) as f:
@@ -250,14 +291,15 @@ class ProjectLibrary:
                 json.dump(doc, f, allow_nan=False, separators=(",", ":"))
                 f.flush()
                 os.fsync(f.fileno())
-            os.replace(temp, self.path)
+            os.replace(temp, self.path if destination is None else destination)
             fd = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY)
             try:
                 os.fsync(fd)
             finally:
                 os.close(fd)
         except BaseException:
-            self.fault = True
+            if mark_fault:
+                self.fault = True
             raise
         finally:
             if temp is not None:

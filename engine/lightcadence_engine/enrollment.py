@@ -13,6 +13,7 @@ from time import monotonic
 from typing import Protocol
 
 from .chroma import ChromaV2Adapter
+from .trial_trace import TrialTrace
 from .effects import Effect, EffectKind, LightTarget, PowerOffTarget
 from .output import DeviceOutput, OutputCoordinator
 from .sessions import Conflict, DeviceState, SessionError, SessionManager, StopPolicy, TimelineStart, Phase, ordered_positions
@@ -254,6 +255,9 @@ class PhysicalSessions:
         self._trial_previous = {}
         self.trial_rates = {}
         self._trial_evidence = {}
+        self._trial_traces = {}
+        self._trial_results = {}
+        self.output.submission_observer = self._record_trial_submission
         self.white_preflight = None
         self.effect_preflight = None
         self.state_allowed = None
@@ -315,6 +319,45 @@ class PhysicalSessions:
             return rows
         finally:
             self._reserved.difference_update(selected)
+
+    def _record_trial_submission(self, frame, started):
+        trace = self._trial_traces.get(frame.session_id)
+        if trace is None:
+            return
+        transport = self._adapters[frame.device_id].transport
+        try:
+            trace.record(frame,started,getattr(transport,"last_wire",None),
+                         getattr(transport,"last_renewal",None))
+        except (ValueError,TypeError,KeyError,AttributeError,OverflowError):
+            # Diagnostics must not interrupt or retry the actual submission.
+            trace.invalid = True
+
+    def bind_trial_provenance(self, session_id, provenance):
+        trace = self._trial_traces.get(session_id)
+        if trace is not None and trace.provenance is None:
+            trace.provenance = provenance
+
+    def _finish_trial(self, session):
+        if session.phase is not Phase.STOPPED:
+            return
+        trace = self._trial_traces.pop(session.id,None)
+        if trace is None:
+            return
+        if self._trial_evidence[session.id]["stop_reason"] is None:
+            self.note_trial_stop(session.id,self.output.clock(),"detached")
+        self._trial_results[session.id] = trace.report(
+            session,self._trial_evidence[session.id],self.output.metrics())
+        # Keep a bounded diagnostic working set, not a limit on product
+        # sessions. Explicit saved results remain in the existing library.
+        while len(self._trial_results)>8:
+            del self._trial_results[next(iter(self._trial_results))]
+
+    def trial_result(self, session_id):
+        from copy import deepcopy
+        result = self._trial_results.get(session_id)
+        if result is None:
+            raise SessionError("completed test evidence unavailable")
+        return deepcopy(result)
 
     def trial_evidence(self):
         return {sid:{**row,"positions":dict(row["positions"])}
@@ -476,6 +519,8 @@ class PhysicalSessions:
                 self._trial_evidence[session.id] = {
                     "positions": dict(coordinates) if coordinates is not None else ordered_positions(selected),
                     "stop_reason": None, "active_seconds": None}
+                self._trial_traces[session.id] = TrialTrace(session,trial_fps,
+                    self._trial_evidence[session.id]["positions"],self.output.metrics())
             self._requests[request_id] = (fingerprint, session.id)
             return session
         except BaseException:
@@ -608,11 +653,14 @@ class PhysicalSessions:
 
     def tick(self):
         for session in self.manager.snapshots():
+            self._finish_trial(session)
             self.manager.render(session.id)
         self.output.pump()
 
     async def detach(self, session_id, revision, device_id):
-        return await self.output.detach(session_id, revision, device_id)
+        session = await self.output.detach(session_id, revision, device_id)
+        self._finish_trial(session)
+        return session
 
     async def stop(self, session_id, revision):
         if session_id in self.trial_rates:
@@ -620,4 +668,6 @@ class PhysicalSessions:
             if (current.phase is Phase.RUNNING and type(revision) is int
                     and current.revision == revision):
                 self.note_trial_stop(session_id, self.output.clock(), "manual")
-        return await self.output.stop(session_id, revision)
+        session = await self.output.stop(session_id, revision)
+        self._finish_trial(session)
+        return session

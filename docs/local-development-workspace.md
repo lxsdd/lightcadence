@@ -16,12 +16,19 @@ uses the existing admission_review, not an extra probe on every refresh.
 No automatic sweep or re-execution of historical results. The fixed
 bounded Color4 comparison cases do not constrain ordinary product shows.
 
-The session overview and explicit browser JSON download are deliberately
-limited to lifecycle evidence; they do not prove optical quality, full
-transport timing, durable test history or actual calibrated wire values.
-Full LC-01/02 telemetry and persistent case-linked visual receipts,
-complete localization, exact native HSV restoration, additional
-physical bindings and adapters remain open. No real device, HA
+The original output coordinator records test-only send start, sequence,
+target time and the actual encoded Chroma RGB/brightness integers, with
+observed successful renewal markers. Per-device count, gap distribution and
+shared sequence offsets distinguish cadence evidence from lifecycle evidence.
+No optical claim. Eight unsaved completed measurements are retained in RAM;
+explicit Save writes one immutable test-result UUID file under the existing
+persistent library lock using its atomic write path, only while sessions are
+settled. Older library-v1.json remains byte-compatible. A failed result save
+does not mark the main library corrupt. History is loaded on demand, not on
+every refresh; explicit local export excludes device IDs and profile identities.
+Full historic import, calibrated transition attribution, complete localization,
+exact native HSV restoration, additional physical bindings and adapters remain
+open. No real device, HA
 installation or scene writes in development qualification.
 
 Prepare a complete local hardware development bundle using the existing

@@ -170,6 +170,36 @@ class PhysicalApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertAlmostEqual(result["mean_submitted_fps"],1/24.02)
             self.assertEqual(result["stop_reason"],"auto_end")
             self.assertEqual(self.authority.value,ORIGINAL)
+            status,state=await post({"op":"trial_review","session_id":sid})
+            self.assertEqual(status,200)
+            measured=state["trial_result"]
+            self.assertTrue(measured["measurement_complete"])
+            self.assertFalse(measured["cadence_assessable"])
+            self.assertEqual(measured["devices"]["lamp"]["captured"],1)
+            self.assertEqual(measured["devices"]["lamp"]["frames"][0]["rgb"],msg["params"][1])
+            self.assertEqual(measured["devices"]["lamp"]["frames"][0]["brightness_pct"],msg["params"][2])
+            self.assertTrue(measured["devices"]["lamp"]["wire_values_complete"])
+            self.assertIsNone(measured["devices"]["lamp"]["max_gap_ms"])
+            from tempfile import TemporaryDirectory
+            from pathlib import Path
+            from engine.lightcadence_engine.library import ProjectLibrary
+            with TemporaryDirectory() as directory:
+                runtime.library.close()
+                runtime.library=ProjectLibrary(directory)
+                code,saved=await post({"op":"trial_save","session_id":sid,"rating":"dropout","note":"synthetic","visual_restore":True})
+                self.assertEqual(code,200)
+                self.assertEqual(saved["trial_result"]["visual"]["rating"],"dropout")
+                self.assertFalse((Path(directory)/"library-v1.json").exists())
+                runtime.library.close()
+                runtime.library=ProjectLibrary(directory)
+                code,history=await post({"op":"trial_history"})
+                self.assertEqual(code,200)
+                self.assertEqual(history["test_history"]["results"][0]["id"],sid)
+                code,reopened=await post({"op":"trial_saved_read","session_id":sid})
+                self.assertEqual(code,200)
+                self.assertEqual(reopened["trial_result"],saved["trial_result"])
+                runtime.library.close()
+                runtime.library=ProjectLibrary()
 
     async def test_admission_review_http_is_read_only(self):
         status,body = await self.request({"op":"admission_review","devices":["lamp"]})

@@ -86,6 +86,8 @@ class ChromaV2Adapter:
         self._expires = 0.0
         self._id = 0
         self._busy = False
+        self.last_wire = None
+        self.last_renewal = None
 
     @property
     def ready(self):
@@ -98,6 +100,7 @@ class ChromaV2Adapter:
     def close(self):
         self._token = None
         self._expires = 0.0
+        self.last_wire = self.last_renewal = None
         sock, self._socket = self._socket, None
         if sock is not None:
             sock.close()
@@ -205,6 +208,7 @@ class ChromaV2Adapter:
             if self.clock() >= previous_expiry:
                 raise ChromaError("renewal response arrived after previous validity window")
             self._expires = sent_at + 10
+            self.last_renewal = (sent_at,self.clock())
         except BaseException:
             self.close()
             raise
@@ -246,7 +250,10 @@ class ChromaV2Adapter:
             raise ChromaError("session not ready or expired")
         # No await between readiness check and submission. Never enqueue a
         # retry or automatically reacquire from a stale render frame.
-        self._send("set_scene", scene_parameters(frame.target), self._token)
+        params = scene_parameters(frame.target)
+        self._send("set_scene", params, self._token)
+        # Reuse the actual encoded integers; do not quantize a second time.
+        self.last_wire = (frame.session_id,frame.generation,frame.sequence,params[1],params[2])
 
     async def apply_stop(self, intent: StopIntent) -> bool:
         # RGB transport submission alone cannot confirm an original device

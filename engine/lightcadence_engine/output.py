@@ -145,6 +145,7 @@ class OutputCoordinator:
         self.status: dict[str, OutputStatus] = {}
         self._metrics = {device: TransportMetrics() for device in self.devices}
         self.frame_allowed = None
+        self.submission_observer = None
 
     def metrics(self):
         """Bounded process-local transport counters, not optical feedback."""
@@ -295,6 +296,8 @@ class OutputCoordinator:
                     outcome = "submitted_unverified"
             # An old completed send must not become current-session telemetry.
             if self.manager.running_output_epoch(device) == (frame.session_id, frame.generation):
+                if outcome == "submitted_unverified" and self.submission_observer is not None:
+                    self.submission_observer(frame,started)
                 self.status[device] = OutputStatus(
                     frame.session_id, frame.generation, outcome, frame.sequence)
 

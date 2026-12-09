@@ -971,6 +971,29 @@ class PhysicalRuntime(PreviewRuntime):
     async def command(self, body):
         if self._closing:
             raise ValueError("runtime closing")
+        if isinstance(body,dict) and body.get("op") in ("trial_review","trial_save","trial_history","trial_saved_read"):
+            op=body["op"]
+            if op=="trial_history":
+                fields(body,("op",))
+                return {**self.state(),"test_history":self.library.test_history()}
+            if op=="trial_saved_read":
+                fields(body,("op","session_id"))
+                return {**self.state(),"trial_result":self.library.read_test_result(identity(body["session_id"]))}
+            fields(body,("op","session_id") if op=="trial_review" else
+                   ("op","session_id","rating","note","visual_restore"))
+            sid=identity(body["session_id"])
+            result=self.physical.trial_result(sid)
+            if op=="trial_save":
+                if (body["rating"] not in ("not_rated","good","steps","stutter","flicker","dropout","colour_difference")
+                        or not isinstance(body["note"],str) or len(body["note"])>1024
+                        or type(body["visual_restore"]) is not bool):
+                    raise ValueError("invalid visual assessment")
+                if any(s.phase is not Phase.STOPPED for s in self.manager.snapshots()) or self.physical._reserved:
+                    raise ValueError("settle sessions before writing test result")
+                result["visual"]={"rating":body["rating"],"note":body["note"],
+                                  "restore":body["visual_restore"]}
+                self.library.save_test_result(result)
+            return {**self.state(),"trial_result":result}
         if isinstance(body, dict) and body.get("op") == "trial_prepare":
             from .trial_plan import studio_cases, request
             fields(body, ("op","template","request_id","devices"))
@@ -1182,9 +1205,14 @@ class PhysicalRuntime(PreviewRuntime):
             self.validate_audio(effect)
             if "trial_fps" in body and type(body["trial_fps"]) is not int:
                 raise ValueError("explicit integer trial frame rate required")
-            await self.physical.start(identity(body["request_id"]), identity(body["zone_id"]),
+            session = await self.physical.start(identity(body["request_id"]), identity(body["zone_id"]),
                                       devices, effect, StopPolicy(body.get("stop_policy", "restore")),
                                       positions, trial_fps=body.get("trial_fps"))
+            if "trial_fps" in body:
+                self.physical.bind_trial_provenance(session.id,{
+                    "library_revision":self.library.data["revision"],
+                    "profiles":{d:self.projection_profile(d) for d in devices},
+                    "effect":asdict(effect)})
         elif op == "detach":
             fields(body, ("op", "session_id", "revision", "device_id"))
             await self.physical.detach(identity(body["session_id"]), body["revision"],

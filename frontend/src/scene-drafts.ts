@@ -54,11 +54,25 @@ export class LightCadenceSceneDrafts extends LitElement{
     .numbers{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,6rem),1fr));gap:8px}
     .identity{overflow-wrap:anywhere}
     summary{min-block-size:44px;align-content:center;cursor:pointer;font-weight:600}
+    .designer-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:12px}
+    .designer-card{min-inline-size:0;margin:0;padding:14px;border:1px solid var(--divider-color,#596273);border-radius:12px;background:var(--card-background-color,#242933)}
+    .designer-card h4{margin:0 0 8px;overflow-wrap:anywhere}
+    .designer-card label{margin-block:8px}
+    .designer-card input[type=color]{inline-size:100%;block-size:54px;padding:4px;box-sizing:border-box}
+    .designer-card input[type=range]{inline-size:100%}
+    .designer-card output{font-weight:600}
+    .designer-main{min-block-size:48px;font-weight:600}
+    .designer-preview{min-block-size:42px;border-radius:8px;border:1px solid var(--divider-color,#596273);margin-block:8px}
+    .designer-summary{display:flex;flex-wrap:wrap;gap:8px;margin-block:12px}
+    .designer-summary span{border:1px solid var(--divider-color,#596273);border-radius:8px;padding:8px}
+    .designer-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));gap:8px}
+    .designer-options label{border:1px solid var(--divider-color,#596273);border-radius:8px;padding:10px;overflow-wrap:anywhere}
+    .designer-options label input{margin-inline-end:6px}
   `];
-  static properties={library:{attribute:false},lights:{attribute:false},enrolled:{attribute:false},instanceId:{type:String},physical:{type:Boolean},privateReference:{type:Boolean},disabled:{type:Boolean},
+  static properties={library:{attribute:false},lights:{attribute:false},enrolled:{attribute:false},instanceId:{type:String},physical:{type:Boolean},privateReference:{type:Boolean},disabled:{type:Boolean},guided:{type:Boolean},
     draft:{state:true},selectedId:{state:true},sceneKey:{state:true},baseRevision:{state:true},baseInstance:{state:true},
     dirty:{state:true},importName:{state:true},sourceText:{state:true},message:{state:true},review:{state:true},deviceFilter:{state:true},authorName:{state:true},authorSelection:{state:true},bulkSelection:{state:true},bulkSource:{state:true}};
-  declare library?:Library;declare lights:Light[];declare enrolled:string[];declare instanceId:string;declare physical:boolean;declare privateReference:boolean;declare disabled:boolean;
+  declare library?:Library;declare lights:Light[];declare enrolled:string[];declare instanceId:string;declare physical:boolean;declare privateReference:boolean;declare disabled:boolean;declare guided:boolean;
   declare draft?:DraftValue;declare selectedId:string;declare sceneKey:string;declare baseRevision:number;declare baseInstance:string;
   declare dirty:boolean;declare importName:string;declare sourceText:string;declare message:string;declare review?:DraftReview;
   declare deviceFilter:string;
@@ -67,7 +81,7 @@ export class LightCadenceSceneDrafts extends LitElement{
   private undoStack:HistoryEntry[]=[];
   private redoStack:HistoryEntry[]=[];
   private cleanValue?:DraftValue;
-  constructor(){super();this.lights=[];this.enrolled=[];this.instanceId="";this.physical=false;this.privateReference=false;this.disabled=true;this.selectedId="";this.sceneKey="";
+  constructor(){super();this.lights=[];this.enrolled=[];this.instanceId="";this.physical=false;this.privateReference=false;this.disabled=true;this.guided=false;this.selectedId="";this.sceneKey="";
     this.baseRevision=-1;this.baseInstance="";this.dirty=false;this.importName="Imported scene matrix";this.sourceText="";this.message="";this.deviceFilter="all";this.authorName="";this.authorSelection=[];this.bulkSelection=[];this.bulkSource="";}
   private get current(){return !!this.draft&&this.baseInstance===this.instanceId&&this.baseRevision===this.library?.revision&&!this.library?.fault;}
   private get scene(){return this.draft?.scenes.find(s=>s.key===this.sceneKey);}
@@ -269,7 +283,67 @@ export class LightCadenceSceneDrafts extends LitElement{
     return html`<label>${label}<input aria-label=${key+" "+label} type="number" min=${min} max=${max} step=${step} .value=${v==null?"":String(v)}
       ?disabled=${this.disabled||!this.current} @input=${(e:Event)=>this.num(key,t,field,(e.target as HTMLInputElement).valueAsNumber,index)}></label>`;
   }
-  render(){
+  private guidedMode(device:Device,target:Target,kind:string){
+    if(this.disabled||!this.current||kind===mode(target))return;
+    if(kind==="unchanged"||kind==="off"){this.setMode(device.key,target,kind);return;}
+    if(kind==="rgb"||kind==="color_temp"){
+      const level=target?.state==="on"&&number(target.brightness,1,255,true)?target.brightness:128;
+      this.setTarget(device.key,{state:"on",color_mode:kind,brightness:level,
+        ...(kind==="rgb"?{rgb_color:[255,255,255]}:{color_temp_kelvin:2700})});
+    }
+  }
+  private draftName(device:Device){
+    const lamp=this.lights.find(l=>l.id===device.binding?.id&&l.entity_id===device.binding?.entity_id);
+    return lamp?(this.lights.filter(l=>l.name===lamp.name).length>1?lamp.name+" ("+lamp.entity_id+")":lamp.name):device.entity_id;
+  }
+  private renderGuidedCard(device:Device,s:Scene,locked:boolean){
+    const t=s.targets[device.key],m=mode(t),name=this.draftName(device),r=this.currentReview?.targets[device.key];
+    const validRgb=m==="rgb"&&range(t?.rgb_color,3,0,255,true);
+    const hex=validRgb?"#"+(t!.rgb_color as number[]).map(v=>v.toString(16).padStart(2,"0")).join(""):"#ffffff";
+    const pct=t?.state==="on"&&number(t.brightness,1,255,true)?Math.max(1,Math.round(Number(t.brightness)*100/255)):undefined;
+    return html`<article class="designer-card"><h4>${name}</h4>
+      <p>${!device.binding||!this.bindingValid(device)?"Gerätezuordnung prüfen":this.physical&&!this.enrolled.includes(device.binding.id)?"Noch nicht für die reale Lichtausgabe eingerichtet":"Zielwerte im Entwurf"}</p>
+      <label>Licht in dieser Stimmung<select aria-label=${name+" – Licht in dieser Stimmung"} .value=${m} ?disabled=${locked} @change=${(e:Event)=>this.guidedMode(device,t,(e.target as HTMLSelectElement).value)}>
+        <option value="unchanged">Unverändert lassen</option><option value="off">Ausschalten</option><option value="rgb">Farbe</option><option value="color_temp">Weißlicht</option>
+        ${m==="hs"?html`<option value="hs">Importierter Farbton</option>`:nothing}</select></label>
+      ${m==="rgb"&&t?html`<div class="designer-preview" style=${"background:"+hex}></div><label>Farbe wählen<input aria-label=${name+" – Farbe"} type="color" .value=${hex} ?disabled=${locked} @input=${(e:Event)=>{const v=(e.target as HTMLInputElement).value;if(/^#[0-9a-f]{6}$/i.test(v))this.setTarget(device.key,{...t,rgb_color:[1,3,5].map(i=>parseInt(v.slice(i,i+2),16))});}}></label>`:nothing}
+      ${m==="color_temp"&&t?html`<label>Farbtemperatur (K)<input aria-label=${name+" – Farbtemperatur"} type="number" min="1700" max="6500" step="1" .value=${t.color_temp_kelvin==null?"":String(t.color_temp_kelvin)} ?disabled=${locked} @input=${(e:Event)=>this.num(device.key,t,"color_temp_kelvin",(e.target as HTMLInputElement).valueAsNumber)}></label><div class="actions">${[{label:"Warm",kelvin:2700},{label:"Neutral",kelvin:4000},{label:"Kühl",kelvin:6500}].map(v=>html`<button ?disabled=${locked} aria-pressed=${String(t.color_temp_kelvin===v.kelvin)} @click=${()=>this.num(device.key,t,"color_temp_kelvin",v.kelvin)}>${v.label} · ${v.kelvin} K</button>`)}</div><p>Die tatsächliche Eignung wird bei der Prüfung ermittelt.</p>`:nothing}
+      ${m==="hs"?html`<p>Importierter Farbton bleibt unverändert erhalten. Für genaue Farbtonwerte die erweiterten Werkzeuge öffnen.</p>`:nothing}
+      ${t?.state==="on"?html`<label>Helligkeit <output>${pct===undefined?"Nicht festgelegt":pct+" %"}</output><input aria-label=${name+" – Helligkeit (%)"} type="range" min="1" max="100" step="1" .value=${String(pct??50)} ?disabled=${locked} @input=${(e:Event)=>this.num(device.key,t,"brightness",Math.max(1,Math.round((e.target as HTMLInputElement).valueAsNumber*255/100)))}></label>`:nothing}
+      ${!validTarget(t)?html`<p role="alert">Zielwerte unvollständig oder ungültig. Wähle eine gültige Farbe und Helligkeit oder ausdrücklich Ausschalten.</p>`:nothing}
+      ${r?html`<p role="status">${r.status==="projected"?"Ziel berechnet – keine optische Bestätigung":r.status==="unchanged"?"Bleibt unverändert":r.status==="preview_only"?"Nur Vorschau":r.status==="blocked"?"Ausgabe nicht bestätigt – Details prüfen":"Prüfergebnis in den erweiterten Werkzeugen"}</p>`:nothing}
+      ${this.changed(s,device.key)?html`<button ?disabled=${locked} @click=${()=>this.setTarget(device.key,clone(s.original[device.key]))}>Ursprünglichen Entwurfswert übernehmen</button>`:nothing}
+    </article>`;
+  }
+  private renderGuided(){
+    const d=this.draft,s=this.scene,r=this.currentReview,locked=this.disabled||!this.current;
+    return html`<section aria-label="Lichtstimmung gestalten">
+      <h3>Lichtstimmung gestalten</h3><p>Wähle die Leuchten und gestalte ihr Licht. Alle Änderungen bleiben zunächst ein Entwurf – keine Leuchte wird dadurch geschaltet.</p>
+      <label>Gespeicherter Entwurf<select aria-label="Gespeicherter Entwurf" .value=${this.selectedId} ?disabled=${this.disabled||this.dirty} @change=${(e:Event)=>this.load((e.target as HTMLSelectElement).value)}><option value="">Neuer Entwurf</option>${(this.library?.scene_drafts??[]).map(x=>html`<option value=${x.id}>${x.name}</option>`)}</select></label>
+      ${!d?html`<h4>1. Namen und Leuchten wählen</h4>
+        <label>Name der neuen Lichtstimmung<input aria-label="Name der neuen Lichtstimmung" .value=${this.authorName} ?disabled=${this.disabled} @input=${(e:Event)=>this.authorName=(e.target as HTMLInputElement).value}></label>
+        <div class="designer-options">${this.lights.map(l=>html`<label><input type="checkbox" aria-label=${"Leuchte auswählen: "+(this.lights.filter(x=>x.name===l.name).length>1?l.name+" ("+l.entity_id+")":l.name)} .checked=${this.authorSelection.some(b=>b.id===l.id&&b.entity_id===l.entity_id)} ?disabled=${this.disabled} @change=${(e:Event)=>this.selectAuthor(l,(e.target as HTMLInputElement).checked)}>${this.lights.filter(x=>x.name===l.name).length>1?l.name+" ("+l.entity_id+")":l.name}${this.physical&&!this.enrolled.includes(l.id)?html` <small>· noch nicht eingerichtet</small>`:nothing}</label>`)}</div>
+        <p>${this.authorSelection.length} Leuchten ausgewählt.</p><button class="primary designer-main" ?disabled=${!this.authorValid} @click=${()=>this.createDraft()}>Entwurf gestalten</button>`:nothing}
+      ${d?html`<h4>2. Licht einstellen</h4>
+        <label>Stimmung<select aria-label="Stimmung im Entwurf" .value=${this.sceneKey} ?disabled=${locked} @change=${(e:Event)=>{this.sceneKey=(e.target as HTMLSelectElement).value;this.bulkSelection=[];this.bulkSource="";this.clearReview();}}>${d.scenes.map(x=>html`<option value=${x.key}>${x.name}</option>`)}</select></label>
+        ${!this.current?html`<p role="alert">Die Bibliothek oder Verbindung hat sich geändert. Lade den Entwurf erneut, bevor du weiterarbeitest.</p>`:nothing}
+        ${s?html`<label>Name der Stimmung<input aria-label="Name der Stimmung" .value=${s.name} ?disabled=${locked} @input=${(e:Event)=>this.edit(x=>x.scenes.find(y=>y.key===this.sceneKey)!.name=(e.target as HTMLInputElement).value)}></label>
+          <div class="designer-summary"><span>${d.devices.filter(x=>s.targets[x.key]?.state==="on").length} mit Licht</span><span>${d.devices.filter(x=>s.targets[x.key]?.state==="off").length} aus</span><span>${d.devices.filter(x=>s.targets[x.key]===null).length} unverändert</span></div>
+          <p>Bei einem neuen Farb- oder Weißlichtmodus beginnen die Zielwerte mit Weiß bzw. 2700 K und 50 %, sofern keine Helligkeit übernommen werden kann. Farbfelder sind keine Messung des realen Lichts.</p>
+          <div class="designer-grid">${d.devices.map(device=>this.renderGuidedCard(device,s,locked))}</div>
+          <div class="actions"><button ?disabled=${locked||!this.undoStack.length} @click=${()=>this.history(false)}>Rückgängig</button><button ?disabled=${locked||!this.redoStack.length} @click=${()=>this.history(true)}>Wiederholen</button></div>
+          <h4>3. Prüfen und speichern</h4><p>Speichern legt nur einen lokalen Entwurf an. Die vorhandenen HA-Szenen und Lampen bleiben unverändert.</p>
+          <button class="designer-main" ?disabled=${locked||!this.valid} @click=${()=>this.requestReview()}>Lichtstimmung prüfen</button>
+          <button class="primary designer-main" ?disabled=${locked||!this.valid||!this.dirty} @click=${()=>this.save()}>Entwurf speichern</button>
+          ${r?html`<p role="status">${r.complete?"Vollständiger berechneter Vorschlag.":"Vorschlag nicht vollständig – Details prüfen."} Keine Geräteabnahme.</p><button ?disabled=${locked||!this.seedTargets} @click=${()=>this.stage("layered")}>Nur eingeschaltete Leuchten im Effekteditor vorbereiten</button><p>Ausgeschaltete und unveränderte Leuchten bleiben im Entwurf. Sie werden bei dieser Übernahme nicht gesteuert.</p>`:nothing}
+        `:nothing}
+        <details><summary>Entwurf verlassen oder neu laden</summary><p>Nicht gespeicherte Änderungen gehen dabei verloren.</p><button ?disabled=${this.disabled} @click=${()=>this.load(this.selectedId)}>Änderungen verwerfen / neu laden</button><button ?disabled=${this.disabled||this.dirty} @click=${()=>this.load("")}>Neuen Entwurf beginnen</button></details>`:nothing}
+      ${this.message?html`<p role="status">${({"New inactive scene prepared — all goals unchanged; save explicitly.":"Entwurf vorbereitet. Alle Leuchten zunächst unverändert.","Inactive draft saved.":"Entwurf lokal gespeichert.","Draft reviewed — no lamp or scene changed.":"Entwurf geprüft. Keine Leuchte oder HA-Szene verändert.","Inactive draft prepared — originals retained; save explicitly.":"Entwurf vorbereitet. Originalwerte bleiben erhalten."} as Record<string,string>)[this.message]??this.message}</p>`:nothing}
+      <details><summary>Erweiterte Szenenwerkzeuge, Import und Zuordnung</summary>${this.renderExpert()}</details>
+    </section>`;
+  }
+  render(){return this.guided&&!this.privateReference?this.renderGuided():this.renderExpert();}
+  private renderExpert(){
     const d=this.draft,s=this.scene,r=this.currentReview,locked=this.disabled||!this.current;
     return html`<details><summary>Private scene draft workspace</summary>
       <p>Prepare a review-only handoff JSON or an already prepared unbound scene matrix. Only scene evidence is imported; no geometry, calibration measurements, safety limits, HA scene changes or device commands are inferred. Bind each source light explicitly; unresolved rows can be saved but not controlled.</p>

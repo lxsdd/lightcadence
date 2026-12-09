@@ -315,7 +315,8 @@ class LightCadencePanel extends LitElement {
     this.resetTimelineHistory();
     this.layers=v.mode==="layered"?leaves.map(x=>({effect:x.effect,opacity:1,blend:"over",devices:[x.id]})):[];
     this.tracks=v.mode==="timeline"?leaves.map(x=>({name:this.name(x.id),devices:[x.id],clips:[{start:0,duration:4,fade_in:0,fade_out:0,layer:{effect:x.effect,opacity:1,blend:"over"},keyframes:[]}]})):[];
-    this.status=matches.length===1?"Nominal ON goals prepared — no show started or saved.":"Nominal ON goals prepared — save a new zone before saving the effect.";
+    this.status=matches.length===1?this.ui("Eingeschaltete Leuchten im Effekteditor vorbereitet. Noch nichts gestartet oder gespeichert.","Nominal ON goals prepared — no show started or saved."):this.ui("Eingeschaltete Leuchten vorbereitet. Speichere zuerst eine passende Gruppe.","Nominal ON goals prepared — save a new zone before saving the effect.");
+    if(this.focused)this.jump("setup");
   }
   private selectFloor(e:CustomEvent<{devices:string[];zone_id:string|null;name:string}>){
     if(this.busy||!this.online||this.pendingStart||this.pendingManual)return;
@@ -848,7 +849,7 @@ class LightCadencePanel extends LitElement {
         const zone=lib.zones.find(z=>z.id===s.zone_id),available=!!zone&&zone.devices.length>0&&zone.devices.every(d=>ready.has(d));
         return html`<article class="scene-card"><span class="scene-sample" style=${"background:"+(s.effect.kind==="static"?this.layerHex(s.effect.color):"var(--primary-color)")}></span><strong>${s.name}</strong><small>${zone?.name??"Gruppe fehlt"} · ${zone?.devices.length??0} Leuchten</small><button ?disabled=${locked||!available} @click=${()=>this.stageQuickScene(s.id)}>Auswählen</button></article>`;
       })}</div>`:html`<p>Noch keine LightCadence-Lichtstimmungen gespeichert. Vorhandene HA-Szenen können getrennt geprüft und importiert werden.</p>`}
-      <button @click=${()=>this.jump("library")}>Szenen verwalten</button>
+      <button @click=${()=>this.jump("library")}>Lichtstimmung gestalten</button>
     </section>`;
   }
   private manual(off: boolean) {
@@ -978,7 +979,10 @@ class LightCadencePanel extends LitElement {
             ${this.pendingStart&&!this.busy&&this.pendingStart.request_id!==this.quickRequest?html`<button @click=${()=>{this.pendingStart=undefined;this.status="Start retry cleared; refresh server state before a new start.";void this.refresh(true);this.requestUpdate();}}>Clear retry</button>`:nothing}
           </section>
           <div class="right-stack" ?hidden=${this.focused&&this.view==="setup"}>
-          ${lib?html`<section ?hidden=${!this.visible("library")} aria-labelledby="library"><h2 id="library" tabindex="-1">${this.ui("Szenen und Gruppen","Zones and scenes")}</h2>${this.focused?html`<p>Gespeicherte Stimmung auswählen oder eine im Effekteditor vorbereitete Szene speichern.</p><button @click=${()=>this.jump("setup")}>Im Effekteditor bearbeiten / starten</button>`:nothing}
+          ${lib?html`<section ?hidden=${!this.visible("library")} aria-labelledby="library"><h2 id="library" tabindex="-1">${this.ui("Szenen und Gruppen","Zones and scenes")}</h2>${this.focused?html`<p>Gestalte eine neue Lichtstimmung oder bearbeite einen bestehenden Entwurf. Die Wiedergabe gespeicherter Lichtstimmungen findest du auf der Übersicht.</p>`:nothing}
+            ${lib.scene_drafts?html`<lightcadence-scene-drafts .guided=${this.focused} .library=${lib} .lights=${this.catalog?.spatial_lights??this.catalog?.lights??[]} .enrolled=${this.snapshot?.enrolled_devices??[]} .instanceId=${this.snapshot?.instance_id??""} .physical=${physical} .privateReference=${this.catalog?.private_reference===true} .disabled=${libraryLocked} @scene-draft-command=${(e:CustomEvent<SceneDraftCommand>)=>this.send(e.detail)} @scene-draft-spatial=${(e:CustomEvent<SceneReview|undefined>)=>{this.draftSpatialReview=e.detail;if(this.floorSelection?.sceneGoal)this.floorSelection=undefined;if(e.detail)this.reviewSource="draft";}} @scene-draft-seed=${(e:CustomEvent<DraftSeed>)=>this.stageDraftSeed(e)} @scene-draft-calibration=${(e:CustomEvent<CalibrationSelection>)=>this.stageFloorCalibration(e)}></lightcadence-scene-drafts>`:nothing}
+            <details ?open=${!this.focused}><summary>${this.ui("Gespeicherte Wiedergaben, Gruppen und HA-Import","Saved scenes, groups and HA import")}</summary>
+            ${this.focused?html`<button @click=${()=>this.jump("setup")}>Im Effekteditor bearbeiten / starten</button>`:nothing}
             <p>${lib.fault?"Storage fault — editing disabled":lib.persistent?"Stored locally on engine":"Temporary library — configure local storage for persistence"}. Loading only fills the show controls.</p>
             <label>${this.ui("Gespeicherte Gruppe","Saved zone")} <select aria-label=${this.ui("Gespeicherte Gruppe","Saved zone")} .value=${this.selectedZone} ?disabled=${libraryLocked} @change=${(e:Event)=>{const id=(e.target as HTMLSelectElement).value;if(id)this.loadZone(id);else this.selectedZone="";}}><option value="" .selected=${this.selectedZone===""}>Select zone</option>${lib.zones.map(z=>html`<option value=${z.id} .selected=${z.id===this.selectedZone}>${z.name} · ${z.devices.length} lamps</option>`)}</select></label>
             <button ?disabled=${libraryLocked||!validZone} @click=${()=>this.libraryWrite("zones",false,true)}>${this.ui("Neue Gruppe speichern","Save new zone")}</button>
@@ -991,9 +995,9 @@ class LightCadencePanel extends LitElement {
             <button ?disabled=${libraryLocked||!this.selectedScene} @click=${()=>this.libraryWrite("scenes",true)}>${this.ui("Lichtstimmung löschen","Delete scene")}</button>
             ${lib.scenes.find(s=>s.id===this.selectedScene)?.ha_source?html`<p>Imported from a native HA scene — independent copy, not synchronized.</p>`:nothing}
             ${simulated?html`<p>Native HA scene access is not available in simulation.</p>`:this.renderNativeImport(libraryLocked)}
-            ${lib.scene_drafts?html`<lightcadence-scene-drafts .library=${lib} .lights=${this.catalog?.spatial_lights??this.catalog?.lights??[]} .enrolled=${this.snapshot?.enrolled_devices??[]} .instanceId=${this.snapshot?.instance_id??""} .physical=${physical} .privateReference=${this.catalog?.private_reference===true} .disabled=${libraryLocked} @scene-draft-command=${(e:CustomEvent<SceneDraftCommand>)=>this.send(e.detail)} @scene-draft-spatial=${(e:CustomEvent<SceneReview|undefined>)=>{this.draftSpatialReview=e.detail;if(this.floorSelection?.sceneGoal)this.floorSelection=undefined;if(e.detail)this.reviewSource="draft";}} @scene-draft-seed=${(e:CustomEvent<DraftSeed>)=>this.stageDraftSeed(e)} @scene-draft-calibration=${(e:CustomEvent<CalibrationSelection>)=>this.stageFloorCalibration(e)}></lightcadence-scene-drafts>`:nothing}
             ${physical&&this.selectedScene?this.renderSavedReview(libraryLocked):nothing}
             ${this.selectedScene&&!simulated?html`<p>HA automation scene UUID: <code style="overflow-wrap:anywhere">${this.selectedScene}</code></p><p>Use LightCadence start_scene and stop_scene actions for saved-scene automation. Panel quick starts use the current editor settings.</p>`:nothing}
+            </details>
           </section>`:nothing}
           <section ?hidden=${!this.visible("running")} aria-labelledby="running"><h2 id="running" tabindex="-1">${this.ui("Aktive Wiedergaben",physical?"Running shows":"Running previews")} · ${active.length}</h2>
           ${active.length?active.map(s=>html`<article data-phase=${s.phase}><h3>${s.scene_origin?.scene_name??s.zone_id}</h3><p>${this.focused?({static:"Einfarbig",white:"Weißlicht",rainbow:"Regenbogen",scanner:"Lauflicht",pulse:"Pulsieren",audio_spectrum:"Musikreaktiv",layered:"Mehrschichtige Szene",timeline:"Zeitablauf"} as Record<string,string>)[s.effect.kind]??"Lichteffekt":descriptions[s.effect.kind]??s.effect.kind} · ${this.focused?(s.phase==="running"?"Läuft":s.phase==="stopping"?"Beenden ausstehend":"Zustand prüfen"):s.phase} · ${s.devices.length} ${this.ui("Leuchten","lamps")}</p>${s.effect.audio_source?html`<p>Audio: ${sources.find(a=>a.id===s.effect.audio_source)?.name??"Source disconnected"} · ${sources.find(a=>a.id===s.effect.audio_source)?.status??"ambient"}</p>`:nothing}

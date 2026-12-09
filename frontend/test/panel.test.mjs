@@ -1656,6 +1656,82 @@ try {
       await page.close();
     }
   });
+  await test("primary visual scene designer preserves nominal goals and inactive draft semantics",async()=>{
+    for(const viewport of [{width:1280,height:850},{width:390,height:844}]){
+      const page=await browser.newPage({viewport});
+      await page.goto(origin);
+      await page.evaluate(async()=>{
+        await customElements.whenDefined("lightcadence-ha-panel");
+        document.querySelector("lightcadence-panel")?.remove();
+        window.designCalls=[];
+        const panel=document.createElement("lightcadence-ha-panel");
+        const lights=["a","b","c","d"].map(id=>({id,entity_id:"light."+id,name:"Lamp "+id,available:true,area_id:null}));
+        const state={schema_version:1,instance_id:"designer",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a","b","c"],sessions:[],targets:{},
+          library:{revision:1,zones:[],scenes:[],scene_drafts:[],floorplans:[],persistent:true,fault:false}};
+        window.designState=state;
+        panel.hass={callWS:async msg=>{
+          if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["primary"],physical_output_enabled:true,lights:lights.slice(0,3),spatial_lights:lights};
+          const p=msg.payload;if(p){window.designCalls.push(structuredClone(p));
+            if(p.op==="scene_draft_create"){
+              const devices=p.bindings.map((b,i)=>({key:"light-"+(i+1),entity_id:b.entity_id,related_entity_ids:[],source_registry_id:b.id,binding:b}));
+              const original=Object.fromEntries(devices.map(d=>[d.key,null]));
+              return {...structuredClone(state),prepared_scene_draft:{name:p.name,source_schema:"lightcadence-authored-scene.v1",devices,scenes:[{key:"scene",name:p.name,original,targets:structuredClone(original)}]}};
+            }
+            if(p.op==="scene_draft_review"){
+              const scene=p.value.scenes[0],targets=Object.fromEntries(p.value.devices.map(d=>[d.key,{original:null,goal:scene.targets[d.key],device_id:d.binding.id,status:scene.targets[d.key]?"preview_only":"unchanged",ab_status:"blocked"}]));
+              return {...structuredClone(state),scene_draft_review:{instance_id:state.instance_id,revision:state.library.revision,scene_key:"scene",name:scene.name,complete:false,comparison_ready:false,hardware_qualified:false,targets}};
+            }
+            if(p.op==="library_save"&&p.kind==="scene_drafts"){
+              state.library.revision++;state.library.scene_drafts=[{...structuredClone(p.value),id:"draft",revision:state.library.revision}];
+            }
+          }
+          return structuredClone(state);
+        }};
+        document.body.append(panel);
+      });
+      const main=page.locator("lightcadence-ha-panel");
+      await main.getByText("Verbunden",{exact:true}).waitFor();
+      await main.getByRole("button",{name:"Lichtstimmung gestalten",exact:true}).click();
+      const designer=main.locator("lightcadence-scene-drafts").getByRole("region",{name:"Lichtstimmung gestalten"});
+      await designer.getByLabel("Name der neuen Lichtstimmung",{exact:true}).fill("Abendlicht");
+      for(const id of ["a","b","c","d"])await designer.getByLabel("Leuchte auswählen: Lamp "+id,{exact:true}).check();
+      await designer.getByText("· noch nicht eingerichtet",{exact:true}).waitFor();
+      assert.equal(await page.evaluate(()=>window.designCalls.length),0);
+      await designer.getByRole("button",{name:"Entwurf gestalten",exact:true}).click();
+      await designer.getByText("Entwurf vorbereitet. Alle Leuchten zunächst unverändert.",{exact:true}).waitFor();
+      const field=id=>designer.getByLabel("Lamp "+id+" – Licht in dieser Stimmung",{exact:true});
+      for(const id of ["a","b","c","d"])assert.equal(await field(id).inputValue(),"unchanged");
+      await field("a").selectOption("rgb");
+      await designer.getByLabel("Lamp a – Farbe",{exact:true}).fill("#d08040");
+      await designer.getByLabel("Lamp a – Helligkeit (%)",{exact:true}).fill("35");
+      await field("b").selectOption("color_temp");
+      await designer.getByLabel("Lamp b – Farbtemperatur",{exact:true}).fill("3000");
+      await field("c").selectOption("off");
+      await designer.getByRole("button",{name:"Rückgängig",exact:true}).click();
+      assert.equal(await field("c").inputValue(),"unchanged");
+      await designer.getByRole("button",{name:"Wiederholen",exact:true}).click();
+      assert.equal(await field("c").inputValue(),"off");
+      assert.equal(await field("d").inputValue(),"unchanged");
+      assert.deepEqual(await page.evaluate(()=>window.designCalls.map(p=>p.op)),["scene_draft_create"]);
+      await designer.getByRole("button",{name:"Lichtstimmung prüfen",exact:true}).click();
+      await designer.getByText("Vorschlag nicht vollständig – Details prüfen. Keine Geräteabnahme.",{exact:true}).waitFor();
+      const reviewed=await page.evaluate(()=>window.designCalls.at(-1).value.scenes[0]);
+      assert.deepEqual(reviewed.original,{"light-1":null,"light-2":null,"light-3":null,"light-4":null});
+      assert.deepEqual(reviewed.targets,{"light-1":{state:"on",color_mode:"rgb",brightness:89,rgb_color:[208,128,64]},"light-2":{state:"on",color_mode:"color_temp",brightness:128,color_temp_kelvin:3000},"light-3":{state:"off"},"light-4":null});
+      await designer.getByRole("button",{name:"Entwurf speichern",exact:true}).click();
+      await designer.getByText("Entwurf lokal gespeichert.",{exact:true}).waitFor();
+      assert.equal(await designer.getByRole("button",{name:"Entwurf speichern",exact:true}).isDisabled(),true);
+      assert.deepEqual(await page.evaluate(()=>window.designCalls.map(p=>p.op)),["scene_draft_create","scene_draft_review","library_save"]);
+      await field("c").selectOption("unchanged");
+      await page.evaluate(()=>window.designState.library.revision++);
+      await designer.getByText("Die Bibliothek oder Verbindung hat sich geändert. Lade den Entwurf erneut, bevor du weiterarbeitest.",{exact:true}).waitFor();
+      assert.equal(await designer.getByRole("button",{name:"Entwurf speichern",exact:true}).isDisabled(),true);
+      assert.equal(await designer.getByRole("button",{name:"Lichtstimmung prüfen",exact:true}).isDisabled(),true);
+      assert.equal(await page.evaluate(()=>window.designCalls.length),3);
+      await page.close();
+    }
+  });
+
   await test("native workspaces have immutable separate catalogs and no fallback",async()=>{
     const page=await browser.newPage({viewport:{width:1200,height:850}});
     await page.goto(origin);

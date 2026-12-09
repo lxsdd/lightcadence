@@ -148,3 +148,25 @@ confirmed/unconfirmed manual readback, uncertain identical manual retry and
 navigation back to the outstanding request. No optical or owner visual
 acceptance is inferred. Advanced editor and diagnostic localization remains
 incomplete.
+
+
+### Guided visual scene authoring in the primary panel
+
+The existing scene-draft component is presented first under Szenen. The
+German guided view uses the original draft, binding, revision, review, undo,
+redo and save methods, not a second store. A new authored scene starts with
+all selected lights unchanged. Explicit colour or white-mode choice stages
+white RGB or 2700 K at a nominal 50% (unless a valid existing level can be
+retained). Colour picker and integer percentage input map to the existing
+native 1–255 nominal brightness representation; imported values remain exact
+until edited. Black is not a valid ON RGB target. OFF, unchanged and nominal
+ON are separate; switching modes is an explicit edit. Missing enrollment is
+visible and review remains authoritative, not a hardware attestation. Duplicate
+names include their entity identity. Saved inactive drafts and old matrix,
+import, exact registry mapping and A/B tools remain accessible. Active scene
+and group management is in a separate disclosure. Saving an inactive draft
+never activates it or modifies a HA scene. The existing ON-only staging
+explicitly excludes OFF and unchanged targets; it is not a full scene launch.
+Browser regressions at desktop and mobile widths check four distinct target
+semantics, undo/redo, reviewed exact values, inactive save and stale revision
+fence; no physical operation or visual owner acceptance is implied.

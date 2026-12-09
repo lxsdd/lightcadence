@@ -56,3 +56,19 @@ code receipts must be verified before an explicitly approved coordinated
 activation. See local-preview-deployment.md and the existing SH-OPS
 host mechanisms; no new updater or automatic restart. Engine-only R11
 acceptance is not evidence that the full new HA panel is installed.
+
+### Matched stationary colour controls
+
+The Teststudio adds hold-blue and hold-red: a 24-second static colour
+timeline at the same requested 25 FPS and 25% nominal brightness, with
+ordinary explicit prepare/start, profile calibration, and restore. They do
+not increase a rate limit, modify a calibration, or bypass admission.
+Compare actual encoded values rather than assuming nominal blue or red
+is what a calibrated lamp receives.
+
+Successful Chroma renewals are captured on completion of the existing
+maintenance path even when a colour submission does not follow. They are
+fenced by session generation, deduplicated and bounded. These markers
+describe local protocol handshakes, not lamp reception or optical timing.
+A reported interruption during a stationary colour or near a renewal is
+a diagnostic observation, not by itself proof of a firmware fault.

@@ -6,6 +6,7 @@ from dataclasses import asdict
 from engine.lightcadence_engine.effects import decode_effect
 from engine.lightcadence_engine.trial_plan import (
     COUNTERS, colour_cases, rate_cases, receipt, request, blue_probe_cases, blue_wire_audit,
+    stationary_cases, studio_cases,
 )
 
 
@@ -139,3 +140,26 @@ class TrialPlanTests(unittest.TestCase):
         after["recovery_required"] = ["a"]
         with self.assertRaises(ValueError):
             receipt(rate_cases()[0],self.devices,before,admitted,after,"s")
+
+    def test_stationary_controls_match_cadence_level_duration_without_transition(self):
+        from engine.lightcadence_engine.chroma import scene_parameters
+        from dataclasses import replace
+        blue,red=stationary_cases()
+        self.assertIn(blue,studio_cases())
+        self.assertIn(red,studio_cases())
+        for case,expected in ((blue,0x0000ff),(red,0xff0000)):
+            payload=self.payload(case)
+            effect=decode_effect(payload["effect"])
+            self.assertEqual(payload["trial_fps"],25)
+            self.assertEqual(payload["stop_policy"],"restore")
+            self.assertEqual(effect.duration,24)
+            self.assertTrue(effect.auto_end)
+            self.assertFalse(effect.loop)
+            for device in self.devices:
+                for i in range(600):
+                    target=effect.render(i/25,.5,device_id=device)
+                    self.assertEqual(scene_parameters(target)[1:3],[expected,25])
+            with self.assertRaises(ValueError):
+                replace(case,fps=20)
+            with self.assertRaises(ValueError):
+                replace(case,brightness=.5)

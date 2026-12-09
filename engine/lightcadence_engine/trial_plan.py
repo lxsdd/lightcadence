@@ -37,7 +37,7 @@ class TrialCase:
                 or type(self.spatial) is not bool
                 or (self.period == 72) != (self.phase == .5)
                 or (self.spatial and self.phase != 0.)
-                or self.curve not in ("linear_light", "srgb_code", "shifted_linear")
+                or self.curve not in ("linear_light", "srgb_code", "shifted_linear", "stationary_blue", "stationary_red")
                 or (self.curve != "linear_light" and
                     (self.spatial or self.period != 72 or self.phase != .5
                      or self.fps != 25 or self.brightness != .25))):
@@ -69,9 +69,15 @@ def blue_probe_cases():
             TrialCase("blue-shifted",25,.25,72,.5,curve="shifted_linear"))
 
 
+def stationary_cases():
+    """Matched no-transition controls, same duration, level and cadence."""
+    return (TrialCase("hold-blue",25,.25,72,.5,curve="stationary_blue"),
+            TrialCase("hold-red",25,.25,72,.5,curve="stationary_red"))
+
+
 def studio_cases():
-    """The nine documented R9/R11 cases, never run automatically."""
-    return rate_cases() + colour_cases(25) + blue_probe_cases()
+    """Historical R9/R11 cases and two isolated controls; never automatic."""
+    return rate_cases() + colour_cases(25) + blue_probe_cases() + stationary_cases()
 
 
 def studio_templates():
@@ -129,7 +135,10 @@ def request(case, devices, *, instance_id, request_id, spatial_positions=None):
               "tracks":[{"name":"Color4 comparison", "devices":list(devices),
                          "clips":[{"start":0, "duration":DURATION, "fade_in":0, "fade_out":0,
                                    "keyframes":[], "layer":{"effect":leaf,"opacity":1,"blend":"over"}}]}]}
-    if case.curve != "linear_light":
+    if case.curve in ("stationary_blue", "stationary_red"):
+        leaf["kind"] = "static"
+        leaf["color"] = [0,0,1] if case.curve=="stationary_blue" else [1,0,0]
+    elif case.curve != "linear_light":
         effect["tracks"] = _blue_tracks(case, devices)
         effect["brightness"] = case.brightness
     decode_effect(effect).validate_targets(devices)

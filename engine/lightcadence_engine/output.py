@@ -146,6 +146,7 @@ class OutputCoordinator:
         self._metrics = {device: TransportMetrics() for device in self.devices}
         self.frame_allowed = None
         self.submission_observer = None
+        self.maintenance_observer = None
 
     def metrics(self):
         """Bounded process-local transport counters, not optical feedback."""
@@ -254,6 +255,9 @@ class OutputCoordinator:
             # a frame captured before the handshake.
             if device in self._handover or self.manager.running_output_epoch(device) != before:
                 return
+            if (profile.prepare is not None and profile.maintenance_deadline is not None
+                    and self.maintenance_observer is not None):
+                self.maintenance_observer(device,owner,generation,self.clock())
             if profile.maintenance_deadline is not None and self.clock() < frame_deadline:
                 return
             frame = self.manager.take_latest(device)

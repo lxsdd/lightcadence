@@ -95,3 +95,29 @@ class TrialTraceTests(unittest.TestCase):
         t.invalid=False
         self.session.detached=("a",)
         self.assertIsNone(self.result(t)["devices"]["a"]["window_timing"])
+
+    def test_renewal_without_colour_submission_is_retained_and_deduplicated(self):
+        t=self.trace(("a",))
+        t.record_renewal("a",1,(108.,108.02),108.03)
+        t.record_renewal("a",1,(108.,108.02),108.04)
+        t.record_renewal("a",1,(116.,116.04),116.05)
+        row=self.result(t)["devices"]["a"]
+        self.assertEqual(row["captured"],0)
+        self.assertEqual(len(row["renewals"]),2)
+        self.assertAlmostEqual(row["renewals"][0]["start_seconds"],8.)
+        self.assertAlmostEqual(row["renewals"][1]["end_seconds"],16.04)
+        self.assertFalse(t.invalid)
+
+    def test_renewal_rejects_stale_generation_and_invalid_order(self):
+        for generation,renewal,observed in ((2,(108.,108.02),108.03),
+                (1,(99.,100.),101.),(1,(108.,109.),108.5),
+                (1,(109.,108.),110.)):
+            t=self.trace(("a",))
+            t.record_renewal("a",generation,renewal,observed)
+            self.assertTrue(t.invalid)
+            self.assertEqual(t.renewals["a"],[])
+        t=self.trace(("a",))
+        t.record_renewal("a",1,(108.,108.02),108.03)
+        t.record_renewal("a",1,(107.,107.02),109.)
+        self.assertTrue(t.invalid)
+        self.assertEqual(len(t.renewals["a"]),1)

@@ -51,11 +51,31 @@ class TrialTrace:
         rows.append({"sequence":frame.sequence,"send_seconds":at,
                      "target_seconds":target,"rgb":rgb,"brightness_pct":level})
         if renewal is not None:
-            start,end=renewal
-            if (isfinite(start) and isfinite(end) and self.started<=start<=end<=started):
-                item={"start_seconds":start-self.started,"end_seconds":end-self.started}
-                if not self.renewals[d] or self.renewals[d][-1]!=item:
-                    self.renewals[d].append(item)
+            self.record_renewal(d,frame.generation,renewal,started)
+
+    def record_renewal(self, device, generation, renewal, observed_at):
+        """Capture a successful existing handshake even without a color send."""
+        if generation!=self.generation or device not in self.renewals:
+            self.invalid=True
+            return
+        if renewal is None:
+            return
+        start,end=renewal
+        if not (isfinite(start) and isfinite(end) and isfinite(observed_at)
+                and self.started<=start<=end<=observed_at):
+            self.invalid=True
+            return
+        rows=self.renewals[device]
+        item={"start_seconds":start-self.started,"end_seconds":end-self.started}
+        if rows and rows[-1]==item:
+            return
+        if rows and item["start_seconds"]<rows[-1]["end_seconds"]:
+            self.invalid=True
+            return
+        if len(rows)>=MAX_SAMPLES:
+            self.truncated=True
+            return
+        rows.append(item)
 
     def report(self, session, evidence, metrics):
         devices={}

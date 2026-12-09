@@ -282,6 +282,7 @@ class PhysicalSessions:
         self._trial_traces = {}
         self._trial_results = {}
         self.output.submission_observer = self._record_trial_submission
+        self.output.maintenance_observer = self._record_trial_maintenance
         self.white_preflight = None
         self.effect_preflight = None
         self.state_allowed = None
@@ -350,10 +351,19 @@ class PhysicalSessions:
             return
         transport = self._adapters[frame.device_id].transport
         try:
-            trace.record(frame,started,getattr(transport,"last_wire",None),
-                         getattr(transport,"last_renewal",None))
+            trace.record(frame,started,getattr(transport,"last_wire",None),None)
         except (ValueError,TypeError,KeyError,AttributeError,OverflowError):
             # Diagnostics must not interrupt or retry the actual submission.
+            trace.invalid = True
+
+    def _record_trial_maintenance(self, device, session_id, generation, observed_at):
+        trace = self._trial_traces.get(session_id)
+        if trace is None:
+            return
+        try:
+            transport = self._adapters[device].transport
+            trace.record_renewal(device,generation,getattr(transport,"last_renewal",None),observed_at)
+        except (ValueError,TypeError,KeyError,AttributeError,OverflowError):
             trace.invalid = True
 
     def bind_trial_provenance(self, session_id, provenance):

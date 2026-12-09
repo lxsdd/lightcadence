@@ -157,6 +157,43 @@ class EnrollmentTests(unittest.IsolatedAsyncioTestCase):
             at[0] += 1.
         self.assertEqual(self.state.writes, [("lamp", ORIGINAL)]*4)
 
+    async def test_trial_retains_real_renewals_even_without_following_colour_frame(self):
+        at=[100.]
+        profile=replace(self.p,model="color4",interval=.1)
+        self.runtime=PhysicalSessions([profile],self.state,enabled=True,clock=lambda:at[0])
+        self.addCleanup(self.runtime._adapters["lamp"].transport.close)
+        effect=Effect(EffectKind.TIMELINE,tracks=(Track("trial",(Clip(0,24,Layer(EFFECT)),)),),
+                      loop=False,auto_end=True)
+        pending=asyncio.create_task(self.runtime.start("renewal-trace","zone",["lamp"],effect,trial_fps=25))
+        msg,addr=await self.receive()
+        self.assertEqual(msg["method"],"udp_sess_new")
+        self.peer.sendto(json.dumps({"id":msg["id"],"method":"udp_sess_token",
+            "params":{"token":"a"*32}}).encode(),addr)
+        session=await pending
+        self.runtime.tick()
+        await self.runtime.output.drain()
+        self.assertEqual((await self.receive())[0]["method"],"set_scene")
+        # Suppress only the next colour deadline in this isolated scheduler
+        # fixture; the original maintenance scheduler and UDP remain active.
+        self.runtime.output._next_due["lamp"]=124.
+        for now in (108.,116.):
+            at[0]=now
+            self.runtime.tick()
+            keep,addr=await self.receive()
+            self.assertEqual(keep["method"],"udp_sess_keep_alive")
+            self.peer.sendto(json.dumps({"id":keep["id"],"token":"a"*32}).encode(),addr)
+            await self.runtime.output.drain()
+            self.assertEqual(self.runtime.output.metrics()["lamp"]["submitted"],1)
+        self.state.states["lamp"]=CHANGED
+        self.assertEqual((await self.runtime.stop(session.id,session.revision)).phase,Phase.STOPPED)
+        result=self.runtime.trial_result(session.id)
+        self.assertEqual(result["devices"]["lamp"]["captured"],1)
+        self.assertEqual(result["devices"]["lamp"]["renewals"],[
+            {"start_seconds":8.,"end_seconds":8.},{"start_seconds":16.,"end_seconds":16.}])
+        self.assertTrue(result["restore_confirmed_by_engine"])
+        self.assertFalse(result["hardware_qualified"])
+        self.assertFalse(result["trace_invalid"])
+
     async def test_rate_trial_invalid_or_failed_admission_never_changes_cadence(self):
         effect = Effect(EffectKind.TIMELINE, tracks=(Track("trial", (Clip(0,24,Layer(EFFECT)),)),),
                         loop=False, auto_end=True)

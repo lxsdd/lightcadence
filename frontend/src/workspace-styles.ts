@@ -58,6 +58,17 @@ export const workspaceStyles=css`
   .home-summary .room-grid+h3{margin-block-start:24px}
   @container lightcadence (max-width:480px){.room-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.room-card,.light-card,.scene-card{padding:10px}}
   @container lightcadence (max-width:300px){.room-grid{grid-template-columns:minmax(0,1fr)}}
+  .quick-play{max-inline-size:48rem;inline-size:100%;align-self:center;display:flex;flex-direction:column;gap:12px}
+  .quick-play h2,.quick-play h3,.quick-play p{margin:0}
+  .quick-play h2{font-size:clamp(24px,4cqi,32px)}
+  .play-preview{block-size:clamp(60px,12cqi,128px);border-radius:14px;border:1px solid var(--divider-color,#596273)}
+  .play-caption{font-size:.875rem;color:var(--secondary-text-color,#bec5cf)}
+  .play-lamps{display:flex;gap:8px;flex-wrap:wrap}
+  .play-lamps span{border:1px solid var(--divider-color,#596273);border-radius:8px;padding:8px;max-inline-size:100%}
+  .quick-play button{min-block-size:48px}
+  .quick-play .play-action{min-block-size:58px;font-size:1.08rem;font-weight:600}
+  .quick-play details{padding:10px;border:1px solid var(--divider-color,#596273);border-radius:8px}
+  .quick-play summary{min-block-size:44px;align-content:center;cursor:pointer}
   .overview-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr));gap:12px}
   .overview-grid article{margin:0}
   .overview-grid strong{font-size:clamp(24px,3cqi,38px)}

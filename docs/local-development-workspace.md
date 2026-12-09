@@ -104,3 +104,25 @@ Unenrolled lights remain visible with a path to device details. The HA platform
 label is not a manufacturer/transport attestation. Tuya integration names can
 explain a missing local profile but never infer protocol version, datapoints,
 credentials or device capabilities; no config file or HA registry is written.
+
+
+### Simple saved-scene playback (primary native workspace)
+
+Selecting a saved local scene opens a focused playback page, not the effect
+editor. It shows the scene name, nominal colour preview, saved master level,
+exact participant names and saved stop policy. Selection sends no output.
+Explicit Play submits the existing scene_start command with engine instance,
+library revision, scene ID and exact ordered membership, not editor fields.
+The server resolves the saved scene using its existing revisioned launch
+contract. Missing/unavailable/unenrolled, leased, or recovery/maintenance-
+blocked participants prevent the simple start. Audio-dependent scenes still
+use the editor for explicit source selection. A changed library requires
+reselection. Successful starts move to the existing running view; saved-scene
+names replace opaque zone IDs in running titles. Uncertain replies retain the
+same request, reachable from the global playback bar; manual discard requires
+explicit review confirmation, never stops or replays output. No automatic
+retry. Existing original output/lease/restore authority is unchanged.
+Browser regression exercises the built native component at desktop, tablet and
+mobile sizes, selection without commands, stale library and lease refusal,
+identical explicit retry, stop, and manual editor target separation. Synthetic
+browser inputs are not visual or optical hardware acceptance.

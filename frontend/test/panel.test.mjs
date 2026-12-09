@@ -1496,6 +1496,12 @@ try {
       await main.getByRole("button",{name:"Weißlicht anwenden"}).click();
       await main.getByRole("status").filter({hasText:"Manual state readback confirmed"}).waitFor();
       assert.deepEqual(await page.evaluate(()=>window.focusCalls.find(x=>x.payload?.op==="manual_set").payload.state),{power:true,kelvin:2700,brightness_pct:50});
+      await nav.getByRole("button",{name:"Kalibrierung",exact:false}).click();
+      await main.getByRole("heading",{name:"Farben und Weißlicht abstimmen"}).waitFor();
+      await main.getByLabel("Referenzleuchte",{exact:true}).selectOption("a");
+      assert.equal(await main.getByRole("button",{name:"Vergleich starten",exact:true}).isDisabled(),true);
+      await main.getByText("Wähle zwei Leuchten aus.",{exact:true}).waitFor();
+      assert.equal(await main.locator("section[aria-labelledby=manual]").isVisible(),false);
       await nav.getByRole("button",{name:"Grundriss",exact:false}).click();
       assert.equal(await page.evaluate(()=>window.focusCalls.some(x=>x.workspace==="simulation")),false);
       await main.getByRole("button",{name:"Optionale virtuelle Vorschau"}).click();

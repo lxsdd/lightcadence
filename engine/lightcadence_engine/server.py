@@ -154,18 +154,21 @@ def local_credentials(env):
     return token, port
 
 
-def check_configuration(env):
+def check_configuration(env, *, baseline_device_file=None):
     local_credentials(env)
-    return check_local_configuration(env)
+    return check_local_configuration(env, baseline_device_file=baseline_device_file)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check-config", action="store_true", help="Read-only local configuration check; no engine or device startup")
+    parser.add_argument("--baseline-device-file", help="With --check-config only: verify an additive Tuya enrollment against the explicit original device file")
     args = parser.parse_args()
+    if args.baseline_device_file is not None and not args.check_config:
+        parser.error("--baseline-device-file requires --check-config")
     if args.check_config:
         try:
-            result = check_configuration(os.environ)
+            result = check_configuration(os.environ, baseline_device_file=args.baseline_device_file)
         except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
             print(json.dumps({"configuration_valid": False, "hardware_qualified": False}))
             raise SystemExit(1) from None

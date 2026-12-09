@@ -212,3 +212,60 @@ class DeploymentTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             check_configuration(env)
         self.assertFalse((root / "library.lock").exists())
+
+
+    async def test_additive_tuya_preflight_preserves_existing_enrollment(self):
+        root = self.path.parent
+        baseline = root / "baseline.json"
+        token = root / "token"
+        token.write_text("synthetic_" + "a" * 32)
+        existing = {**self.device, "transport": "yeelight_tcp", "interval": 1.0,
+                    "ct_min_kelvin": 2700, "ct_max_kelvin": 6500}
+        tuya = {"ha_registry_id": "fixture-tuya", "model": "fixture-rgb", "firmware": "1",
+                "host": "127.0.0.2", "interval": .25, "lan_id": "fixture-lan",
+                "transport": "tuya_v35",
+                "tuya": {"local_key": "synthetic-key-12", "power_dp": 20,
+                         "mode_dp": 21, "colour_dp": 24}}
+        baseline.write_text(json.dumps({**self.document, "devices": [existing]}))
+        self.save({**self.document, "devices": [existing, tuya]})
+        env = {**self.env, "LIGHTCADENCE_TOKEN_FILE": str(token)}
+        before = {p.name: p.read_bytes() for p in root.iterdir()}
+        with patch("socket.socket", side_effect=AssertionError("unexpected network")):
+            result = check_configuration(env, baseline_device_file=baseline)
+        self.assertEqual(result["tuya_extension"], {"unchanged_devices": 1,
+                         "added_tuya_devices": 1, "candidate_devices": 2,
+                         "hardware_qualified": False})
+        self.assertEqual(result["devices"], 2)
+        self.assertEqual(result["native_kelvin_devices"], 1)
+        self.assertEqual({p.name: p.read_bytes() for p in root.iterdir()}, before)
+        for private in (tuya["lan_id"], tuya["host"], tuya["tuya"]["local_key"], tuya["ha_registry_id"]):
+            self.assertNotIn(private, json.dumps(result))
+        other = {**existing, "ha_registry_id": "other", "host": "127.0.0.3", "lan_id": "0x5678"}
+        for candidate in ([tuya], [existing], [existing, other],
+                          [{**existing, "interval": 2.0}, tuya],
+                          [{**existing, "host": "127.0.0.4"}, tuya],
+                          [existing, {**tuya, "host": existing["host"]}],
+                          [existing, {**tuya, "ha_registry_id": existing["ha_registry_id"]}],
+                          [existing, {**tuya, "tuya": {**tuya["tuya"], "mode_dp": 20}}]):
+            self.save({**self.document, "devices": candidate})
+            with patch("socket.socket", side_effect=AssertionError("unexpected network")):
+                with self.assertRaises(ValueError):
+                    check_configuration(env, baseline_device_file=baseline)
+        # Existing Tuya credential changes are not invisible just because the
+        # recovery binding digest intentionally excludes the credential.
+        baseline.write_text(json.dumps({**self.document, "devices": [existing, tuya]}))
+        other_tuya = {**tuya, "ha_registry_id": "other-tuya", "host": "127.0.0.3",
+                      "lan_id": "fixture-second"}
+        changed = {**tuya, "tuya": {**tuya["tuya"], "local_key": "synthetic-key-34"}}
+        self.save({**self.document, "devices": [existing, changed, other_tuya]})
+        with patch("socket.socket", side_effect=AssertionError("unexpected network")):
+            with self.assertRaises(ValueError):
+                check_configuration(env, baseline_device_file=baseline)
+        self.save({**self.document, "devices": [existing, tuya, other_tuya]})
+        with patch("socket.socket", side_effect=AssertionError("unexpected network")):
+            result = check_configuration(env, baseline_device_file=baseline)
+        self.assertEqual(result["tuya_extension"]["unchanged_devices"], 2)
+        self.assertEqual(result["tuya_extension"]["added_tuya_devices"], 1)
+        with self.assertRaises(ValueError):
+            check_configuration({"LIGHTCADENCE_TOKEN_FILE": str(token)}, baseline_device_file=baseline)
+        self.assertFalse((root / "recovery.lock").exists())

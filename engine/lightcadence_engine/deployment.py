@@ -153,12 +153,36 @@ def check_directory(value, lock_name):
     return directory
 
 
-def check_local_configuration(env):
+def check_tuya_extension(baseline_path, bindings, tuya, keys):
+    """Check a proposed additive Tuya enrollment against an explicit baseline.
+
+    Compare the parsed original binding objects, not just recovery digests:
+    those intentionally omit credentials, endpoints and cadence. No network
+    requests or writes; the result contains counts only.
+    """
+    old_y, old_t, old_keys = read_bindings(readable_file(baseline_path))
+    compose_candidate(old_y, old_t)
+    old = {b.profile.device_id: b for b in (*old_y, *old_t)}
+    new = {b.profile.device_id: b for b in (*bindings, *tuya)}
+    if not old.keys() <= new.keys():
+        raise ValueError("existing enrollment missing from candidate")
+    if any(old[d] != new[d] or old_keys[d] != keys[d] for d in old):
+        raise ValueError("existing enrollment changed in candidate")
+    additions = new.keys() - old.keys()
+    if not additions or any(not isinstance(new[d], TuyaBinding) for d in additions):
+        raise ValueError("explicit additive Tuya enrollment required")
+    return {"unchanged_devices": len(old), "added_tuya_devices": len(additions),
+            "candidate_devices": len(new), "hardware_qualified": False}
+
+
+def check_local_configuration(env, *, baseline_device_file=None):
     """Read-only advisory check; no locks, runtime startup, journal creation or I/O to lamps."""
     mode = env.get("LIGHTCADENCE_MODE", "preview")
     path = env.get("LIGHTCADENCE_DEVICE_FILE")
     journal_dir = env.get("LIGHTCADENCE_JOURNAL_DIR")
     library_dir = env.get("LIGHTCADENCE_LIBRARY_DIR")
+    if baseline_device_file is not None and mode != "physical_candidate":
+        raise ValueError("Tuya extension comparison requires physical candidate mode")
     if mode=="simulation":
         directory,reference=simulation_reference(env,check_only=True)
         ProjectLibrary.read_document(directory/"library-v1.json")
@@ -185,6 +209,8 @@ def check_local_configuration(env):
     # The original production constructors perform cross-profile uniqueness and
     # endpoint validation. With no journal they allocate only in-memory state.
     compose_candidate(bindings, tuya)
+    if baseline_device_file is not None:
+        result["tuya_extension"] = check_tuya_extension(baseline_device_file, bindings, tuya, keys)
     journal = check_directory(journal_dir, "recovery.lock")
     if library is not None and os.path.samefile(journal, library):
         raise ValueError("journal and library must be separate directories")

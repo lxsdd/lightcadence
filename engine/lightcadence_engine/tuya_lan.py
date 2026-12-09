@@ -22,6 +22,10 @@ class TuyaError(OSError):
     pass
 
 
+class _TuyaSnapshotError(TuyaError):
+    """Only locally generated, allowlisted snapshot diagnostics."""
+
+
 @dataclass(frozen=True, slots=True)
 class TuyaBinding:
     profile: ChromaProfile
@@ -84,14 +88,18 @@ def project_state(state):
 def _decode_response(binding, response):
     if (not isinstance(response, dict) or "Err" in response or "Error" in response
             or not isinstance(response.get("dps"), dict)):
-        raise TuyaError("Tuya status unavailable")
+        raise _TuyaSnapshotError("Tuya status unavailable or unsupported")
     dps = response["dps"]
+    if any(str(dp) not in dps for dp in binding.dps):
+        raise _TuyaSnapshotError("incomplete Tuya state")
+    if dps[str(binding.mode_dp)] != "colour":
+        raise _TuyaSnapshotError("unsupported Tuya colour mode")
+    if type(dps[str(binding.power_dp)]) is not bool:
+        raise _TuyaSnapshotError("invalid Tuya power state")
     try:
-        if dps[str(binding.mode_dp)] != "colour":
-            raise ValueError
         return decode_state(dps[str(binding.power_dp)], dps[str(binding.colour_dp)])
-    except (KeyError, ValueError, TypeError):
-        raise TuyaError("unsupported or incomplete Tuya RGB state") from None
+    except (ValueError, TypeError):
+        raise _TuyaSnapshotError("invalid Tuya HSV state") from None
 
 
 def _commands(binding, state):
@@ -188,6 +196,8 @@ class TuyaStatePort:
                     device.close()
             try:
                 state = await _settled_call(transaction)
+            except _TuyaSnapshotError:
+                raise
             except Exception:
                 raise TuyaError("Tuya status unavailable or unsupported") from None
         # Model/FW are owner-enrolled metadata, not reported by this status API.

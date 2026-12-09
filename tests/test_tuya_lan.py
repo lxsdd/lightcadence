@@ -136,6 +136,35 @@ class TuyaTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await runtime.close()
 
+    async def test_snapshot_refusal_distinguishes_mode_mapping_and_invalid_values(self):
+        peer = SdkPeer()
+        runtime = compose_mixed_candidate([], [binding()], enabled=True, factory=peer)
+        original = dict(peer.dps)
+        try:
+            for index, (dps, reason) in enumerate((
+                    ({**original, "21": "scene"}, "unsupported_or_external_mode"),
+                    ({**original, "21": "white"}, "unsupported_or_external_mode"),
+                    ({k: v for k, v in original.items() if k != "24"}, "incomplete_state"),
+                    ({**original, "20": 1}, "invalid_state"),
+                    ({**original, "24": "private-invalid-data"}, "native_hsv_invalid"),
+                    ({**original, "24": "ffff00000320"}, "native_hsv_invalid"))):
+                peer.dps = dps
+                with self.assertRaises(TuyaError) as caught:
+                    await runtime.command({**start_body(), "request_id": "refusal-" + str(index)})
+                self.assertEqual(caught.exception.admission_details.failures,
+                    ({"device_id": "tuya", "phase": "state_read", "reason": reason},))
+                self.assertNotIn("private-invalid-data", str(caught.exception))
+                self.assertEqual(peer.writes, [])
+                self.assertEqual(runtime.manager.snapshots(), ())
+                self.assertTrue(all(c.closed for c in peer.connections))
+                self.assertFalse(runtime.physical._reserved)
+            peer.dps = original
+            await runtime.command({**start_body(), "request_id": "valid-after-refusals"})
+            await runtime.physical.output.drain()
+            self.assertIsNotNone(runtime.manager.owner("tuya"))
+        finally:
+            await runtime.close()
+
     async def test_invalid_mode_and_uncertain_output_no_reconnect(self):
         peer = SdkPeer()
         runtime = compose_mixed_candidate([], [binding()], enabled=True, factory=peer)

@@ -31,3 +31,29 @@ mode and incomplete snapshots are refused. Never power on an already-off
 device just to change hidden attributes. Actual device acceptance, datapoint
 maps, colour/brightness calibration, physical timing, failure/recovery
 and coexistence with external clients are still required.
+
+## Additive local enrollment preflight
+
+Before a separately approved integration, the existing `--check-config`
+command accepts an optional `--baseline-device-file` pointing to the explicit
+original device file. `LIGHTCADENCE_DEVICE_FILE` points to the independently
+prepared candidate file. Both files stay owner-local. This is an optional
+read-only comparison, never a new startup or installation path. It validates
+both complete configurations with the original constructors, requires every
+existing parsed binding (including identity, transport, endpoints, cadence,
+capabilities and credentials) to remain identical, and permits only new
+explicit Tuya bindings. Duplicate physical hosts and incomplete/invalid
+profiles are refused by the existing constructors. The result adds counts
+of unchanged and added devices only; no profile contents, identifiers or
+secrets. The normal persistence/recovery review remains part of the existing
+preflight. A valid configuration is not permission to install or operate it.
+No device discovery, status request, state write, file write, lock creation,
+restart or credentials acquisition. Original file and journal remain untouched.
+
+Read-only admission review and explicit direct physical start now distinguish
+unsupported colour mode, missing declared datapoints, invalid boolean power,
+invalid native HSV and unavailable status. The existing diagnostic allowlist
+and localized Teststudio messages are reused. The additional refusal reasons
+never relax exact state capture, support other colour modes, send a command,
+or imply optical/device acceptance. The actual native Tuya device still needs
+an owner-approved configuration and bounded coexistence/restore qualification.

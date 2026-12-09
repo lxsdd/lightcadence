@@ -1459,6 +1459,24 @@ try {
       await studio.getByRole("button",{name:"Test ausdrücklich starten"}).click();
       await page.getByRole("button",{name:"Beenden: color4-comparison"}).click();
       assert.deepEqual(await page.evaluate(()=>window.studioCalls.map(x=>x.op)),["trial_prepare","start","stop"]);
+      await page.evaluate(()=>{
+        const el=document.querySelector("lightcadence-panel");
+        el.studioResult={id:"show",requested_fps:25,duration_seconds:24,active_seconds:24,
+          stop_reason:"auto_end",measurement_complete:true,restore_confirmed_by_engine:true,
+          cadence_assessable:true,transport_clean:true,participants:1,shared_sequence_count:0,
+          observed_sequence_count:2,max_shared_send_offset_ms:null,
+          devices:{a:{captured:2,max_gap_ms:40,p95_gap_ms:40,wire_values_complete:true,
+          frames:[],renewals:[],counters:{},window_timing:{start_gap_ms:100,end_gap_ms:23860,max_gap_ms:23860}}}};
+      });
+      await studio.getByText(/Gesamtlaufzeit-Lücke 23860\.0 ms/).waitFor();
+      await studio.getByText(/Gemeinsame Sequenzen 0 von 2/).waitFor();
+      await page.evaluate(()=>{
+        const el=document.querySelector("lightcadence-panel");
+        const old=structuredClone(el.studioResult);
+        delete old.devices.a.window_timing;
+        el.studioResult=old;
+      });
+      await studio.getByText(/Gesamtlaufzeit-Lücke nicht erfasst/).waitFor();
       await page.close();
     }
   });

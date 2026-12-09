@@ -20,6 +20,12 @@ The original output coordinator records test-only send start, sequence,
 target time and the actual encoded Chroma RGB/brightness integers, with
 observed successful renewal markers. Per-device count, gap distribution and
 shared sequence offsets distinguish cadence evidence from lifecycle evidence.
+The optional per-device window_timing includes the leading and trailing gaps
+in the actual active window, including a full-window gap for zero submissions.
+It is unavailable for invalid, truncated, detached or count-mismatched traces,
+unknown duration or out-of-window timestamps. The existing interior max_gap_ms
+keeps its meaning; old saved results remain readable and explicitly show that
+full-window timing was not captured. No arbitrary optical or cadence threshold.
 No optical claim. Eight unsaved completed measurements are retained in RAM;
 explicit Save writes one immutable test-result UUID file under the existing
 persistent library lock using its atomic write path, only while sessions are

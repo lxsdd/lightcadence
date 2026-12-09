@@ -59,3 +59,39 @@ class TrialTraceTests(unittest.TestCase):
         self.assertFalse(row["measurement_complete"])
         self.assertFalse(row["cadence_assessable"])
         self.assertTrue(row["trace_invalid"])
+
+    def test_active_window_includes_head_tail_and_no_submissions(self):
+        t=self.trace()
+        self.send(t,"a",1,.1)
+        self.send(t,"a",2,.14)
+        row=self.result(t)
+        a,b=row["devices"]["a"],row["devices"]["b"]
+        self.assertAlmostEqual(a["max_gap_ms"],40)
+        self.assertAlmostEqual(a["window_timing"]["start_gap_ms"],100)
+        self.assertAlmostEqual(a["window_timing"]["end_gap_ms"],23860)
+        self.assertAlmostEqual(a["window_timing"]["max_gap_ms"],23860)
+        self.assertEqual(b["window_timing"],{"start_gap_ms":None,"end_gap_ms":None,
+                                              "max_gap_ms":24000})
+        self.assertFalse(row["cadence_assessable"])
+        self.assertFalse(row["hardware_qualified"])
+
+    def test_window_unknown_when_time_or_trace_is_not_complete(self):
+        t=self.trace(("a",))
+        self.send(t,"a",1,.1)
+        self.send(t,"a",2,.2)
+        self.session.generation=2
+        for elapsed in (None,True,float("nan"),-.1,.15):
+            row=t.report(self.session,{"stop_reason":"manual","active_seconds":elapsed},self.metrics)
+            self.assertIsNone(row["devices"]["a"]["window_timing"])
+        self.assertIsNotNone(self.result(t)["devices"]["a"]["window_timing"])
+        self.metrics["a"]["submitted"]+=1
+        self.assertIsNone(self.result(t)["devices"]["a"]["window_timing"])
+        self.metrics["a"]["submitted"]-=1
+        t.truncated=True
+        self.assertIsNone(self.result(t)["devices"]["a"]["window_timing"])
+        t.truncated=False
+        t.invalid=True
+        self.assertIsNone(self.result(t)["devices"]["a"]["window_timing"])
+        t.invalid=False
+        self.session.detached=("a",)
+        self.assertIsNone(self.result(t)["devices"]["a"]["window_timing"])

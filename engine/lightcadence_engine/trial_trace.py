@@ -60,22 +60,36 @@ class TrialTrace:
     def report(self, session, evidence, metrics):
         devices={}
         by_sequence={}
+        elapsed=evidence.get("active_seconds")
+        window_valid=(session.phase=="stopped" and not session.detached
+                      and session.generation==self.generation+1
+                      and type(elapsed) in (float,int) and isfinite(elapsed) and elapsed>=0
+                      and not self.invalid and not self.truncated)
         for d,rows in self.frames.items():
             deltas={k:metrics[d][k]-self.baseline[d][k] for k in COUNTERS}
             times=[row["send_seconds"] for row in rows]
             gaps=sorted((b-a)*1000 for a,b in zip(times,times[1:]))
             for row in rows:
                 by_sequence.setdefault(row["sequence"],[]).append(row["send_seconds"])
+            # Interior inter-frame gaps do not describe the entire active window.
+            # Include both edges only for a complete, count-matched local trace.
+            window_timing=None
+            if (window_valid and len(rows)==deltas["submitted"]
+                    and (not times or times[-1]<=elapsed)):
+                start_gap=times[0]*1000 if times else None
+                end_gap=(elapsed-times[-1])*1000 if times else None
+                window_timing={"start_gap_ms":start_gap,"end_gap_ms":end_gap,
+                               "max_gap_ms":max(gaps+[start_gap,end_gap]) if times else elapsed*1000}
             devices[d]={"counters":deltas,"captured":len(rows),
                         "first_seconds":times[0] if times else None,
                         "last_seconds":times[-1] if times else None,
                         "p95_gap_ms":gaps[ceil(.95*len(gaps))-1] if gaps else None,
                         "max_gap_ms":max(gaps,default=None),
+                        "window_timing":window_timing,
                         "wire_values_complete":bool(rows) and all(row["rgb"] is not None for row in rows),
                         "frames":deepcopy(rows),"renewals":deepcopy(self.renewals[d])}
         offsets=[(max(v)-min(v))*1000 for v in by_sequence.values()
                  if len(v)==len(devices) and len(devices)>1]
-        elapsed=evidence.get("active_seconds")
         restored=(session.phase=="stopped" and not session.detached and session.stop_policy=="restore")
         complete=(restored and evidence.get("stop_reason")=="auto_end"
                   and type(elapsed) in (float,int) and isfinite(elapsed)

@@ -1682,7 +1682,7 @@ try {
     assert.equal(await main.getByText("Virtual A",{exact:false}).count(),0);
     assert.equal(await sim.getByText("Physical A",{exact:false}).count(),0);
     await page.evaluate(()=>window.primaryOffline=true);
-    await main.getByRole("button",{name:"Refresh",exact:true}).click();
+    await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
     await main.getByText("Nicht verbunden",{exact:true}).waitFor();
     await sim.getByText("Connected",{exact:true}).waitFor();
     const calls=await page.evaluate(()=>window.scopeCalls.filter(x=>x.type==="lightcadence/catalog"));

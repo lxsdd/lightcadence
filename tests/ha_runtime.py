@@ -502,6 +502,10 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
     registry.async_update_entity(a.entity_id, disabled_by=None)
     c = registry.async_get_or_create("light", "demo", "not-enrolled",
                                     suggested_object_id="not_enrolled")
+    from homeassistant.helpers import area_registry as ar
+    area = ar.async_get(hass).async_create("Synthetic living room")
+    registry.async_update_entity(a.entity_id, area_id=area.id)
+    registry.async_update_entity(c.entity_id, area_id=area.id)
     fixture = SimpleNamespace(chroma_messages=[])
     peers = []
     engine = None
@@ -569,6 +573,12 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             cat = await command(ws, 1, "lightcadence/catalog")
             assert cat["success"] and cat["result"]["physical_output_enabled"], cat
             assert {l["id"] for l in cat["result"]["lights"]} == {a.id, b.id}
+            all_lights = {l["id"]: l for l in cat["result"]["spatial_lights"]}
+            assert all_lights[a.id]["area_name"] == area.name
+            assert all_lights[a.id]["area_id"] == area.id
+            assert all_lights[c.id]["area_name"] == area.name
+            assert all_lights[c.id]["platform"] == "demo"
+            assert c.id not in {l["id"] for l in cat["result"]["lights"]}
         async with await auth(session, admin) as review_ws:
             review = await command(review_ws,1,"lightcadence/quota_maintenance",entry_id=entry_id)
             assert review["success"] and review["result"]["provider_status"]=="provider_not_loaded",review

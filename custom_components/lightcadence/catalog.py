@@ -5,7 +5,7 @@ an entity registry entry. Multi-channel devices and groups need later mapping.
 """
 from math import isfinite
 
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
 
 
 def cached_light_state(state):
@@ -54,17 +54,23 @@ def cached_light_state(state):
 
 def light_catalog(hass):
     lights = []
+    areas, devices = ar.async_get(hass), dr.async_get(hass)
     for entry in er.async_get(hass).entities.values():
         if entry.domain != "light" or entry.disabled or entry.hidden:
             continue
         state = hass.states.get(entry.entity_id)
         name = entry.name or (state.name if state is not None else None)
         name = name or entry.original_name or entry.entity_id
+        device = devices.async_get(entry.device_id) if entry.device_id else None
+        area_id = entry.area_id or (device.area_id if device else None)
+        area = areas.async_get_area(area_id) if area_id else None
         lights.append({
             "id": entry.id,
             "entity_id": entry.entity_id,
             "name": name,
-            "area_id": entry.area_id,
+            "area_id": area.id if area else None,
+            "area_name": area.name if area else None,
+            "platform": entry.platform,
             "available": state is not None and state.state not in ("unavailable", "unknown"),
             "physical_output_enabled": False,
             "observation": cached_light_state(state),

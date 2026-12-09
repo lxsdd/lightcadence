@@ -86,3 +86,21 @@ path and its identical explicit retry. Running device errors are displayed
 only for the matching session and generation. No extra reads, retry, network
 or quota policy changes. Scope is direct physical start; other operations
 retain their existing conservative outcome handling.
+
+
+### Room-first primary workspace
+
+The primary HA panel groups visible registered lights using the HA area
+registry (entity assignment takes precedence over device assignment). Room
+selection only filters cards. The overview intentionally does not list every
+lamp until a room or All Lights is selected; saved local scenes remain visible.
+A lamp card opens the existing manual editor without sending a command; newly
+selected lamps start with their valid HA-cached RGB/brightness/Kelvin values
+when available, otherwise clearly editable defaults. A saved scene card stages
+its existing editor and does not start it. The original effect preflight and
+explicit start remain mandatory. The four daily work areas are separated from
+advanced tools; the legacy standalone test workspace retains its full menu.
+Unenrolled lights remain visible with a path to device details. The HA platform
+label is not a manufacturer/transport attestation. Tuya integration names can
+explain a missing local profile but never infer protocol version, datapoints,
+credentials or device capabilities; no config file or HA registry is written.

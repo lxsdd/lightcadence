@@ -41,6 +41,23 @@ export const workspaceStyles=css`
   @container lightcadence (max-width:760px){.session-bar{position:static}.quick-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
   @container lightcadence (max-width:360px){.quick-grid{grid-template-columns:minmax(0,1fr)}}
   .quick-tile[aria-current="page"]{border:2px solid var(--primary-color,#237db8);background:var(--card-background-color,#202735)}
+  .expert-nav{margin-block-start:12px;border-top:1px solid var(--divider-color,#596273);padding-block-start:8px}
+  .expert-nav>summary{font-weight:600;cursor:pointer;min-block-size:44px;align-content:center}
+  .focused-nav .quick-grid{grid-template-columns:repeat(4,minmax(0,1fr))}
+  @container lightcadence (max-width:760px){.focused-nav .quick-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  @container lightcadence (max-width:360px){.focused-nav .quick-grid{grid-template-columns:minmax(0,1fr)}}
+  .room-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));gap:12px}
+  .room-grid article{margin:0}
+  .room-card,.light-card,.scene-card{display:flex;flex-direction:column;align-items:flex-start;gap:8px;min-inline-size:0;text-align:start;padding:14px;border-radius:12px}
+  .room-card{min-block-size:84px;background:var(--card-background-color,#202735)}
+  .room-card[aria-pressed="true"]{border:2px solid var(--primary-color,#237db8)}
+  .light-card,.scene-card{background:var(--secondary-background-color,#303948)}
+  .light-card button,.scene-card button{margin-block-start:auto;inline-size:100%}
+  .scene-sample{display:block;inline-size:100%;block-size:30px;border-radius:6px;border:1px solid var(--divider-color,#596273)}
+  .home-summary h3{margin-block-start:24px}
+  .home-summary .room-grid+h3{margin-block-start:24px}
+  @container lightcadence (max-width:480px){.room-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.room-card,.light-card,.scene-card{padding:10px}}
+  @container lightcadence (max-width:300px){.room-grid{grid-template-columns:minmax(0,1fr)}}
   .overview-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr));gap:12px}
   .overview-grid article{margin:0}
   .overview-grid strong{font-size:clamp(24px,3cqi,38px)}

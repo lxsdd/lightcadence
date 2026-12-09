@@ -184,6 +184,30 @@ class PhysicalApiTests(unittest.IsolatedAsyncioTestCase):
             async with asyncio.timeout(.02):
                 await self.receive()
 
+    async def test_studio_prepare_is_original_template_and_no_device_io(self):
+        from dataclasses import replace
+        from engine.lightcadence_engine.trial_plan import studio_cases, request
+        profile=replace(self.profile,model="color4",interval=.1)
+        runtime=PhysicalRuntime([profile],self.authority,enabled=True)
+        async with TestServer(create_app(TOKEN,runtime)) as server:
+            for case in studio_cases():
+                body={"op":"trial_prepare","instance_id":runtime.instance_id,
+                      "template":case.label,"devices":["lamp"],"request_id":"studio"}
+                async with self.client.post(server.make_url("/v1/physical"),json=body,headers=self.headers) as res:
+                    self.assertEqual(res.status,200)
+                    state=await res.json()
+                self.assertEqual(state["trial_preparation"]["request"],
+                    request(case,["lamp"],instance_id=runtime.instance_id,request_id="studio"))
+                self.assertFalse(state["trial_preparation"]["device_io"])
+                self.assertEqual(state["sessions"],[])
+            for bad in ({"template":"unknown"},{"devices":["lamp","lamp"]},{"devices":["unknown"]}):
+                async with self.client.post(server.make_url("/v1/physical"),json={**body,**bad},headers=self.headers) as res:
+                    self.assertEqual(res.status,400)
+            self.assertEqual(self.authority.writes,[])
+            with self.assertRaises(TimeoutError):
+                async with asyncio.timeout(.02):
+                    await self.receive()
+
     async def test_default_no_physical_route_and_explicit_opt_in(self):
         with self.assertRaises(ValueError):
             PhysicalRuntime([self.profile], self.authority)

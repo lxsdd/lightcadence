@@ -163,7 +163,7 @@ def validate_preview_selection(hass, payload):
         if "device_id" not in sel:
             return
         devices = [sel["device_id"]]
-    elif payload.get("op") in ("start", "scene_start", "scene_review", "effect_template_review", "calibration_start", "calibration_project", "calibration_scene_project", "calibration_scene_start"):
+    elif payload.get("op") in ("start", "scene_start", "scene_review", "effect_template_review", "calibration_start", "calibration_project", "calibration_scene_project", "calibration_scene_start", "admission_review", "trial_prepare"):
         devices = payload.get("devices")
     else:
         return

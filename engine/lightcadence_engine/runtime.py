@@ -647,8 +647,9 @@ class PhysicalRuntime(PreviewRuntime):
         # repeat it. No auto retry, no release of unconfirmed device leases.
 
     def state(self):
+        from .trial_plan import studio_templates
         result = super().state()
-        result.update(output_mode="physical_candidate", physical_output_enabled=True,
+        result.update(trial_templates=studio_templates(),output_mode="physical_candidate", physical_output_enabled=True,
                       hardware_qualified=False, enrolled_devices=self.enrolled_devices,
                       device_transports=self.device_transports, calibration_bindings=self.device_bindings,
                       calibration_coverage=self.calibration_coverage(),
@@ -970,6 +971,27 @@ class PhysicalRuntime(PreviewRuntime):
     async def command(self, body):
         if self._closing:
             raise ValueError("runtime closing")
+        if isinstance(body, dict) and body.get("op") == "trial_prepare":
+            from .trial_plan import studio_cases, request
+            fields(body, ("op","template","request_id","devices"))
+            if not isinstance(body["devices"],list):
+                raise ValueError("explicit devices required")
+            devices = body["devices"]
+            self.validate_primary_devices(devices)
+            candidates = [c for c in studio_cases() if c.label == body["template"]]
+            if len(candidates) != 1:
+                raise ValueError("unknown comparison template")
+            if any(d not in self.device_bindings or
+                   self.device_bindings[d]["model"] != "color4" or
+                   self.device_bindings[d]["transport"] != "chroma_v2" or
+                   not 0 < self.device_transports[d]["interval_seconds"] <= .1
+                   for d in devices):
+                raise ValueError("comparison requires enrolled Color4 Chroma")
+            prepared = request(candidates[0],devices,instance_id=self.instance_id,
+                               request_id=identity(body["request_id"]))
+            return {**self.state(),"trial_preparation":{"template":body["template"],
+                    "request":prepared,"library_revision":self.library.data["revision"],
+                    "device_io":False}}
         if isinstance(body, dict) and body.get("op") == "admission_review":
             fields(body, ("op","devices"))
             self.validate_primary_devices(body["devices"])

@@ -1428,6 +1428,40 @@ try {
     assert.deepEqual(errors,[]);
     await page.close();
   });
+  await test("German quickstart and explicit Teststudio prepare/start/stop in built panel",async()=>{
+    for(const viewport of [{width:1280,height:850},{width:820,height:900},{width:390,height:844}]){
+      const page=await browser.newPage({viewport});
+      await page.goto(origin);
+      await page.evaluate(async()=>{
+        await customElements.whenDefined("lightcadence-panel");
+        const el=document.querySelector("lightcadence-panel");
+        window.studioCalls=[];
+        const s={schema_version:1,instance_id:"studio-instance",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a"],sessions:[],targets:{},library:{revision:1,zones:[],scenes:[],persistent:true,fault:false},calibration_bindings:{a:{model:"color4",firmware:"synthetic",transport:"chroma_v2"}},trial_templates:[{id:"blue-shifted",fps:25,brightness:.25,duration_seconds:24,curve:"shifted_linear"}]};
+        el.hass={callWS:async msg=>{
+          if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["entry"],physical_output_enabled:true,lights:[{id:"a",name:"Lamp A",entity_id:"light.a",available:true,area_id:null}]};
+          if(msg.payload){window.studioCalls.push(structuredClone(msg.payload));const p=msg.payload;
+            if(p.op==="trial_prepare")return {...s,trial_preparation:{template:p.template,library_revision:1,device_io:false,request:{op:"start",instance_id:s.instance_id,request_id:p.request_id,zone_id:"color4-comparison",devices:p.devices,positions:{a:.5},effect:{kind:"timeline"},trial_fps:25,stop_policy:"restore"}}};
+            if(p.op==="start"){s.sessions=[{id:"show",zone_id:p.zone_id,phase:"running",revision:1,devices:["a"],effect:p.effect}];s.trial_frame_rates={show:25};}
+            if(p.op==="stop")s.sessions=[];
+          }
+          return structuredClone(s);
+        }};
+      });
+      await page.getByText("Connected",{exact:true}).waitFor();
+      await page.getByRole("navigation",{name:"Funktionsbereiche"}).getByRole("button",{name:"Teststudio",exact:false}).click();
+      const studio=page.locator("#teststudio");
+      await studio.getByRole("checkbox").check();
+      await studio.getByLabel("Vergleichsvorlage").selectOption("blue-shifted");
+      assert.equal(await studio.getByRole("button",{name:"Test ausdrücklich starten"}).isDisabled(),true);
+      await studio.getByRole("button",{name:"Vergleich vorbereiten"}).click();
+      await studio.getByText("Vorbereitet: 1 Leuchten · 25 FPS · automatische Wiederherstellung nach Ablauf.").waitFor();
+      assert.deepEqual(await page.evaluate(()=>window.studioCalls.map(x=>x.op)),["trial_prepare"]);
+      await studio.getByRole("button",{name:"Test ausdrücklich starten"}).click();
+      await page.getByRole("button",{name:"Beenden: color4-comparison"}).click();
+      assert.deepEqual(await page.evaluate(()=>window.studioCalls.map(x=>x.op)),["trial_prepare","start","stop"]);
+      await page.close();
+    }
+  });
   await test("native workspaces have immutable separate catalogs and no fallback",async()=>{
     const page=await browser.newPage({viewport:{width:1200,height:850}});
     await page.goto(origin);

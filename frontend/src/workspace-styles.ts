@@ -28,6 +28,18 @@ export const workspaceStyles=css`
   .notice{margin:0}
   .badge[data-connected="yes"]{border-color:var(--success-color,#42966b)}
   .badge[data-connected="no"]{border-color:var(--warning-color,#d89c43)}
+  .quickstart{background:linear-gradient(125deg,color-mix(in srgb,var(--primary-color,#237db8) 12%,var(--card-background-color,#202735)),var(--card-background-color,#202735));}
+  .quick-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));gap:10px}
+  .quick-tile{text-align:start;min-block-size:76px;padding:14px;display:grid;align-content:center;gap:4px;border-radius:12px}
+  .quick-tile strong{font-size:1.04rem}
+  .quick-tile:not(:disabled):hover{border-color:var(--primary-color,#237db8)}
+  .session-bar{position:sticky;top:0;z-index:2;background:var(--card-background-color,#202735);border:1px solid var(--divider-color,#596273);border-radius:12px;display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px;min-inline-size:0}
+  .session-bar button{overflow-wrap:anywhere}
+  [tabindex="-1"]{scroll-margin-block-start:5rem}
+  #devices,#teststudio{border:1px solid var(--divider-color,#596273);border-radius:12px;padding:12px;background:var(--card-background-color,#202735)}
+  #devices>summary,#teststudio>summary{min-block-size:44px;align-content:center;font-weight:600;cursor:pointer}
+  @container lightcadence (max-width:760px){.session-bar{position:static}.quick-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  @container lightcadence (max-width:360px){.quick-grid{grid-template-columns:minmax(0,1fr)}}
   .workspace {
     flex:1 0 auto; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);
     align-items:stretch; gap:clamp(10px,1.3cqi,20px); min-inline-size:0;

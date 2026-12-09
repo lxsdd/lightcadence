@@ -69,6 +69,16 @@ def blue_probe_cases():
             TrialCase("blue-shifted",25,.25,72,.5,curve="shifted_linear"))
 
 
+def studio_cases():
+    """The nine documented R9/R11 cases, never run automatically."""
+    return rate_cases() + colour_cases(25) + blue_probe_cases()
+
+
+def studio_templates():
+    return [{"id":c.label,"fps":c.fps,"brightness":c.brightness,
+             "duration_seconds":DURATION,"curve":c.curve} for c in studio_cases()]
+
+
 def _blue_tracks(case, devices):
     # Existing static layers and MAX compositing: blue stays at full channel
     # value, while green decreases and red increases. Master sets brightness.

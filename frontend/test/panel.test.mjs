@@ -1462,6 +1462,51 @@ try {
       await page.close();
     }
   });
+  await test("native primary starts at overview, navigates focused views and opens optional simulation only explicitly",async()=>{
+    for(const viewport of [{width:1280,height:850},{width:820,height:900},{width:390,height:844}]){
+      const page=await browser.newPage({viewport});
+      await page.goto(origin);
+      await page.evaluate(async()=>{
+        await customElements.whenDefined("lightcadence-ha-panel");
+        document.querySelector("lightcadence-panel")?.remove();
+        window.focusCalls=[];
+        const el=document.createElement("lightcadence-ha-panel");
+        const lamp={id:"a",name:"Reference A",entity_id:"light.a",available:true,area_id:null,transport:{kind:"chroma_v2",interval_seconds:.1,ct_min_kelvin:1700,ct_max_kelvin:6500}};
+        const s={schema_version:1,instance_id:"focused",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a"],sessions:[],targets:{},library:{revision:1,zones:[],scenes:[],floorplans:[],calibrations:[],persistent:true,fault:false},calibration_bindings:{a:{model:"color4",firmware:"synthetic",transport:"chroma_v2"}}};
+        el.hass={callWS:async msg=>{
+          window.focusCalls.push(structuredClone(msg));
+          if(msg.workspace==="simulation")throw new Error("No simulation configured");
+          if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["primary"],physical_output_enabled:true,lights:[lamp]};
+          if(msg.payload?.op==="manual_set")return {...s,manual_result:"confirmed"};
+          return structuredClone(s);
+        }};
+        document.body.append(el);
+      });
+      const main=page.locator("lightcadence-ha-panel");
+      await main.getByText("Connected",{exact:true}).waitFor();
+      await main.getByRole("heading",{name:"Dein Licht im Überblick"}).waitFor();
+      assert.equal(await main.locator("section[aria-labelledby=setup]").isVisible(),false);
+      const nav=main.getByRole("navigation",{name:"Funktionsbereiche"});
+      await nav.getByRole("button",{name:"Licht steuern",exact:false}).click();
+      await main.getByLabel("Leuchte",{exact:true}).selectOption("a");
+      await main.getByRole("button",{name:"Weißlicht",exact:true}).click();
+      await main.getByLabel("Farbtemperatur (K)").fill("2700");
+      assert.equal(await main.locator("section[aria-labelledby=library]").isVisible(),false);
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),0);
+      await main.getByRole("button",{name:"Weißlicht anwenden"}).click();
+      await main.getByRole("status").filter({hasText:"Manual state readback confirmed"}).waitFor();
+      assert.deepEqual(await page.evaluate(()=>window.focusCalls.find(x=>x.payload?.op==="manual_set").payload.state),{power:true,kelvin:2700,brightness_pct:50});
+      await nav.getByRole("button",{name:"Grundriss",exact:false}).click();
+      assert.equal(await page.evaluate(()=>window.focusCalls.some(x=>x.workspace==="simulation")),false);
+      await main.getByRole("button",{name:"Optionale virtuelle Vorschau"}).click();
+      await main.locator("lightcadence-simulation-panel").getByText("Disconnected",{exact:true}).waitFor();
+      assert.equal(await main.locator("section[aria-labelledby=manual]").isVisible(),false);
+      await main.getByRole("button",{name:"Zurück zum Grundriss"}).click();
+      assert.equal(await main.locator("#simulation").isVisible(),false);
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),1);
+      await page.close();
+    }
+  });
   await test("native workspaces have immutable separate catalogs and no fallback",async()=>{
     const page=await browser.newPage({viewport:{width:1200,height:850}});
     await page.goto(origin);

@@ -40,6 +40,16 @@ export const workspaceStyles=css`
   #devices>summary,#teststudio>summary{min-block-size:44px;align-content:center;font-weight:600;cursor:pointer}
   @container lightcadence (max-width:760px){.session-bar{position:static}.quick-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
   @container lightcadence (max-width:360px){.quick-grid{grid-template-columns:minmax(0,1fr)}}
+  .quick-tile[aria-current="page"]{border:2px solid var(--primary-color,#237db8);background:var(--card-background-color,#202735)}
+  .overview-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr));gap:12px}
+  .overview-grid article{margin:0}
+  .overview-grid strong{font-size:clamp(24px,3cqi,38px)}
+  .system-details{display:grid;gap:12px}
+  .mode-switch{display:flex;gap:8px;flex-wrap:wrap}
+  .mode-switch button[aria-pressed="true"]{border:2px solid var(--primary-color,#237db8);font-weight:bold}
+  .focused-workspace.workspace{grid-template-columns:minmax(0,1fr);align-items:start;flex:0 0 auto}
+  .focused-workspace .right-stack>section:first-child{flex:0 0 auto}
+  .focused-workspace .manual input[type=color]{min-block-size:64px}
   .workspace {
     flex:1 0 auto; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);
     align-items:stretch; gap:clamp(10px,1.3cqi,20px); min-inline-size:0;

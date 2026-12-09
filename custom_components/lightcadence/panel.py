@@ -22,9 +22,6 @@ async def register_panel(hass):
         sidebar_title="LightCadence", sidebar_icon="mdi:lightbulb-group",
         module_url=MODULE_URL, require_admin=True,
     )
-    await panel_custom.async_register_panel(
-        hass, frontend_url_path="lightcadence-simulation", webcomponent_name="lightcadence-simulation-panel",
-        sidebar_title="LightCadence Simulation", sidebar_icon="mdi:monitor-dashboard",
-        module_url=MODULE_URL, require_admin=True,
-    )
+    # Optional simulation uses the same component inside the primary panel.
+    # Do not advertise a second, often unconfigured HA sidebar application.
     return True

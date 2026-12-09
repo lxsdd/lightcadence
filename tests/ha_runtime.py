@@ -1183,7 +1183,7 @@ async def main():
                         panels = await command(ws, 1, "get_panels")
                         panel = panels["result"]["lightcadence"]
                         assert panel["config"]["_panel_custom"]["name"] == "lightcadence-ha-panel"
-                        assert panels["result"]["lightcadence-simulation"]["config"]["_panel_custom"]["name"]=="lightcadence-simulation-panel"
+                        assert "lightcadence-simulation" not in panels["result"]
                         assert panel["config"]["_panel_custom"]["module_url"] == "/lightcadence_assets/panel.js"
                         async with session.get(f"http://127.0.0.1:{HA_PORT}/lightcadence_assets/panel.js") as asset:
                             assert asset.status == 200

@@ -4,6 +4,7 @@ Only synthetic registry entries and test users; runs in a private, internal Dock
 container with a disposable configuration. Never loads a real light platform.
 """
 import asyncio
+import json
 from datetime import datetime
 from pathlib import Path
 import shutil

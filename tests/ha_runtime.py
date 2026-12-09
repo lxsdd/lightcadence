@@ -611,6 +611,34 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
                                    payload={**start, "devices": [c.id]})
             assert not denied["success"] and denied["error"]["code"] == "invalid_request"
             assert fixture.chroma_messages == [] and not authority.writes
+            # Native HA bridge: refuse before acquiring any physical transport,
+            # expose only selected participant index and allowlisted reason.
+            from custom_components.lightcadence.client import admission_message
+            original_read = authority.read
+            async def refused_read(profile):
+                if profile.device_id == b.id:
+                    raise OSError("device reported native TCP quota rejection")
+                return await original_read(profile)
+            authority.read = refused_read
+            try:
+                refused = await command(ws, 95, "lightcadence/physical", entry_id=entry_id, payload=start)
+                assert not refused["success"] and refused["error"]["code"] == "admission_refused", refused
+                assert json.loads(refused["error"]["message"]) == {"admission_failures": [
+                    {"participant": 1, "phase": "state_read", "reason": "native_quota_rejected"}]}, refused
+                assert a.id not in refused["error"]["message"] and b.id not in refused["error"]["message"]
+                assert not fixture.chroma_messages and not authority.writes
+                assert not runtime.manager.snapshots() and not runtime.physical._reserved
+            finally:
+                authority.read = original_read
+            valid = {"device_id": b.id, "phase": "state_read", "reason": "native_quota_rejected"}
+            for rows in ([{**valid, "device_id": "unselected"}],
+                         [{**valid, "reason": "private transport details"}],
+                         [{**valid, "phase": "unknown"}],
+                         [valid, valid], [{**valid, "raw": "private details"}], []):
+                assert admission_message({"error": "transport_unavailable", "admission_failures": rows}, start) is None
+            assert admission_message({"error": "transport_unavailable"}, start) is None
+            assert admission_message({"error": "transport_unavailable", "admission_failures": [valid]},
+                                     {**start, "op": "stop"}) is None
             began = await command(ws, 5, "lightcadence/physical", entry_id=entry_id, payload=start)
             assert began["success"], began
             s = began["result"]["sessions"][0]

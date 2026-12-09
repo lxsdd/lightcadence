@@ -72,3 +72,17 @@ fenced by session generation, deduplicated and bounded. These markers
 describe local protocol handshakes, not lamp reception or optical timing.
 A reported interruption during a stationary colour or near a renewal is
 a diagnostic observation, not by itself proof of a firmware fault.
+
+### Scoped admission errors in the native HA panel
+
+An authenticated physical start rejected with typed admission evidence now
+reaches the original panel through the HA WebSocket error response. Only
+allowlisted phase/reason codes and positions in the explicitly selected
+participant list cross this boundary, never raw transport exception strings
+or device IDs. A validated refusal releases the pending start request in the
+panel and requires explicit preparation again for a Teststudio run. Missing,
+malformed or unrelated diagnostics retain the existing uncertain-outcome
+path and its identical explicit retry. Running device errors are displayed
+only for the matching session and generation. No extra reads, retry, network
+or quota policy changes. Scope is direct physical start; other operations
+retain their existing conservative outcome handling.

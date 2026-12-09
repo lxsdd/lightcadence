@@ -1,5 +1,6 @@
 """Loopback-only engine client. Credentials remain on the HA backend."""
 import asyncio
+import json
 import re
 
 from aiohttp import ClientError, ClientTimeout
@@ -13,9 +14,54 @@ def active_clients(hass):
             if client.workspace_ready}
 
 
+# Only stable diagnostic codes cross the HA bridge; never raw device errors.
+_ADMISSION_PHASES = frozenset(("capacity", "state_read", "transport_acquire"))
+_ADMISSION_REASONS = frozenset((
+    "local_budget_exhausted", "native_quota_rejected", "native_quota_held",
+    "invalid_state", "tuya_state_unavailable", "tuya_transport_unavailable",
+    "identity_or_capability_mismatch", "unsupported_or_external_mode",
+    "invalid_native_mode_flags", "external_flow_and_music_active",
+    "external_flow_active", "external_music_active", "native_hsv_unsupported",
+    "native_hsv_invalid", "unknown_native_color_mode", "native_color_mode_not_enrolled",
+    "incomplete_state", "lan_request_rejected_or_uncorrelated",
+    "lan_transaction_unavailable", "chroma_response_unavailable",
+    "chroma_peer_rejected", "chroma_invalid_response", "acquisition_expired",
+    "io_unavailable",
+))
+
+
+def admission_message(body, payload):
+    """Return a scoped, identifier-free diagnostic for a refused start only."""
+    if not isinstance(payload, dict) or payload.get("op") != "start":
+        return None
+    devices = payload.get("devices")
+    if (not isinstance(devices, list) or not devices
+            or not all(isinstance(d, str) for d in devices)
+            or len(set(devices)) != len(devices)):
+        return None
+    rows = body.get("admission_failures") if isinstance(body, dict) and body.get("error") == "transport_unavailable" else None
+    if not isinstance(rows, list) or not 1 <= len(rows) <= len(devices):
+        return None
+    positions = {d: i for i, d in enumerate(devices)}
+    seen = set()
+    safe = []
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {"device_id", "phase", "reason"}:
+            return None
+        device, phase, reason = row["device_id"], row["phase"], row["reason"]
+        if (not all(isinstance(v, str) for v in (device, phase, reason))
+                or device not in positions or device in seen
+                or phase not in _ADMISSION_PHASES or reason not in _ADMISSION_REASONS):
+            return None
+        seen.add(device)
+        safe.append({"participant": positions[device], "phase": phase, "reason": reason})
+    return json.dumps({"admission_failures": safe}, separators=(",", ":"))
+
+
 class EngineError(Exception):
-    def __init__(self, code):
+    def __init__(self, code, *, diagnostic=None):
         self.code = code
+        self.diagnostic = diagnostic
         super().__init__(code)
 
 
@@ -47,6 +93,15 @@ class EngineClient:
                     body = await response.json()
                     code = body.get("error")
                     raise EngineError(code if code in ("device_conflict", "stale_revision", "stale_instance") else "conflict")
+                if response.status == 503 and self.physical and path == "/physical":
+                    try:
+                        diagnostic = admission_message(await response.json(), payload)
+                    except (ClientError, ValueError):
+                        diagnostic = None
+                    if diagnostic is not None:
+                        raise EngineError("admission_refused", diagnostic=diagnostic)
+                    # Generic 503 is not evidence that the start was rejected.
+                    raise EngineError("engine_error")
                 if response.status != 200:
                     raise EngineError("invalid_request" if response.status == 400 else "engine_error")
                 body = await response.json()

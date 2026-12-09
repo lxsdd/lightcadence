@@ -1436,12 +1436,17 @@ try {
         await customElements.whenDefined("lightcadence-panel");
         const el=document.querySelector("lightcadence-panel");
         window.studioCalls=[];
+        window.studioFailure="known";
         const s={schema_version:1,instance_id:"studio-instance",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a"],sessions:[],targets:{},library:{revision:1,zones:[],scenes:[],persistent:true,fault:false},calibration_bindings:{a:{model:"color4",firmware:"synthetic",transport:"chroma_v2"}},trial_templates:[{id:"blue-shifted",fps:25,brightness:.25,duration_seconds:24,curve:"shifted_linear"}]};
         el.hass={callWS:async msg=>{
           if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["entry"],physical_output_enabled:true,lights:[{id:"a",name:"Lamp A",entity_id:"light.a",available:true,area_id:null}]};
           if(msg.payload){window.studioCalls.push(structuredClone(msg.payload));const p=msg.payload;
             if(p.op==="trial_prepare")return {...s,trial_preparation:{template:p.template,library_revision:1,device_io:false,request:{op:"start",instance_id:s.instance_id,request_id:p.request_id,zone_id:"color4-comparison",devices:p.devices,positions:{a:.5},effect:{kind:"timeline"},trial_fps:25,stop_policy:"restore"}}};
-            if(p.op==="start"){s.sessions=[{id:"show",zone_id:p.zone_id,phase:"running",revision:1,devices:["a"],effect:p.effect}];s.trial_frame_rates={show:25};}
+            if(p.op==="start"){
+              if(window.studioFailure==="known")throw {code:"admission_refused",message:JSON.stringify({admission_failures:[{participant:0,phase:"state_read",reason:"native_quota_rejected"}]})};
+              if(window.studioFailure==="malformed")throw {code:"admission_refused",message:JSON.stringify({admission_failures:[{participant:99,phase:"state_read",reason:"native_quota_rejected"}]})};
+              s.sessions=[{id:"show",zone_id:p.zone_id,phase:"running",revision:1,devices:["a"],effect:p.effect}];s.trial_frame_rates={show:25};
+            }
             if(p.op==="stop")s.sessions=[];
           }
           return structuredClone(s);
@@ -1457,8 +1462,20 @@ try {
       await studio.getByText("Vorbereitet: 1 Leuchten · 25 FPS · automatische Wiederherstellung nach Ablauf.").waitFor();
       assert.deepEqual(await page.evaluate(()=>window.studioCalls.map(x=>x.op)),["trial_prepare"]);
       await studio.getByRole("button",{name:"Test ausdrücklich starten"}).click();
+      await page.getByText(/Start abgelehnt — keine neue Show gestartet.*Lamp A.*Quota-Überschreitung/).waitFor();
+      assert.equal(await studio.getByRole("button",{name:"Test ausdrücklich starten"}).isDisabled(),true);
+      await page.evaluate(()=>window.studioFailure="malformed");
+      await studio.getByRole("button",{name:"Vergleich vorbereiten"}).click();
+      await studio.getByText("Vorbereitet: 1 Leuchten · 25 FPS · automatische Wiederherstellung nach Ablauf.").waitFor();
+      await studio.getByRole("button",{name:"Test ausdrücklich starten"}).click();
+      await studio.getByRole("button",{name:"Gleiche Testanfrage prüfen"}).waitFor();
+      await page.getByText("Engine unavailable or request failed. Refresh to reconcile the server state.",{exact:true}).waitFor();
+      await page.evaluate(()=>window.studioFailure=null);
+      await studio.getByRole("button",{name:"Gleiche Testanfrage prüfen"}).click();
       await page.getByRole("button",{name:"Beenden: color4-comparison"}).click();
-      assert.deepEqual(await page.evaluate(()=>window.studioCalls.map(x=>x.op)),["trial_prepare","start","stop"]);
+      const commands=await page.evaluate(()=>window.studioCalls);
+      assert.deepEqual(commands.map(x=>x.op),["trial_prepare","start","trial_prepare","start","start","stop"]);
+      assert.deepEqual(commands[3],commands[4]);
       await page.evaluate(()=>{
         const el=document.querySelector("lightcadence-panel");
         el.studioResult={id:"show",requested_fps:25,duration_seconds:24,active_seconds:24,

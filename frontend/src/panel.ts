@@ -69,6 +69,31 @@ function observationLabel(light: {observation?:Light["observation"]|null}): stri
   const detail=o.status==="cached_kelvin"&&o.kelvin!=null?` · ${o.kelvin} K`:o.status==="cached_hs"&&o.hs?` · ${o.hs[0]}° / ${o.hs[1]}%`:"";
   return power+" · "+label+detail+" (HA cache, not device feedback)";
 }
+const admissionReasons:Record<string,string>={
+  local_budget_exhausted:"Lokales Kommunikationsbudget erschöpft",native_quota_rejected:"Gerät meldet Quota-Überschreitung",native_quota_held:"Gerät vorübergehend wegen Quota gesperrt",
+  invalid_state:"Ungültiger Ausgangszustand",tuya_state_unavailable:"Tuya-Zustand nicht lesbar",tuya_transport_unavailable:"Tuya-Verbindung nicht verfügbar",
+  identity_or_capability_mismatch:"Geräteidentität oder Fähigkeiten stimmen nicht überein",unsupported_or_external_mode:"Nicht unterstützter oder externer Modus",
+  invalid_native_mode_flags:"Ungültige Modusangaben",external_flow_and_music_active:"Geräteeigener Effekt und Musikmodus aktiv",external_flow_active:"Geräteeigener Effekt läuft",external_music_active:"Externer Musikmodus aktiv",
+  native_hsv_unsupported:"HSV-Ausgangszustand nicht wiederherstellbar",native_hsv_invalid:"HSV-Ausgangszustand ungültig",unknown_native_color_mode:"Unbekannter Farbmodus",native_color_mode_not_enrolled:"Farbmodus nicht für dieses Profil zugelassen",
+  incomplete_state:"Unvollständiger Ausgangszustand",lan_request_rejected_or_uncorrelated:"LAN-Anfrage abgelehnt oder Antwort nicht zuordenbar",lan_transaction_unavailable:"LAN-Verbindung oder Antwort nicht verfügbar",
+  chroma_response_unavailable:"Chroma-Antwort nicht verfügbar",chroma_peer_rejected:"Chroma-Anfrage abgelehnt",chroma_invalid_response:"Ungültige Chroma-Antwort",acquisition_expired:"Chroma-Aufnahmefrist abgelaufen",io_unavailable:"Ein-/Ausgabe nicht verfügbar"
+};
+const admissionPhases:Record<string,string>={capacity:"Kommunikationsbudget",state_read:"Ausgangszustand",transport_acquire:"Transportaufnahme"};
+function admissionRows(error:unknown, count:number):{participant:number;phase:string;reason:string}[]|undefined {
+  if(typeof error!=="object"||error===null||!("code" in error)||error.code!=="admission_refused"||!("message" in error)||typeof error.message!=="string")return;
+  try{
+    const rows=JSON.parse(error.message).admission_failures;
+    if(!Array.isArray(rows)||!rows.length||rows.length>count)return;
+    const seen=new Set<number>();
+    for(const row of rows){
+      if(!row||!Number.isInteger(row.participant)||row.participant<0||row.participant>=count||seen.has(row.participant)
+          ||typeof row.phase!=="string"||!Object.prototype.hasOwnProperty.call(admissionPhases,row.phase)
+          ||typeof row.reason!=="string"||!Object.prototype.hasOwnProperty.call(admissionReasons,row.reason))return;
+      seen.add(row.participant);
+    }
+    return rows;
+  }catch{return;}
+}
 function explain(error: unknown): string {
   const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
   return ({device_conflict:"A selected lamp already belongs to another preview or show, or requires recovery. Choose other lamps or resolve the affected session.",
@@ -430,7 +455,9 @@ class LightCadencePanel extends LitElement {
       this.status=payload.op==="maintenance_hold"?"Local maintenance reserved — no restart sent":payload.op==="maintenance_cancel_unused"?"Unused reservation cancelled — not a reboot verification":payload.op==="effect_template_review"?"Effect template reviewed — no show started or saved":payload.op==="scene_review"?"Saved scene sample reviewed — no lamp commands":payload.op==="library_save"||payload.op==="library_delete"?"Library updated — no lamp commands sent":payload.op==="recover"?(state.manual_result==="confirmed"?"Recovery resolved after state readback":"Recovery unconfirmed — inspect the lamp before making a new decision"):manual?(state.manual_result==="confirmed"?"Manual state readback confirmed (not optical confirmation)":"Manual outcome unconfirmed — inspect device before another command"):state.physical_output_enabled?"Engine command accepted · not optical confirmation":"Preview command confirmed";
     } catch(error) {
       if(epoch===this.epoch) {
-        this.status=payload.op==="scene_draft_ab_start"?explain(error)+" — inspect running shows before reviewing or starting again. No automatic retry.":explain(error);
+        const rejected=payload.op==="start"?admissionRows(error,payload.devices.length):undefined;
+        this.status=rejected&&payload.op==="start"?"Start abgelehnt — keine neue Show gestartet. "+rejected.map(row=>this.name(payload.devices[row.participant])+": "+admissionPhases[row.phase]+" — "+admissionReasons[row.reason]).join(" · "):payload.op==="scene_draft_ab_start"?explain(error)+" — inspect running shows before reviewing or starting again. No automatic retry.":explain(error);
+        if(rejected&&payload.op==="start"){this.pendingStart=undefined;this.studioPrepared=undefined;}
         // Preserve a potentially delivered start for an explicit identical retry.
         // Known rejections did not create a session.
         const code=typeof error==="object" && error!==null && "code" in error ? String(error.code) : "";
@@ -826,7 +853,7 @@ class LightCadencePanel extends LitElement {
             <label>Seek to seconds <input aria-label="Seek to seconds" type="number" required min="0" max=${s.timeline.duration} step="any" ?disabled=${!this.online||this.busy||s.phase!=="running"||!!s.timeline?.clock_locked}></label>
             <button type="submit" ?disabled=${!this.online||this.busy||s.phase!=="running"||!!s.timeline?.clock_locked}>Seek timeline</button></form></div>`:nothing}
             ${this.renderMixer(s)}
-            <div class="targets">${s.devices.map(id=>html`<div class="target"><span class="swatch" style=${"background:"+color(this.snapshot?.targets[id]?.target)}></span><span>${this.name(id)}${this.snapshot?.targets[id]?.target.kelvin!==undefined?` · ${this.snapshot.targets[id].target.kelvin} K`:""}${this.snapshot?.transport_status?.[id]?.outcome==="safety_blocked"?html`<strong role="status"> · Output blocked by CT exclusion; previous light state may remain</strong>`:nothing}</span><button title="Remove this lamp from this preview only; other sessions are unaffected" ?disabled=${!this.online||this.busy} @click=${()=>this.send({op:"detach",session_id:s.id,revision:s.revision,device_id:id})}>Detach</button></div>`)}</div>
+            <div class="targets">${s.devices.map(id=>html`<div class="target"><span class="swatch" style=${"background:"+color(this.snapshot?.targets[id]?.target)}></span><span>${this.name(id)}${this.snapshot?.targets[id]?.target.kelvin!==undefined?` · ${this.snapshot.targets[id].target.kelvin} K`:""}${this.snapshot?.transport_status?.[id]?.session_id===s.id&&this.snapshot.transport_status[id]?.generation===s.generation&&this.snapshot.transport_status[id]?.outcome==="safety_blocked"?html`<strong role="status"> · Output blocked by CT exclusion; previous light state may remain</strong>`:nothing}${this.snapshot?.transport_status?.[id]?.session_id===s.id&&this.snapshot.transport_status[id]?.generation===s.generation&&this.snapshot.transport_status[id]?.outcome==="transport_error"?html`<strong role="status"> · Transportfehler — Lichtzustand unbestätigt; Stopp oder Übergabe prüfen</strong>`:nothing}</span><button title="Remove this lamp from this preview only; other sessions are unaffected" ?disabled=${!this.online||this.busy} @click=${()=>this.send({op:"detach",session_id:s.id,revision:s.revision,device_id:id})}>Detach</button></div>`)}</div>
             ${s.comparison?.variant?html`<p role="status">Scene comparison ${s.comparison.variant} · ${s.devices.filter(id=>{const v=this.snapshot?.transport_status?.[id];return v?.session_id===s.id&&v.generation===s.generation&&(v.outcome==="submitted_unverified"||v.outcome==="deduplicated_unverified");}).length}/${s.devices.length} current transport submissions (not optical confirmation)</p><button ?disabled=${!this.online||this.busy||s.phase!=="running"||s.comparison.variant==="A"} @click=${()=>this.send({op:"calibration_scene_switch",instance_id:this.snapshot!.instance_id,session_id:s.id,revision:s.revision,variant:"A"})}>Apply A — original</button><button ?disabled=${!this.online||this.busy||s.phase!=="running"||s.comparison.variant==="B"} @click=${()=>this.send({op:"calibration_scene_switch",instance_id:this.snapshot!.instance_id,session_id:s.id,revision:s.revision,variant:"B"})}>Apply B — calibrated</button>`:nothing}
             <button class="primary" ?disabled=${!this.online||this.busy||s.timeline?.ending===true} @click=${()=>this.send({op:"stop",session_id:s.id,revision:s.revision})} title="Stop only this preview session">${physical?"Stop show":"Stop preview"}</button>
           </article>`):html`<p>${physical?"No active shows. Choose enrolled lamps and an effect to begin.":"No active previews. Choose lamps and an effect to begin."}</p>`}

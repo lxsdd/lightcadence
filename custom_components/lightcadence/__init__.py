@@ -121,7 +121,9 @@ async def _bridge(hass, connection, msg, mutate=False, physical=False, simulatio
         connection.send_error(msg["id"], "invalid_selection", "Select registered, enabled lights")
         return
     except EngineError as exc:
-        connection.send_error(msg["id"], exc.code, "LightCadence engine request failed")
+        connection.send_error(msg["id"], exc.code,
+                              exc.diagnostic if exc.code == "admission_refused" and exc.diagnostic
+                              else "LightCadence engine request failed")
     else:
         connection.send_result(msg["id"], result)
 

@@ -63,7 +63,7 @@ an owner-approved configuration and bounded coexistence/restore qualification.
 
 The existing engine CLI also accepts `--prepare-tuya-extension` with three
 absolute paths: `--baseline-device-file` (current original),
-`--tuya-profile-file` (one explicitly supplied, verified Tuya profile row),
+`--tuya-profile-file` (one explicitly supplied, verified Tuya profile row or an array of such rows),
 `--candidate-device-file` (new path in a protected local directory).
 No HA configuration extraction, credentials discovery, network, engine start,
 restart, existing file replacement or persistence journal operation. The same
@@ -87,3 +87,19 @@ prove exclusive access during a show, or eliminate later external writers.
 The already existing power-only path retains its separate comparison guard.
 Actual local profile preparation, exclusive handover, hardware read/restore,
 and optical calibration still require the appropriate owner-local scope.
+
+
+## Shared native batch preparation
+
+Use `--prepare-device-extension` with `--baseline-device-file`,
+`--device-profiles-file` (nonempty JSON array of explicit verified native
+profiles) and `--candidate-device-file`. Supported transports are
+`chroma_v2`, `yeelight_tcp` and `tuya_v35`. The same startup parser and
+additive identity fence validate all rows before publishing a private inactive
+candidate. One invalid or conflicting row refuses the whole batch. The report
+contains only counts by transport. The legacy Tuya-only path remains strict.
+
+Use `--check-config --native-extension --baseline-device-file` for the
+mixed native comparison. This does not discover credentials, activate a
+configuration, restart a service, perform device I/O, provide HA service
+output, implement a UI wizard or grant hardware qualification.

@@ -11,7 +11,7 @@ from aiohttp import web
 
 from .runtime import PhysicalRuntime, PreviewRuntime, fields
 from .audio import FRAME_BYTES, FRAME_SAMPLES, SAMPLE_RATE
-from .deployment import configured_runtime, check_local_configuration, readable_file, prepare_tuya_extension
+from .deployment import configured_runtime, check_local_configuration, readable_file, prepare_tuya_extension, prepare_native_extension
 from .sessions import Conflict, StaleRevision
 from .enrollment import AdmissionFailureDetails
 from .simulation import SimulationRuntime
@@ -154,9 +154,10 @@ def local_credentials(env):
     return token, port
 
 
-def check_configuration(env, *, baseline_device_file=None):
+def check_configuration(env, *, baseline_device_file=None, native_extension=False):
     local_credentials(env)
-    return check_local_configuration(env, baseline_device_file=baseline_device_file)
+    return check_local_configuration(env, baseline_device_file=baseline_device_file,
+                                     native_extension=native_extension)
 
 
 def main():
@@ -164,27 +165,36 @@ def main():
     actions=parser.add_mutually_exclusive_group()
     actions.add_argument("--check-config", action="store_true", help="Read-only local configuration check; no engine or device startup")
     actions.add_argument("--prepare-tuya-extension",action="store_true",help="Prepare a separate inactive file from one explicit owner-local Tuya profile")
-    parser.add_argument("--baseline-device-file", help="Explicit original device file for additive Tuya preparation or preflight")
+    actions.add_argument("--prepare-device-extension",action="store_true",help="Prepare a private batch of supported native profiles")
+    parser.add_argument("--native-extension",action="store_true",help="Compare all supported native additions in --check-config")
+    parser.add_argument("--device-profiles-file",help="Explicit private JSON array for --prepare-device-extension")
+    parser.add_argument("--baseline-device-file", help="Explicit original device file for additive preparation or preflight")
     parser.add_argument("--tuya-profile-file",help="With --prepare-tuya-extension: one explicitly provided private Tuya profile")
     parser.add_argument("--candidate-device-file",help="With --prepare-tuya-extension: new private destination, never overwritten")
     args = parser.parse_args()
-    if args.prepare_tuya_extension:
-        if not all((args.baseline_device_file,args.tuya_profile_file,args.candidate_device_file)):
-            parser.error("preparation requires baseline, explicit profile and new candidate file")
+    if args.native_extension and (not args.check_config or args.baseline_device_file is None):
+        parser.error("--native-extension requires --check-config and baseline")
+    if args.prepare_tuya_extension or args.prepare_device_extension:
+        profile=args.tuya_profile_file if args.prepare_tuya_extension else args.device_profiles_file
+        other=args.device_profiles_file if args.prepare_tuya_extension else args.tuya_profile_file
+        if other is not None or not all((args.baseline_device_file,profile,args.candidate_device_file)):
+            parser.error("preparation requires baseline, matching profile input and new candidate file")
+        prepare=prepare_tuya_extension if args.prepare_tuya_extension else prepare_native_extension
         try:
-            result=prepare_tuya_extension(args.baseline_device_file,args.tuya_profile_file,args.candidate_device_file)
+            result=prepare(args.baseline_device_file,profile,args.candidate_device_file)
         except (OSError,ValueError,TypeError,KeyError,OverflowError,RecursionError):
             print(json.dumps({"candidate_prepared":False,"activated":False,"hardware_qualified":False}))
             raise SystemExit(1) from None
         print(json.dumps(result,sort_keys=True))
         return
-    if args.tuya_profile_file is not None or args.candidate_device_file is not None:
-        parser.error("profile and candidate paths require --prepare-tuya-extension")
+    if any(v is not None for v in (args.tuya_profile_file,args.device_profiles_file,args.candidate_device_file)):
+        parser.error("profile and candidate paths require explicit preparation")
     if args.baseline_device_file is not None and not args.check_config:
         parser.error("--baseline-device-file requires --check-config or --prepare-tuya-extension")
     if args.check_config:
         try:
-            result = check_configuration(os.environ, baseline_device_file=args.baseline_device_file)
+            result = check_configuration(os.environ, baseline_device_file=args.baseline_device_file,
+                                         native_extension=args.native_extension)
         except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
             print(json.dumps({"configuration_valid": False, "hardware_qualified": False}))
             raise SystemExit(1) from None

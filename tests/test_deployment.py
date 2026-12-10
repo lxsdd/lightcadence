@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from engine.lightcadence_engine.deployment import configured_runtime, prepare_tuya_extension
+from engine.lightcadence_engine.deployment import configured_runtime, prepare_tuya_extension, prepare_native_extension
 from engine.lightcadence_engine.server import check_configuration
 from engine.lightcadence_engine.runtime import PhysicalRuntime, PreviewRuntime
 
@@ -318,3 +318,63 @@ class DeploymentTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             check_configuration({"LIGHTCADENCE_TOKEN_FILE": str(token)}, baseline_device_file=baseline)
         self.assertFalse((root / "recovery.lock").exists())
+
+
+    async def test_native_batch_preparation(self):
+        root=self.path.parent
+        source=root/"baseline.json"; profiles=root/"batch.json"; candidate=root/"candidate.json"
+        source.write_text(json.dumps(self.document))
+        first={"ha_registry_id":"fixture-a","model":"fixture-rgb","firmware":"unreported",
+               "host":"127.0.0.2","interval":1.,"lan_id":"fixture-a","transport":"tuya_v35",
+               "tuya":{"local_key":"synthetic-key-12","power_dp":20,"mode_dp":21,"colour_dp":24}}
+        second={**first,"ha_registry_id":"fixture-b","host":"127.0.0.3","lan_id":"fixture-b"}
+        third={**self.device,"ha_registry_id":"fixture-c","host":"127.0.0.4","lan_id":"0x5678",
+               "transport":"yeelight_tcp","interval":1.}
+        fourth={**self.device,"ha_registry_id":"fixture-d","host":"127.0.0.5","lan_id":"0x9012",
+                "transport":"chroma_v2"}
+        before=source.read_bytes()
+        with patch("socket.socket",side_effect=AssertionError("unexpected network")):
+            profiles.write_text(json.dumps([first,second,third,fourth]))
+            private_before=profiles.read_bytes()
+            report=prepare_native_extension(source,profiles,candidate)
+            self.assertEqual(report,{"unchanged_devices":1,"added_by_transport":{"tuya_v35":2,"yeelight_tcp":1,"chroma_v2":1},
+                                     "candidate_devices":5,"hardware_qualified":False,"candidate_prepared":True,
+                                     "activated":False,"device_io":False})
+            self.assertEqual(json.loads(candidate.read_text())["devices"],[self.device,first,second,third,fourth])
+            self.assertEqual(candidate.stat().st_mode & 0o777,0o600)
+            self.assertEqual(profiles.read_bytes(),private_before)
+            token=root/"token";token.write_text("synthetic_"+"a"*32)
+            env={**self.env,"LIGHTCADENCE_DEVICE_FILE":str(candidate),"LIGHTCADENCE_TOKEN_FILE":str(token)}
+            check=check_configuration(env,baseline_device_file=source,native_extension=True)
+            self.assertEqual(check["device_extension"]["added_by_transport"],report["added_by_transport"])
+            with self.assertRaises(ValueError):
+                check_configuration(env,baseline_device_file=source)
+            with self.assertRaises(ValueError):
+                check_configuration(env,native_extension=True)
+            profiles.write_text(json.dumps([first,second]))
+            old_report=prepare_tuya_extension(source,profiles,root/"legacy-batch.json")
+            self.assertEqual(old_report["added_tuya_devices"],2)
+            candidate_bytes=candidate.read_bytes()
+            for wrong in ([],first,[first,{**second,"host":first["host"]}],
+                          [first,{**second,"ha_registry_id":first["ha_registry_id"]}],
+                          [first,{**second,"transport":"unknown"}],
+                          [first,{**third,"interval":.1}],
+                          [first,{**second,"tuya":{**second["tuya"],"mode_dp":20}}],
+                          [first,{**fourth,"host":self.device["host"]}]):
+                profiles.write_text(json.dumps(wrong))
+                dst=root/"refused.json"
+                with self.assertRaises(ValueError):
+                    prepare_native_extension(source,profiles,dst)
+                self.assertFalse(dst.exists())
+            profiles.write_text(json.dumps([first,third]))
+            with self.assertRaises(ValueError):
+                prepare_tuya_extension(source,profiles,root/"wrong-legacy.json")
+            self.assertFalse((root/"wrong-legacy.json").exists())
+            with self.assertRaises(ValueError):
+                prepare_native_extension(source,profiles,candidate)
+            self.assertEqual(candidate.read_bytes(),candidate_bytes)
+            self.assertEqual(source.read_bytes(),before)
+            self.assertFalse((root/"recovery.lock").exists())
+            self.assertFalse(list(root.glob(".lightcadence-candidate-*")))
+        for private in (first["ha_registry_id"],first["host"],first["tuya"]["local_key"]):
+            self.assertNotIn(private,json.dumps(report))

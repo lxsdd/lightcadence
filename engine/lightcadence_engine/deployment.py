@@ -170,6 +170,12 @@ def check_tuya_extension(baseline_path, bindings, tuya, keys):
 
 
 def compare_tuya_extension(baseline, candidate):
+    report=compare_native_extension(baseline,candidate,tuya_only=True)
+    return {"unchanged_devices":report["unchanged_devices"],"added_tuya_devices":report["added_by_transport"]["tuya_v35"],
+            "candidate_devices":report["candidate_devices"],"hardware_qualified":False}
+
+
+def compare_native_extension(baseline,candidate, *, tuya_only=False):
     old_y, old_t, old_keys = baseline
     bindings, tuya, keys = candidate
     compose_candidate(old_y, old_t)
@@ -181,20 +187,23 @@ def compare_tuya_extension(baseline, candidate):
     if any(old[d] != new[d] or old_keys[d] != keys[d] for d in old):
         raise ValueError("existing enrollment changed in candidate")
     additions = new.keys() - old.keys()
-    if not additions or any(not isinstance(new[d], TuyaBinding) for d in additions):
-        raise ValueError("explicit additive Tuya enrollment required")
-    return {"unchanged_devices": len(old), "added_tuya_devices": len(additions),
-            "candidate_devices": len(new), "hardware_qualified": False}
+    if not additions or (tuya_only and any(not isinstance(new[d], TuyaBinding) for d in additions)):
+        raise ValueError("explicit additive enrollment required")
+    counts={}
+    for identity in additions:
+        kind=new[identity].profile.transport
+        counts[kind]=counts.get(kind,0)+1
+    return {"unchanged_devices":len(old),"added_by_transport":counts,
+            "candidate_devices":len(new),"hardware_qualified":False}
 
 
 def prepare_tuya_extension(baseline_path, profile_path, candidate_path):
-    """Prepare a separate, inactive owner-local file, never extract credentials.
+    """Legacy single-profile or batch Tuya preparation."""
+    return prepare_native_extension(baseline_path,profile_path,candidate_path,tuya_only=True)
 
-    Exactly one explicitly supplied Tuya row. The original source documents,
-    installed configuration and recovery journal are not changed. The caller
-    selects absolute paths in an existing private local directory. Validation
-    finishes before any candidate file is published.
-    """
+
+def prepare_native_extension(baseline_path,profile_path,candidate_path, *, tuya_only=False):
+    """Prepare all explicit native profiles in one inactive, no-overwrite transaction."""
     baseline_path, profile_path, candidate_path = map(Path,(baseline_path,profile_path,candidate_path))
     if not all(p.is_absolute() for p in (baseline_path,profile_path,candidate_path)):
         raise ValueError("absolute local paths required")
@@ -205,12 +214,18 @@ def prepare_tuya_extension(baseline_path, profile_path, candidate_path):
             or stat.S_IMODE(directory.stat().st_mode)&0o022):
         raise ValueError("protected existing candidate directory required")
     original=json.loads(readable_file(baseline_path).read_text(encoding="utf-8"),object_pairs_hook=_unique_pairs)
-    item=json.loads(readable_file(profile_path).read_text(encoding="utf-8"),object_pairs_hook=_unique_pairs)
+    items=json.loads(readable_file(profile_path).read_text(encoding="utf-8"),object_pairs_hook=_unique_pairs)
     baseline=parse_bindings(original)
-    if not isinstance(item,dict) or item.get("transport")!="tuya_v35":
-        raise ValueError("one explicit Tuya 3.5 profile required")
-    candidate={**original,"devices":[*original["devices"],item]}
-    result=compare_tuya_extension(baseline,parse_bindings(candidate))
+    if tuya_only and isinstance(items,dict):
+        items=[items]
+    allowed=("tuya_v35",) if tuya_only else ("tuya_v35","yeelight_tcp","chroma_v2")
+    if (not isinstance(items,list) or not items or
+            not all(isinstance(item,dict) and item.get("transport") in allowed for item in items)):
+        raise ValueError("explicit supported native profiles required")
+    candidate={**original,"devices":[*original["devices"],*items]}
+    parsed=parse_bindings(candidate)
+    result=(compare_tuya_extension(baseline,parsed) if tuya_only else
+            compare_native_extension(baseline,parsed))
     # A same-directory private temporary file, followed by a no-overwrite
     # atomic link. No partially written candidate can be opened by startup.
     encoded=(json.dumps(candidate,ensure_ascii=True,allow_nan=False,indent=2)+"\n").encode("utf-8")
@@ -232,12 +247,14 @@ def prepare_tuya_extension(baseline_path, profile_path, candidate_path):
     return {**result,"candidate_prepared":True,"activated":False,"device_io":False}
 
 
-def check_local_configuration(env, *, baseline_device_file=None):
+def check_local_configuration(env, *, baseline_device_file=None, native_extension=False):
     """Read-only advisory check; no locks, runtime startup, journal creation or I/O to lamps."""
     mode = env.get("LIGHTCADENCE_MODE", "preview")
     path = env.get("LIGHTCADENCE_DEVICE_FILE")
     journal_dir = env.get("LIGHTCADENCE_JOURNAL_DIR")
     library_dir = env.get("LIGHTCADENCE_LIBRARY_DIR")
+    if native_extension and baseline_device_file is None:
+        raise ValueError("native extension requires baseline")
     if baseline_device_file is not None and mode != "physical_candidate":
         raise ValueError("Tuya extension comparison requires physical candidate mode")
     if mode=="simulation":
@@ -267,7 +284,11 @@ def check_local_configuration(env, *, baseline_device_file=None):
     # endpoint validation. With no journal they allocate only in-memory state.
     compose_candidate(bindings, tuya)
     if baseline_device_file is not None:
-        result["tuya_extension"] = check_tuya_extension(baseline_device_file, bindings, tuya, keys)
+        if native_extension:
+            result["device_extension"]=compare_native_extension(
+                read_bindings(readable_file(baseline_device_file)),(bindings,tuya,keys))
+        else:
+            result["tuya_extension"] = check_tuya_extension(baseline_device_file, bindings, tuya, keys)
     journal = check_directory(journal_dir, "recovery.lock")
     if library is not None and os.path.samefile(journal, library):
         raise ValueError("journal and library must be separate directories")

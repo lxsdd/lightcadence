@@ -46,7 +46,12 @@ class SyntheticTransport:
         self.profile, self.authority = profile, authority
         self.acquired = False
 
-    async def acquire(self):
+    async def acquire(self, *, expected_original=None):
+        # The synthetic Tuya profile uses the same acquisition contract,
+        # without requiring hardware-native HSV or an actual connection.
+        if self.profile.transport=="tuya_v35":
+            if expected_original is None or self.authority.states[self.profile.device_id]!=expected_original:
+                raise OSError("Tuya snapshot changed during transport acquisition")
         self.acquired = True
 
     async def maintain(self):

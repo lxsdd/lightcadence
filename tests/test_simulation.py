@@ -16,6 +16,36 @@ import test_library
 
 
 class NativeSimulationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_synthetic_tuya_acquisition_uses_snapshot_contract_without_hardware(self):
+        from engine.lightcadence_engine.simulation import runtime_for
+        from engine.lightcadence_engine.sessions import Phase
+        from engine.lightcadence_engine.effects import LightTarget
+        from engine.lightcadence_engine.sessions import DeviceState
+        with tempfile.TemporaryDirectory() as root:
+            with patch("socket.socket",side_effect=AssertionError("unexpected physical socket")):
+                rt=runtime_for(root)
+                try:
+                    adapter=rt.physical._adapters["sim-tuya"]
+                    original=await adapter.observe()
+                    transport=adapter.transport
+                    changed=DeviceState(True,LightTarget(.1,.2,.3,.4))
+                    transport.authority.states["sim-tuya"]=changed
+                    with self.assertRaisesRegex(OSError,"snapshot changed"):
+                        await adapter.acquire(original)
+                    self.assertFalse(transport.acquired)
+                    self.assertEqual(await adapter.observe(),changed)
+                    state=await rt.command({"op":"start","request_id":"sim-tuya-exact","zone_id":"study","devices":["sim-tuya"],"effect":{"kind":"static","color":[1.,0.,0.],"brightness":.5}})
+                    await rt.physical.output.drain()
+                    session=state["sessions"][0]
+                    self.assertTrue(transport.acquired)
+                    self.assertNotEqual(await adapter.observe(),changed)
+                    await rt.command({"op":"stop","session_id":session["id"],"revision":session["revision"]})
+                    self.assertEqual(rt.manager.snapshot(session["id"]).phase,Phase.STOPPED)
+                    self.assertEqual(await adapter.observe(),changed)
+                    self.assertFalse(transport.acquired)
+                finally:
+                    await rt.close()
+
     async def test_native_reference_mode(self):
         with tempfile.TemporaryDirectory() as root:
             root=Path(root)

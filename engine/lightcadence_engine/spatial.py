@@ -1,5 +1,7 @@
 """Meter-based floor geometry and deterministic projection onto effect paths."""
 from math import hypot, isfinite
+from hashlib import sha256
+from json import dumps
 
 KINDS = {"room", "zone", "furniture", "wall", "opening", "lamp", "strip", "effect_path"}
 
@@ -141,7 +143,16 @@ def spatial_paths(plans, zones):
             devices = members[path["zone_id"]]
             missing = [d for d in devices if d not in locations]
             parts, total = segments(path["points"])
-            output.append({"floorplan_id": plan["id"], "path_id": path["id"],
+            # Bind actual path and participant placement geometry, not unrelated rooms.
+            evidence = {"floorplan": plan["id"], "size": [plan["width"], plan["height"]],
+                        "zone": path["zone_id"], "devices": devices,
+                        "path": {"id": path["id"], "points": path["points"]},
+                        "placements": sorted(
+                            ({"id": f["id"], "device": f["device_id"], "kind": f["kind"], "points": f["points"]}
+                             for f in plan["features"] if f["kind"] in ("lamp", "strip") and f["device_id"] in devices),
+                            key=lambda f: f["device"])}
+            fingerprint = sha256(dumps(evidence, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+            output.append({"floorplan_id": plan["id"], "path_id": path["id"], "geometry_fingerprint": fingerprint,
                            "name": plan["name"] + " / " + path["name"], "zone_id": path["zone_id"],
                            "missing": missing, "positions": None if missing else
                            {d: project(locations[d], parts, total) for d in devices}})

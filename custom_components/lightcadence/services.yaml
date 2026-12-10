@@ -99,6 +99,11 @@ start_scene:
       name: Effect path ID (with floorplan UUID)
       selector:
         text:
+    expected_content_fingerprint:
+      name: Expected reviewed show content (SHA-256)
+      description: Optional fingerprint from the saved scene review. Refuses changed show content before admission. Not an optical or installation attestation.
+      selector:
+        text:
     start_at:
       name: Absolute start time (ISO 8601 with timezone)
       description: Optional, only with both timing fields below. Call at the target time; early calls are rejected.

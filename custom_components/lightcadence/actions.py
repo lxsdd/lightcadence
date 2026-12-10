@@ -113,7 +113,7 @@ def register_actions(hass):
                     if len(sources) != 1:
                         raise ServiceValidationError("Select one uniquely named live audio source")
                     payload["audio_source"] = sources[0]["id"]
-                for key in ("floorplan_id", "path_id", "start_at", "latest_start_seconds", "occurrence_id"):
+                for key in ("floorplan_id", "path_id", "start_at", "latest_start_seconds", "occurrence_id", "expected_content_fingerprint"):
                     if key in call.data:
                         payload[key] = call.data[key]
                 await client.physical_command(payload)
@@ -149,7 +149,7 @@ def register_actions(hass):
     scene_schema = vol.Schema({vol.Required("scene_id"): str, vol.Optional("audio_source_name"): str,
                                vol.Optional("floorplan_id"): str, vol.Optional("path_id"): str,
                                vol.Optional("start_at"): str, vol.Optional("latest_start_seconds"): vol.Any(int, float),
-                               vol.Optional("occurrence_id"): str})
+                               vol.Optional("occurrence_id"): str, vol.Optional("expected_content_fingerprint"): str})
     hass.services.async_register(DOMAIN, "start_scene", scene_action, schema=scene_schema)
     hass.services.async_register(DOMAIN, "stop_scene", scene_action, schema=vol.Schema({vol.Required("scene_id"): str}))
 

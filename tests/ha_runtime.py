@@ -973,7 +973,18 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             zone.command({"op":"library_save","revision":zone.data["revision"],"kind":"scenes","id":None,
                           "value":{"name":"Synthetic timed automation","zone_id":zid,"effect":timed_effect,"stop_policy":"restore"}})
             timed_id=next(row["id"] for row in zone.snapshot()["scenes"] if row["name"]=="Synthetic timed automation")
-            timed_data={"scene_id":timed_id,"start_at":stamp,"latest_start_seconds":30.,"occurrence_id":"synthetic-timed"}
+            async with await auth(session,admin) as review_ws:
+                reviewed=await command(review_ws,1,"lightcadence/physical",entry_id=entry_id,payload={
+                    "op":"scene_review","instance_id":runtime.instance_id,"scene_id":timed_id,
+                    "library_revision":zone.data["revision"],"devices":[a.id],"elapsed":0.})
+                assert reviewed["success"],reviewed
+                fingerprint=reviewed["result"]["saved_scene_review"]["content_fingerprint"]
+                assert len(fingerprint)==64,fingerprint
+                timed_data={"scene_id":timed_id,"start_at":stamp,"latest_start_seconds":30.,"occurrence_id":"synthetic-timed",
+                            "expected_content_fingerprint":fingerprint}
+                refused=await command(review_ws,2,"call_service",domain="lightcadence",service="start_scene",
+                                      service_data={**timed_data,"expected_content_fingerprint":"0"*64})
+                assert not refused["success"] and runtime.manager.owner(a.id) is None,refused
             before_timed=len(authority.writes)
             for msg_id,data in ((49,{**timed_data,"start_at":"2030-01-02T03:01:00Z"}),
                                 (50,{**timed_data,"start_at":"2030-01-02T02:59:00Z"}),
@@ -988,6 +999,7 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             assert accepted["success"],accepted
             timed_session=next(s for s in runtime.state()["sessions"] if s["phase"]=="running")
             assert timed_session["scene_origin"]["timing"]["start_at_utc"]==stamp,timed_session
+            assert timed_session["scene_origin"]["content_fingerprint"]==fingerprint,timed_session
             assert timed_session["timeline"]["clock_locked"] and timed_session["timeline"]["playhead"]>=1.,timed_session
             stopped=await command(ws,53,"call_service",domain="lightcadence",service="stop_scene",service_data={"scene_id":timed_id})
             assert stopped["success"],stopped

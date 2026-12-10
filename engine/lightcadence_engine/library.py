@@ -91,7 +91,7 @@ class ProjectLibrary:
                 raise ValueError("invalid library collection")
             for obj in doc[kind]:
                 keys = ("schema_version", "id", "revision", "updated_at", "name")
-                exact(obj, keys + (("devices",) if kind == "zones" else ("zone_id", "effect", "stop_policy") + (("ha_source",) if isinstance(obj, dict) and "ha_source" in obj else ()) if kind == "scenes" else PROFILE_FIELDS[1:] + tuple(k for k in OPTIONAL_PROFILE_FIELDS if isinstance(obj, dict) and k in obj) if kind == "calibrations" else DRAFT_FIELDS[1:] if kind == "calibration_drafts" else SCENE_DRAFT_FIELDS[1:] if kind == "scene_drafts" else ("width", "height", "features") + (("source_scale",) if isinstance(obj, dict) and "source_scale" in obj else ())))
+                exact(obj, keys + (("devices",) if kind == "zones" else ("zone_id", "effect", "stop_policy") + (("ha_source",) if isinstance(obj, dict) and "ha_source" in obj else ()) + (("spatial_path",) if isinstance(obj, dict) and "spatial_path" in obj else ()) if kind == "scenes" else PROFILE_FIELDS[1:] + tuple(k for k in OPTIONAL_PROFILE_FIELDS if isinstance(obj, dict) and k in obj) if kind == "calibrations" else DRAFT_FIELDS[1:] if kind == "calibration_drafts" else SCENE_DRAFT_FIELDS[1:] if kind == "scene_drafts" else ("width", "height", "features") + (("source_scale",) if isinstance(obj, dict) and "source_scale" in obj else ())))
                 if (type(obj["schema_version"]) is not int or obj["schema_version"] != 1 or
                         type(obj["revision"]) is not int or obj["revision"] < 1 or
                         not isinstance(obj["id"], str) or str(UUID(obj["id"])) != obj["id"] or obj["id"] in ids):
@@ -109,6 +109,11 @@ class ProjectLibrary:
                         raise ValueError("unknown zone reference")
                     decode_effect(obj["effect"], template=True).validate_targets(zone_members[obj["zone_id"]])
                     StopPolicy(obj["stop_policy"])
+                    if "spatial_path" in obj:
+                        path = obj["spatial_path"]
+                        exact(path, ("floorplan_id", "path_id", "geometry_fingerprint"))
+                        if not all(isinstance(path[k], str) and path[k].strip() for k in ("floorplan_id", "path_id")) or not isinstance(path["geometry_fingerprint"], str) or not re.fullmatch("[0-9a-f]{64}", path["geometry_fingerprint"]):
+                            raise ValueError("invalid saved spatial reference")
                     if "ha_source" in obj:
                         source = obj["ha_source"]
                         exact(source, ("registry_id", "fingerprint"))
@@ -160,9 +165,22 @@ class ProjectLibrary:
                 exact(value, ("name", "devices"))
                 item = {"name": name(value["name"]), "devices": members(value["devices"])}
             elif kind == "scenes":
-                exact(value, ("name", "zone_id", "effect", "stop_policy"))
+                exact(value, ("name", "zone_id", "effect", "stop_policy") + (("spatial_path",) if isinstance(value, dict) and "spatial_path" in value else ()))
                 item = {"name": name(value["name"]), "zone_id": value["zone_id"],
                         "effect": effect(value["effect"]), "stop_policy": StopPolicy(value["stop_policy"]).value}
+                if "spatial_path" in value:
+                    ref = value["spatial_path"]
+                    if ref is not None:
+                        exact(ref, ("floorplan_id", "path_id"))
+                        path = next((p for p in spatial_paths(doc["floorplans"], doc["zones"])
+                                     if p["floorplan_id"] == ref["floorplan_id"] and p["path_id"] == ref["path_id"]
+                                     and p["zone_id"] == item["zone_id"] and p["positions"] is not None), None)
+                        if path is None:
+                            raise ValueError("missing or incomplete spatial path")
+                        item["spatial_path"] = {k: path[k] for k in ("floorplan_id", "path_id", "geometry_fingerprint")}
+                elif old is not None and "spatial_path" in old:
+                    # Older clients cannot silently erase stored spatial intent.
+                    item["spatial_path"] = deepcopy(old["spatial_path"])
             elif kind == "calibration_drafts":
                 decode_draft(value)
                 item = deepcopy(value)

@@ -207,3 +207,46 @@ changes and proposed regressions; exact recipient CI and independent review
 of this new delta must be evaluated separately. Actual physical and visual
 acceptance remains open. R2-004/005/006 and the remaining product/operations
 findings are not addressed by this block.
+
+
+### Review II: persistent spatial intent and reviewed saved-show content
+
+R2-005: the existing library accepts an optional scene spatial_path reference.
+The save command supplies only the floorplan and path IDs; the engine computes
+and stores its geometry fingerprint (path coordinates, ordered participants,
+and their lamp/strip placements). Legacy edits omit the field and preserve
+an existing saved path; explicit null removes it. Missing paths, changed
+geometry and conflicting runtime path overrides refuse saved-scene resolution,
+not ordered-lamp fallback. Unrelated floor features need not invalidate a
+path. The same resolver serves review, quick play and native HA start_scene.
+The existing editor reopens and retains the saved path; a changed path must
+be consciously reviewed and saved again. No second renderer or geometry store.
+
+R2-006: the existing saved-scene review returns content_fingerprint (SHA-256,
+versioned input contract), also recorded in scene_origin on accepted launch.
+It covers scene/zone identity, ordered membership, the resolved authored effect
+(including timing and explicit audio source ID), stop policy, resolved path
+geometry/positions, enrolled model/firmware/transport descriptions and relevant
+model plus individual calibration rows. An unrelated library revision does
+not itself change it; the ordinary current library CAS still applies.
+Passing expected_content_fingerprint to scene_start or the existing HA
+start_scene action checks the resolved content before occurrence consumption,
+reservation, state reads or transport acquisition. A mismatched or invalid
+fingerprint cannot create a new session. Existing exact-request and durable
+one-shot receipt replay semantics remain. No automatic scheduling or launch.
+The optional field preserves legacy actions; the owner must explicitly use
+it for a frozen rehearsal. It is not a source/image/installation attestation,
+physical identity proof beyond existing enrollment, live audio guarantee or
+optical acceptance. A separately verified local installation and actual
+rehearsal remain required. Geometry hashing cost on NAS is NOT_MEASURED.
+
+R2-010 partial: the primary show editor now includes its own saved-group,
+new-group, load-show, save-as-new, update and saved-scene sample controls,
+using the existing library operations and renderer. The read-only review
+shows the content fingerprint for HA and permits explicit selection of a
+reviewed non-audio saved scene whose saved path matches the review. The
+following quick-play action transmits the expected fingerprint, not editor
+values. A sample is not a complete safety or physical rehearsal. The native
+HA timing path, source identity proof, fully creative timeline workflow,
+mixed ON/OFF/unchanged draft activation, and real owner acceptance remain
+separate. No private floorplan or owner scene is shipped by these changes.

@@ -651,6 +651,44 @@ class ExplicitOffComparisonTests(unittest.IsolatedAsyncioTestCase):
 
 
 class SavedSceneReviewTests(unittest.IsolatedAsyncioTestCase):
+    async def test_content_fingerprint_covers_model_and_individual_profiles_before_io(self):
+        class NoIO(Authority):
+            async def read(self,p): raise AssertionError("unexpected device read")
+            async def write(self,p,s): raise AssertionError("unexpected device write")
+        profiles=[ChromaProfile(d,d,"synthetic","test","127.0.0.1",0,port)
+                  for d,port in (("a",10001),("b",10002),("c",10003))]
+        rt=PhysicalRuntime(profiles,NoIO(),enabled=True,transport_factory=lambda p,c:Adapter(p))
+        try:
+            def save(kind,value,id=None):
+                rt.library.command(dict(op="library_save",kind=kind,id=id,
+                    revision=rt.library.data["revision"],value=value))
+                return rt.library.snapshot()[kind][-1]
+            zone=save("zones",{"name":"zone","devices":["a","b"]})
+            value={"name":"sample","zone_id":zone["id"],"stop_policy":"restore",
+                   "effect":{"kind":"static","period_seconds":4,"color":[1,0,0],"brightness":.5,"width":.25}}
+            scene=save("scenes",value)
+            model=save("calibrations",VALUE)
+            save("calibrations",{**VALUE,"name":"individual","selector":{**BIND,"device_id":"a"}})
+            async def report():
+                return (await rt.command(dict(op="scene_review",scene_id=scene["id"],
+                    library_revision=rt.library.data["revision"],devices=["a","b"],elapsed=0.)))["saved_scene_review"]
+            initial=(await report())["content_fingerprint"]
+            save("calibrations",{**VALUE,"name":"unrelated","selector":{**BIND,"device_id":"c"}})
+            self.assertEqual((await report())["content_fingerprint"],initial)
+            save("calibrations",{**VALUE,"minimum":.09},model["id"])
+            self.assertNotEqual((await report())["content_fingerprint"],initial)
+            body=dict(op="scene_start",request_id="stale",scene_id=scene["id"],devices=["a","b"],
+                      library_revision=rt.library.data["revision"],expected_content_fingerprint=initial)
+            with self.assertRaises(StaleRevision):
+                await rt.command(body)
+            for invalid in ("not-a-hash",True):
+                with self.assertRaises(ValueError):
+                    await rt.command({**body,"expected_content_fingerprint":invalid})
+            self.assertEqual(rt.scene_launches.requests,{})
+            self.assertEqual(rt.manager.snapshots(),())
+            self.assertFalse(rt.physical._reserved)
+        finally: await rt.close()
+
     async def test_saved_path_sample_reuses_renderer_no_admission_and_stale_fence(self):
         class NoIO(Authority):
             async def read(self,p): raise AssertionError("review must not read hardware")

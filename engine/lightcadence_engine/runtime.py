@@ -451,7 +451,8 @@ class PreviewRuntime:
         if isinstance(body, dict) and body.get("op") in ("scene_draft_prepare","scene_draft_create","scene_draft_review"):
             return self.scene_draft_operation(body)
         if isinstance(body, dict) and body.get("op") == "scene_start":
-            replay, launch = self.scene_launches.prepare(body, self.library)
+            replay, launch = self.scene_launches.prepare(body, self.library, bindings=self.device_bindings,
+                transports=getattr(self, "device_transports", {}))
             if replay is None:
                 request, zone, devices, effect, _policy, positions, origin = launch
                 self.validate_primary_devices(devices)
@@ -799,7 +800,8 @@ class PhysicalRuntime(PreviewRuntime):
         elapsed=body["elapsed"]
         if type(elapsed) not in (int,float) or not isfinite(elapsed) or elapsed<0:
             raise ValueError("finite nonnegative sample time required")
-        zone, devices, effect, _policy, positions, origin = self.scene_launches.resolve(body,self.library)
+        zone, devices, effect, _policy, positions, origin = self.scene_launches.resolve(body,self.library, bindings=self.device_bindings,
+            transports=self.device_transports)
         self.validate_primary_devices(devices)
         self.validate_audio(effect)
         coords=positions if positions is not None else ordered_positions(devices)
@@ -1152,7 +1154,8 @@ class PhysicalRuntime(PreviewRuntime):
             self.tick()
             return self.state()
         if isinstance(body, dict) and body.get("op") == "scene_start":
-            replay, launch = self.scene_launches.prepare(body, self.library)
+            replay, launch = self.scene_launches.prepare(body, self.library, bindings=self.device_bindings,
+                transports=getattr(self, "device_transports", {}))
             if replay is None:
                 request, zone, devices, effect, policy, positions, origin = launch
                 self.validate_primary_devices(devices)

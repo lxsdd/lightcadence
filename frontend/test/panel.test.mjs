@@ -1729,6 +1729,62 @@ try {
       await page.close();
     }
   });
+  await test("primary saved show retains path and reviewed content across explicit playback",async()=>{
+    for(const viewport of [{width:1280,height:850},{width:390,height:844}]){
+      const page=await browser.newPage({viewport});
+      await page.goto(origin);
+      await page.evaluate(async()=>{
+        await customElements.whenDefined("lightcadence-ha-panel");
+        document.querySelector("lightcadence-panel")?.remove();
+        window.pathCalls=[];
+        const panel=document.createElement("lightcadence-ha-panel");
+        const lights=["a","b"].map(id=>({id,name:"Lamp "+id,entity_id:"light."+id,available:true,area_id:null}));
+        const path={floorplan_id:"floor",path_id:"path",name:"Floor / Path",zone_id:"zone",positions:{a:0,b:.1},missing:[],geometry_fingerprint:"a".repeat(64)};
+        const effect={kind:"scanner",period_seconds:4,brightness:.8,color:[1,0,0],width:.25};
+        const state={schema_version:1,instance_id:"path-engine",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a","b"],sessions:[],targets:{},
+          library:{revision:1,zones:[{id:"zone",name:"Group",revision:1,devices:["a","b"]}],scenes:[{id:"scene",name:"Path show",revision:1,zone_id:"zone",effect,stop_policy:"restore",spatial_path:{floorplan_id:"floor",path_id:"path",geometry_fingerprint:path.geometry_fingerprint}}],spatial_paths:[path],floorplans:[],persistent:true,fault:false}};
+        window.pathState=state;
+        panel.hass={callWS:async msg=>{
+          if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["primary"],physical_output_enabled:true,lights};
+          const p=msg.payload;if(p){window.pathCalls.push(structuredClone(p));
+            if(p.op==="scene_review")return {...structuredClone(state),saved_scene_review:{instance_id:state.instance_id,library_revision:state.library.revision,scene_id:"scene",scene_revision:1,scene_name:"Path show",floorplan_id:"floor",path_id:"path",elapsed:p.elapsed,audio_fallback:false,sample_clear:true,targets:{},content_fingerprint:"b".repeat(64)}};
+            if(p.op==="library_save"&&p.kind==="scenes"){state.library.revision++;const row=state.library.scenes[0];Object.assign(row,p.value,{revision:row.revision+1,spatial_path:{...p.value.spatial_path,geometry_fingerprint:path.geometry_fingerprint}});}
+            if(p.op==="scene_start")state.sessions=[{id:"played",zone_id:"zone",phase:"running",revision:1,devices:p.devices,effect,scene_origin:{scene_id:"scene",scene_name:"Path show",scene_revision:1}}];
+            if(p.op==="stop")state.sessions=[];
+          }
+          return structuredClone(state);
+        }};
+        document.body.append(panel);
+      });
+      const main=page.locator("lightcadence-ha-panel");
+      await main.getByText("Verbunden",{exact:true}).waitFor();
+      const nav=main.getByRole("navigation",{name:"Funktionsbereiche"});
+      await nav.getByRole("button",{name:"Effekte und Shows",exact:false}).click();
+      const editor=main.locator("section[aria-labelledby=setup]");
+      await editor.getByLabel("Show laden",{exact:true}).selectOption("scene");
+      assert.equal(await editor.getByLabel("Spatial effect path",{exact:true}).inputValue(),"floor/path");
+      await editor.getByRole("button",{name:"Gespeicherte Show aktualisieren",exact:true}).click();
+      await main.getByRole("status").filter({hasText:"Bibliothek aktualisiert"}).waitFor();
+      assert.equal(await editor.getByLabel("Spatial effect path",{exact:true}).inputValue(),"floor/path");
+      assert.deepEqual(await page.evaluate(()=>window.pathCalls[0].value.spatial_path),{floorplan_id:"floor",path_id:"path"});
+      await editor.getByRole("button",{name:"Review saved scene sample",exact:true}).click();
+      await editor.getByRole("button",{name:"Geprüfte Lichtstimmung auswählen",exact:true}).click();
+      await main.locator("#play").getByText("Start an geprüften Inhaltsstand gebunden.",{exact:true}).waitFor();
+      assert.equal(await page.evaluate(()=>window.pathCalls.length),2);
+      await main.locator("#play").getByRole("button",{name:"Lichtstimmung einschalten",exact:true}).click();
+      await main.getByRole("button",{name:"Beenden: Path show",exact:true}).click();
+      assert.equal(await page.evaluate(()=>window.pathCalls.find(p=>p.op==="scene_start").expected_content_fingerprint),"b".repeat(64));
+      await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
+      await page.evaluate(()=>{window.pathState.library.spatial_paths[0].geometry_fingerprint="c".repeat(64);window.pathState.library.revision++;});
+      await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
+      await main.locator(".home-summary .scene-card").getByRole("button",{name:"Auswählen",exact:true}).click();
+      await main.locator("#play").getByText("Der gespeicherte Lichtweg fehlt oder wurde geändert. Prüfe und speichere die Lichtstimmung erneut.",{exact:true}).waitFor();
+      assert.equal(await main.locator("#play").getByRole("button",{name:"Lichtstimmung einschalten",exact:true}).isDisabled(),true);
+      assert.equal(await page.evaluate(()=>window.pathCalls.filter(p=>p.op==="scene_start").length),1);
+      await page.close();
+    }
+  });
+
   await test("primary visual scene designer preserves nominal goals and inactive draft semantics",async()=>{
     for(const viewport of [{width:1280,height:850},{width:390,height:844}]){
       const page=await browser.newPage({viewport});

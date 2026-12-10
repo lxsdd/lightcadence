@@ -1,5 +1,8 @@
 """Saved scene launch uses the original engine, authenticated HTTP and leases."""
 import unittest
+import tempfile
+
+from engine.lightcadence_engine.library import ProjectLibrary
 
 from aiohttp import ClientSession
 from aiohttp.test_utils import TestServer
@@ -33,6 +36,63 @@ def launch(runtime, scene, **extra):
 
 
 class SceneLaunchTests(unittest.TestCase):
+    def test_persisted_path_reopens_and_never_falls_back_to_order(self):
+        with tempfile.TemporaryDirectory() as root:
+            rt = PreviewRuntime(lambda: 0.)
+            rt.library = ProjectLibrary(root)
+            try:
+                zone = save(rt, "zones", {"name": "Zone", "devices": ["a", "b"]})
+                def feature(id, kind, points, device=None, zone_id=None):
+                    return {"id": id, "kind": kind, "name": id, "points": points,
+                            "device_id": device, "zone_id": zone_id}
+                floor_value = {"name":"Floor","width":10,"height":5,"features":[
+                    feature("a","lamp",[[0,0]],"a"), feature("b","lamp",[[1,0]],"b"),
+                    feature("path","effect_path",[[0,0],[10,0]],zone_id=zone["id"])]}
+                floor = save(rt, "floorplans", floor_value)
+                value = {"name":"Scene","zone_id":zone["id"],"effect":EFFECT,"stop_policy":"restore",
+                         "spatial_path":{"floorplan_id":floor["id"],"path_id":"path"}}
+                scene = save(rt, "scenes", value)
+                stored = scene["spatial_path"]
+                body = launch(rt, scene)
+                resolved = rt.scene_launches.resolve(body, rt.library)
+                fingerprint = resolved[-1]["content_fingerprint"]
+                self.assertEqual(resolved[-2], {"a":0.,"b":.1})
+                self.assertEqual(stored["geometry_fingerprint"], rt.library.snapshot()["spatial_paths"][0]["geometry_fingerprint"])
+                rt.library.close()
+                rt.library = ProjectLibrary(root)
+                self.assertEqual(rt.library.snapshot()["scenes"][0]["spatial_path"], stored)
+                save(rt, "zones", {"name":"Unrelated","devices":["c"]})
+                body = launch(rt, scene, expected_content_fingerprint=fingerprint)
+                self.assertEqual(rt.scene_launches.resolve(body, rt.library)[-1]["content_fingerprint"], fingerprint)
+                with self.assertRaises(StaleRevision):
+                    rt.command({**body,"floorplan_id":floor["id"],"path_id":"wrong"})
+                result = rt.command(body)
+                session = result["sessions"][0]
+                self.assertEqual(session["scene_origin"]["content_fingerprint"], fingerprint)
+                self.assertAlmostEqual(result["targets"]["b"]["target"]["brightness"], .48)
+                rt.command({"op":"stop","session_id":session["id"],"revision":session["revision"]})
+                # Legacy edit must retain saved path; unrelated revision is harmless.
+                save(rt,"scenes",{k:v for k,v in value.items() if k!="spatial_path"},scene["id"])
+                self.assertEqual(rt.library.snapshot()["scenes"][0]["spatial_path"],stored)
+                changed = {**floor_value,"features":[feature("a","lamp",[[0,0]],"a"),
+                    feature("b","lamp",[[2,0]],"b"),feature("path","effect_path",[[0,0],[10,0]],zone_id=zone["id"])]}
+                save(rt,"floorplans",changed,floor["id"])
+                with self.assertRaises(StaleRevision):
+                    rt.command(launch(rt,scene,request_id="changed"))
+                self.assertIsNone(rt.manager.owner("b"))
+                save(rt,"scenes",value,scene["id"])
+                with self.assertRaises(StaleRevision):
+                    rt.command(launch(rt,scene,request_id="new-geometry",expected_content_fingerprint=fingerprint))
+                rt.library.command({"op":"library_delete","kind":"floorplans","id":floor["id"],
+                    "revision":rt.library.data["revision"],"value":None})
+                with self.assertRaises(ValueError):
+                    rt.command(launch(rt,scene,request_id="missing"))
+                self.assertIsNone(rt.manager.owner("a"))
+                save(rt,"scenes",{**value,"spatial_path":None},scene["id"])
+                self.assertNotIn("spatial_path",rt.library.snapshot()["scenes"][0])
+            finally:
+                rt.library.close()
+
     def test_snapshot_and_replay_after_library_edit_and_stop(self):
         runtime, zone, scene = setup()
         body = launch(runtime, scene)

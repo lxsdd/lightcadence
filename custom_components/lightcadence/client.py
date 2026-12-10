@@ -18,7 +18,7 @@ def active_clients(hass):
 _ADMISSION_PHASES = frozenset(("capacity", "state_read", "transport_acquire"))
 _ADMISSION_REASONS = frozenset((
     "local_budget_exhausted", "native_quota_rejected", "native_quota_held",
-    "invalid_state", "tuya_state_unavailable", "tuya_transport_unavailable",
+    "invalid_state", "tuya_state_unavailable", "tuya_transport_unavailable", "tuya_snapshot_changed",
     "identity_or_capability_mismatch", "unsupported_or_external_mode",
     "invalid_native_mode_flags", "external_flow_and_music_active",
     "external_flow_active", "external_music_active", "native_hsv_unsupported",

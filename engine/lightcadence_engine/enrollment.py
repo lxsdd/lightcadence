@@ -34,6 +34,7 @@ class AdmissionFailureDetails:
         "invalid Tuya power state": "invalid_state",
         "invalid Tuya HSV state": "native_hsv_invalid",
         "Tuya transport unavailable": "tuya_transport_unavailable",
+        "Tuya snapshot changed during transport acquisition": "tuya_snapshot_changed",
         "discovery identity or capabilities mismatch": "identity_or_capability_mismatch",
         "unsupported or active external device mode": "unsupported_or_external_mode",
         "invalid native mode flags": "invalid_native_mode_flags",
@@ -181,6 +182,14 @@ class ProfiledChroma:
             return p.white_kelvin is None
         return (p.ct_min_kelvin is not None
                 and p.ct_min_kelvin <= state.kelvin <= p.ct_max_kelvin)
+
+    async def acquire(self, original):
+        if self.profile.transport=="tuya_v35":
+            # Use the status transaction already required by Tuya acquisition
+            # to fence a stale restoration snapshot. No additional read.
+            await self.transport.acquire(expected_original=original)
+        else:
+            await self.transport.acquire()
 
     def prepare_off(self, original):
         if not callable(getattr(self.state_port,"power_off",None)):
@@ -546,7 +555,7 @@ class PhysicalSessions:
             for d in off:
                 self._adapters[d].prepare_off(originals[d])
             acquiring = tuple(d for d in selected if d not in off)
-            await self._settle([self._adapters[d].transport.acquire() for d in acquiring],
+            await self._settle([self._adapters[d].acquire(originals[d]) for d in acquiring],
                                acquiring, "transport_acquire")
             # Individual acquisitions may expire while their peers settle.
             # No await or hidden reacquisition before session publication.

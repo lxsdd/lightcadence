@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from engine.lightcadence_engine.deployment import configured_runtime
+from engine.lightcadence_engine.deployment import configured_runtime, prepare_tuya_extension
 from engine.lightcadence_engine.server import check_configuration
 from engine.lightcadence_engine.runtime import PhysicalRuntime, PreviewRuntime
 
@@ -213,6 +213,55 @@ class DeploymentTests(unittest.IsolatedAsyncioTestCase):
             check_configuration(env)
         self.assertFalse((root / "library.lock").exists())
 
+
+    async def test_prepare_inactive_tuya_extension_never_overwrites_or_uses_network(self):
+        import stat
+        root=self.path.parent
+        source=root/"original.json"
+        profile=root/"explicit-tuya.json"
+        candidate=root/"candidate.json"
+        source.write_text(json.dumps(self.document))
+        tuya={"ha_registry_id":"fixture-tuya","model":"fixture-rgb","firmware":"1",
+              "host":"127.0.0.2","interval":.25,"lan_id":"fixture-lan","transport":"tuya_v35",
+              "tuya":{"local_key":"synthetic-key-12","power_dp":20,"mode_dp":21,"colour_dp":24}}
+        profile.write_text(json.dumps(tuya))
+        original={p.name:p.read_bytes() for p in root.iterdir()}
+        with patch("socket.socket",side_effect=AssertionError("unexpected network")):
+            report=prepare_tuya_extension(source,profile,candidate)
+            self.assertEqual(report,{"unchanged_devices":1,"added_tuya_devices":1,"candidate_devices":2,
+                                     "hardware_qualified":False,"candidate_prepared":True,"activated":False,"device_io":False})
+            self.assertEqual(json.loads(candidate.read_text()),{**self.document,"devices":[self.device,tuya]})
+            self.assertEqual(stat.S_IMODE(candidate.stat().st_mode),0o600)
+            self.assertEqual({p.name:p.read_bytes() for p in (source,profile)},original)
+            candidate_bytes=candidate.read_bytes()
+            for dst in (candidate,source,profile):
+                with self.assertRaises((ValueError,OSError)):
+                    prepare_tuya_extension(source,profile,dst)
+            self.assertEqual(candidate.read_bytes(),candidate_bytes)
+            self.assertEqual({p.name:p.read_bytes() for p in (source,profile)},original)
+            for wrong in ({**tuya,"ha_registry_id":self.device["ha_registry_id"]},
+                          {**tuya,"host":self.device["host"]},
+                          {**tuya,"transport":"yeelight_tcp"},
+                          {**tuya,"tuya":{**tuya["tuya"],"mode_dp":20}}):
+                profile.write_text(json.dumps(wrong))
+                dst=root/"refused.json"
+                with self.assertRaises(ValueError):
+                    prepare_tuya_extension(source,profile,dst)
+                self.assertFalse(dst.exists())
+            profile.write_text(json.dumps(tuya))
+            alias=root/"symlink.json"
+            alias.symlink_to(candidate)
+            with self.assertRaises(ValueError):
+                prepare_tuya_extension(source,profile,alias)
+            self.assertEqual(candidate.read_bytes(),candidate_bytes)
+            token=root/"token";token.write_text("synthetic_"+"a"*32)
+            env={**self.env,"LIGHTCADENCE_DEVICE_FILE":str(candidate),"LIGHTCADENCE_TOKEN_FILE":str(token)}
+            checked=check_configuration(env,baseline_device_file=source)
+            self.assertEqual(checked["tuya_extension"]["added_tuya_devices"],1)
+            self.assertFalse((root/"recovery.lock").exists())
+            self.assertFalse(list(root.glob(".lightcadence-candidate-*")))
+        for value in (tuya["tuya"]["local_key"],tuya["lan_id"],tuya["host"],tuya["ha_registry_id"]):
+            self.assertNotIn(value,json.dumps(report))
 
     async def test_additive_tuya_preflight_preserves_existing_enrollment(self):
         root = self.path.parent

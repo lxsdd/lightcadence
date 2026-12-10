@@ -57,3 +57,33 @@ and localized Teststudio messages are reused. The additional refusal reasons
 never relax exact state capture, support other colour modes, send a command,
 or imply optical/device acceptance. The actual native Tuya device still needs
 an owner-approved configuration and bounded coexistence/restore qualification.
+
+
+## Explicit inactive candidate preparation and acquisition-state fence
+
+The existing engine CLI also accepts `--prepare-tuya-extension` with three
+absolute paths: `--baseline-device-file` (current original),
+`--tuya-profile-file` (one explicitly supplied, verified Tuya profile row),
+`--candidate-device-file` (new path in a protected local directory).
+No HA configuration extraction, credentials discovery, network, engine start,
+restart, existing file replacement or persistence journal operation. The same
+startup parser and additive comparator validate the complete proposed file;
+only after validation is a private 0600 file published with an atomic
+no-overwrite link. Keep secret-containing inputs and output in private local
+application storage, not a shared download folder or a repository. Use the
+existing `--check-config --baseline-device-file` on that candidate before an
+independently authorized installation. Reports contain only counts and
+explicit inactive status, not identities, keys or endpoint details.
+
+The existing Tuya transport acquisition already reads a fresh complete native
+state on the persistent socket. Previously this second read was discarded.
+It must now exactly match the earlier power and native HSV snapshot before
+publishing a lease. A changed snapshot refuses the start, closes acquired
+transports, and removes only the newly prepared recovery records via the
+existing settled admission cleanup. No output, extra status round trip or
+automatic retry. A scoped diagnostic identifies the selected participant.
+This catches changes between the two native reads; it does not lock Tuya Local,
+prove exclusive access during a show, or eliminate later external writers.
+The already existing power-only path retains its separate comparison guard.
+Actual local profile preparation, exclusive handover, hardware read/restore,
+and optical calibration still require the appropriate owner-local scope.

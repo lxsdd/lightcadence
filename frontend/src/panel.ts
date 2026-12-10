@@ -73,7 +73,7 @@ function observationLabel(light: {observation?:Light["observation"]|null}): stri
 }
 const admissionReasons:Record<string,string>={
   local_budget_exhausted:"Lokales Kommunikationsbudget erschöpft",native_quota_rejected:"Gerät meldet Quota-Überschreitung",native_quota_held:"Gerät vorübergehend wegen Quota gesperrt",
-  invalid_state:"Ungültiger Ausgangszustand",tuya_state_unavailable:"Tuya-Zustand nicht lesbar",tuya_transport_unavailable:"Tuya-Verbindung nicht verfügbar",
+  invalid_state:"Ungültiger Ausgangszustand",tuya_state_unavailable:"Tuya-Zustand nicht lesbar",tuya_transport_unavailable:"Tuya-Verbindung nicht verfügbar",tuya_snapshot_changed:"Tuya-Ausgangszustand hat sich bei der Übernahme geändert – andere Steuerung prüfen",
   identity_or_capability_mismatch:"Geräteidentität oder Fähigkeiten stimmen nicht überein",unsupported_or_external_mode:"Nicht unterstützter oder externer Modus",
   invalid_native_mode_flags:"Ungültige Modusangaben",external_flow_and_music_active:"Geräteeigener Effekt und Musikmodus aktiv",external_flow_active:"Geräteeigener Effekt läuft",external_music_active:"Externer Musikmodus aktiv",
   native_hsv_unsupported:"HSV-Ausgangszustand nicht wiederherstellbar",native_hsv_invalid:"HSV-Ausgangszustand ungültig",unknown_native_color_mode:"Unbekannter Farbmodus",native_color_mode_not_enrolled:"Farbmodus nicht für dieses Profil zugelassen",

@@ -259,14 +259,21 @@ class TuyaOutput:
         if device is not None:
             device.close()
 
-    async def acquire(self):
+    async def acquire(self, *, expected_original):
+        if not isinstance(expected_original,DeviceState) or expected_original.native_hsv is None:
+            raise TuyaError("complete native Tuya snapshot required")
         if self.device is not None:
             raise TuyaError("Tuya transport already acquired")
         b = self.authority.binding(self.profile)
         async with self.authority.locks[self.profile.device_id]:
             self.device = self.authority.open_device(b)
             try:
-                await _settled_call(lambda: self.authority.status(self.device, b))
+                current=await _settled_call(lambda: self.authority.status(self.device, b))
+                if current!=expected_original:
+                    # An external writer or device change may have invalidated
+                    # the earlier saved native HSV/power state. No frame has
+                    # been submitted; close and fail before lease publication.
+                    raise TuyaError("Tuya snapshot changed during transport acquisition")
             except BaseException:
                 self.close()
                 raise

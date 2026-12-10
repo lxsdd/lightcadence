@@ -651,6 +651,11 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
                 assert not runtime.manager.snapshots() and not runtime.physical._reserved
             finally:
                 authority.read = original_read
+            changed={"device_id":b.id,"phase":"transport_acquire","reason":"tuya_snapshot_changed"}
+            for op in ("start","scene_start","calibration_start"):
+                safe=admission_message({"error":"transport_unavailable","admission_failures":[changed]},{**start,"op":op})
+                assert json.loads(safe)=={"admission_failures":[{"participant":1,"phase":"transport_acquire","reason":"tuya_snapshot_changed"}]}
+            print("HA_RUNTIME_TUYA_SNAPSHOT_CHANGE_DIAGNOSTIC=PASS")
             valid = {"device_id": b.id, "phase": "state_read", "reason": "native_quota_rejected"}
             for rows in ([{**valid, "device_id": "unselected"}],
                          [{**valid, "reason": "private transport details"}],

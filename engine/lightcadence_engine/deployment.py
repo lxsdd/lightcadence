@@ -2,6 +2,8 @@
 import json
 import hashlib
 import os
+import stat
+import tempfile
 from pathlib import Path
 
 from .chroma import _unique_pairs
@@ -82,7 +84,11 @@ def _configured_runtime(env):
 
 def read_bindings(path):
     """Parse exactly the same owner-local profile contract for startup and dry checks."""
-    raw = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=_unique_pairs)
+    return parse_bindings(json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=_unique_pairs))
+
+
+def parse_bindings(raw):
+    """One validation path for startup, preflight and inactive preparation."""
     fields(raw, ("schema_version", "owner_hardware_test", "devices"))
     if type(raw["schema_version"]) is not int or raw["schema_version"] != 1 or raw["owner_hardware_test"] is not True:
         raise ValueError
@@ -160,8 +166,14 @@ def check_tuya_extension(baseline_path, bindings, tuya, keys):
     those intentionally omit credentials, endpoints and cadence. No network
     requests or writes; the result contains counts only.
     """
-    old_y, old_t, old_keys = read_bindings(readable_file(baseline_path))
+    return compare_tuya_extension(read_bindings(readable_file(baseline_path)), (bindings, tuya, keys))
+
+
+def compare_tuya_extension(baseline, candidate):
+    old_y, old_t, old_keys = baseline
+    bindings, tuya, keys = candidate
     compose_candidate(old_y, old_t)
+    compose_candidate(bindings, tuya)
     old = {b.profile.device_id: b for b in (*old_y, *old_t)}
     new = {b.profile.device_id: b for b in (*bindings, *tuya)}
     if not old.keys() <= new.keys():
@@ -173,6 +185,51 @@ def check_tuya_extension(baseline_path, bindings, tuya, keys):
         raise ValueError("explicit additive Tuya enrollment required")
     return {"unchanged_devices": len(old), "added_tuya_devices": len(additions),
             "candidate_devices": len(new), "hardware_qualified": False}
+
+
+def prepare_tuya_extension(baseline_path, profile_path, candidate_path):
+    """Prepare a separate, inactive owner-local file, never extract credentials.
+
+    Exactly one explicitly supplied Tuya row. The original source documents,
+    installed configuration and recovery journal are not changed. The caller
+    selects absolute paths in an existing private local directory. Validation
+    finishes before any candidate file is published.
+    """
+    baseline_path, profile_path, candidate_path = map(Path,(baseline_path,profile_path,candidate_path))
+    if not all(p.is_absolute() for p in (baseline_path,profile_path,candidate_path)):
+        raise ValueError("absolute local paths required")
+    if candidate_path.exists() or candidate_path.is_symlink():
+        raise ValueError("candidate destination must be new")
+    directory=candidate_path.parent
+    if (directory.is_symlink() or not directory.is_dir()
+            or stat.S_IMODE(directory.stat().st_mode)&0o022):
+        raise ValueError("protected existing candidate directory required")
+    original=json.loads(readable_file(baseline_path).read_text(encoding="utf-8"),object_pairs_hook=_unique_pairs)
+    item=json.loads(readable_file(profile_path).read_text(encoding="utf-8"),object_pairs_hook=_unique_pairs)
+    baseline=parse_bindings(original)
+    if not isinstance(item,dict) or item.get("transport")!="tuya_v35":
+        raise ValueError("one explicit Tuya 3.5 profile required")
+    candidate={**original,"devices":[*original["devices"],item]}
+    result=compare_tuya_extension(baseline,parse_bindings(candidate))
+    # A same-directory private temporary file, followed by a no-overwrite
+    # atomic link. No partially written candidate can be opened by startup.
+    encoded=(json.dumps(candidate,ensure_ascii=True,allow_nan=False,indent=2)+"\n").encode("utf-8")
+    fd,temp=tempfile.mkstemp(prefix=".lightcadence-candidate-",dir=directory)
+    try:
+        with os.fdopen(fd,"wb") as stream:
+            os.fchmod(stream.fileno(),0o600)
+            stream.write(encoded)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temp,candidate_path,follow_symlinks=False)
+        dirfd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY)
+        try:
+            os.fsync(dirfd)
+        finally:
+            os.close(dirfd)
+    finally:
+        os.unlink(temp)
+    return {**result,"candidate_prepared":True,"activated":False,"device_io":False}
 
 
 def check_local_configuration(env, *, baseline_device_file=None):

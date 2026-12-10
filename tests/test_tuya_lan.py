@@ -136,6 +136,49 @@ class TuyaTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await runtime.close()
 
+    async def test_tuya_changed_snapshot_refuses_before_output_and_preserves_new_state(self):
+        # The second already-existing status transaction is the acquisition
+        # on the persistent socket. No new status round trip is introduced.
+        for change in ({"20":False},{"24":"00fb00000320"},{"24":"00fa00010320"}):
+            with self.subTest(change=change),tempfile.TemporaryDirectory() as root:
+                class ChangingPeer(SdkPeer):
+                    def __call__(self,b,timeout):
+                        if len(self.connections)==1:
+                            self.dps.update(change)
+                        return super().__call__(b,timeout)
+                peer=ChangingPeer()
+                original=dict(peer.dps)
+                current={**original,**change}
+                journal=RecoveryJournal(root,{"tuya":"binding"})
+                runtime=compose_mixed_candidate([], [binding()],enabled=True,journal=journal,factory=peer)
+                try:
+                    with self.assertRaises(TuyaError) as caught:
+                        await runtime.command(start_body())
+                    self.assertEqual(caught.exception.admission_details.failures,
+                                     ({"device_id":"tuya","phase":"transport_acquire","reason":"tuya_snapshot_changed"},))
+                    self.assertEqual(len(peer.connections),2)
+                    self.assertTrue(all(c.closed for c in peer.connections))
+                    self.assertEqual(peer.writes,[])
+                    self.assertEqual(peer.dps,current)
+                    self.assertEqual(runtime.manager.snapshots(),())
+                    self.assertIsNone(runtime.manager.owner("tuya"))
+                    self.assertFalse(runtime.physical._reserved)
+                    self.assertFalse(journal.snapshot())
+                    # A separate, explicit attempt after the external state
+                    # has settled must capture that newer baseline.
+                    state=await runtime.command({**start_body(),"request_id":"explicit-after-check"})
+                    await runtime.physical.output.drain()
+                    session=state["sessions"][0]
+                    self.assertEqual(len(peer.connections),4)
+                    self.assertEqual(len(peer.writes),1)
+                    result=await runtime.command({"op":"stop","session_id":session["id"],"revision":session["revision"]})
+                    self.assertEqual(result["sessions"][0]["phase"],"stopped")
+                    self.assertEqual(peer.dps,current)
+                    self.assertTrue(all(c.closed for c in peer.connections))
+                    self.assertFalse(journal.snapshot())
+                finally:
+                    await runtime.close()
+
     async def test_snapshot_refusal_distinguishes_mode_mapping_and_invalid_values(self):
         peer = SdkPeer()
         runtime = compose_mixed_candidate([], [binding()], enabled=True, factory=peer)

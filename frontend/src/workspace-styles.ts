@@ -122,6 +122,8 @@ export const workspaceStyles=css`
   .primary-workspace .safety-notice{padding-block:0;padding-inline:12px}
   .primary-workspace .safety-notice>summary{font-weight:600}
   .primary-workspace .safety-notice>p{margin-block:0 10px}
+  .primary-workspace .home-heading h3{margin:0}
+  .primary-workspace .home-heading{margin-block:8px}
   .primary-workspace .home-heading button{flex:0 0 auto}
   .primary-workspace .scene-refusal{border-inline-start:3px solid var(--warning-color,#d89c43);display:grid;gap:8px}
   .primary-workspace .scene-refusal ul{margin:0;padding-inline-start:1.4em}
@@ -140,6 +142,7 @@ export const workspaceStyles=css`
     .primary-workspace .quickstart{padding:8px}
     .primary-workspace .quickstart-heading{margin-block-end:4px}
     .primary-workspace .quickstart-heading h2{font-size:1rem}
+    .primary-workspace .quickstart[data-overview="true"] .quickstart-heading{display:none}
     .primary-workspace .focused-nav .quick-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}
     .primary-workspace .quick-tile{min-block-size:44px;padding:6px 8px;gap:0;border-radius:8px}
     .primary-workspace .quick-tile strong{font-size:.92rem}
@@ -150,6 +153,8 @@ export const workspaceStyles=css`
     .primary-workspace .home-summary h2{font-size:1.125rem}
     .primary-workspace .home-summary p{margin:6px 0}
     .primary-workspace .home-summary h3{margin-block-start:12px}
+    .primary-workspace .home-heading h3{margin:0}
+    .primary-workspace .home-heading button{padding-inline:10px}
     .primary-workspace .home-summary .room-grid+h3{margin-block-start:12px}
     .primary-workspace .room-grid{gap:6px}
     .primary-workspace .room-card{min-block-size:56px;padding:8px;gap:3px}

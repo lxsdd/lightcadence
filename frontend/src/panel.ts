@@ -915,9 +915,9 @@ class LightCadencePanel extends LitElement {
     const selected=this.homeArea!==null&&areas.has(this.homeArea)?areas.get(this.homeArea):undefined;
     const shown=this.homeArea===""?lamps:selected?.lamps??[];
     const locked=this.busy||!this.online||!!this.pendingStart||!!this.pendingManual||!!lib?.fault;
-    return html`<section class="home-summary"><div class="home-heading"><h2>Dein Licht im Überblick</h2><button @click=${()=>this.focusSection("home-scenes")}>Zu Lichtstimmungen</button></div>
-      <p>${this.online?"Wähle einen Raum, eine Leuchte oder eine gespeicherte Lichtstimmung.":"Lokale Verbindung prüfen."} Beim Öffnen oder Auswählen wird kein Licht eingeschaltet.</p>
-      <h3>Räume</h3>
+    return html`<section class="home-summary"><h2>Dein Licht im Überblick</h2>
+      <p>${this.online?"Auswählen schaltet kein Licht ein.":"Lokale Verbindung prüfen. Auswahl schaltet kein Licht ein."}</p>
+      <div class="home-heading"><h3>Räume</h3><button @click=${()=>this.focusSection("home-scenes")}>Zu Lichtstimmungen</button></div>
       <div class="room-grid"><button class="room-card" aria-pressed=${String(this.homeArea==="")} @click=${()=>this.homeArea=""}><strong>Alle Leuchten</strong><small>${lamps.length} Leuchten</small></button>
       ${[...areas.entries()].filter(([id])=>id!==null).sort((a,b)=>a[1].name.localeCompare(b[1].name,"de")).map(([id,row])=>html`<button class="room-card" aria-pressed=${String(this.homeArea===id)} @click=${()=>this.homeArea=id}><strong>${row.name}</strong><small>${row.lamps.filter(l=>enrolled.has(l.id)).length} / ${row.lamps.length} aufgenommen</small></button>`)}</div>
       ${this.homeArea!==null?html`<h3>${selected?.name??"Leuchten"}</h3>`:nothing}
@@ -1019,7 +1019,7 @@ class LightCadencePanel extends LitElement {
         <header id=${this.primaryWorkspace?"home":nothing} tabindex=${this.primaryWorkspace?"-1":nothing}><div><h1>LightCadence</h1><p>${simulated?(this.catalog?.native_simulation?"Isolated HA simulation":"Synthetic local workbench"):physical?this.ui("Lokale Lichtgestaltung","Hardware test workspace"):this.ui("Virtuelle Vorschau","Live preview workspace")}</p></div><span class="badge" data-connected=${this.online?"yes":"no"}>${this.online?this.ui("Verbunden","Connected"):this.ui("Nicht verbunden","Disconnected")}</span></header>
         ${this.primaryWorkspace&&physical&&!simulated?html`<details class="notice safety-notice"><summary>Reale Lichtausgabe · Geräteabnahme offen</summary><p>Home Assistant und Google Home können das Licht unabhängig verändern. Angezeigte Farben sind Zielwerte, keine Messung. Die praktische Geräteabnahme ist noch offen; nur eingerichtete Leuchten werden gesteuert.</p></details>`:html`<p class="notice">${simulated?"SIMULATION ONLY — no real device output, hardware measurements or optical feedback. All lamps, calibration values and transport timings are synthetic. Do not reuse this library in a real installation.":physical?this.ui("Reale Lichtsteuerung für eingerichtete Leuchten. Die praktische Geräteabnahme ist noch offen. Home Assistant und Google Home können das Licht unabhängig verändern. Angezeigte Farben sind Zielwerte, keine Messung.","Hardware candidate — real lamp commands are enabled for enrolled devices only. Not hardware-qualified. Use explicit LightCadence HA actions for cooperating automations. Ordinary light services and Google Home are not intercepted. Colours are targets, not optical feedback."):this.ui("Vorschau: Es werden keine realen Leuchten gesteuert.","Preview only — no physical lamps are controlled. Colours below are engine targets, not device feedback.")}</p>`}
         ${this.primaryWorkspace?globalStatus:nothing}
-        <section class="quickstart" aria-label="Schnellstart">
+        <section class="quickstart" aria-label="Schnellstart" data-overview=${String(this.primaryWorkspace&&this.view==="home")}>
           <div class="quickstart-heading"><h2 id=${this.primaryWorkspace?nothing:"home"} tabindex="-1">${this.primaryWorkspace?"Bereiche":"Dein Licht, deine Atmosphäre"}</h2>
           ${this.focused&&this.view!=="home"?html`<button class="home-link" @click=${()=>this.jump("home")}>Zur Übersicht</button>`:nothing}</div>
           ${this.primaryWorkspace?nothing:html`<p>Wähle einen Bereich. Alle Funktionen verwenden dieselbe lokale Engine.</p>`}

@@ -1067,8 +1067,8 @@ class PublishedMixedSceneTests(unittest.IsolatedAsyncioTestCase):
                 self.states[p.device_id]=replace(original,power=False)
                 return True
         authority=CountAuthority()
-        profiles=[ChromaProfile(d,d,"synthetic","test","127.0.0.1",0,10001+i,
-                  **({"ct_min_kelvin":1700,"ct_max_kelvin":6500} if d=="b" else {}))
+        profiles=[ChromaProfile(d,d,"synthetic","test","127.0.0.1",1 if d=="b" else 0,10001+i,
+                  **({"transport":"yeelight_tcp","ct_min_kelvin":1700,"ct_max_kelvin":6500} if d=="b" else {}))
                   for i,d in enumerate(("a","b","c","d"))]
         runtime=PhysicalRuntime(profiles,authority,enabled=True,transport_factory=lambda p,c:Adapter(p))
         try:
@@ -1122,5 +1122,46 @@ class PublishedMixedSceneTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(authority.states["c"],ORIGINAL)
             self.assertNotIn("d",authority.reads)
             self.assertEqual(runtime.manager.snapshots()[0].phase.value,"stopped")
+        finally:
+            await runtime.close()
+
+
+    async def test_rgb_only_tuya_white_projection_requires_explicit_anchors(self):
+        class NoIO(Authority):
+            async def read(self,p): raise AssertionError("inactive review must not read hardware")
+            async def write(self,p,s): raise AssertionError("inactive review must not write hardware")
+        profile=ChromaProfile("t","t","synthetic_tuya","test","127.0.0.1",1,10001,"tuya_v35")
+        runtime=PhysicalRuntime([profile],NoIO(),enabled=True,transport_factory=lambda p,c:Adapter(p))
+        try:
+            draft=(await runtime.command(dict(op="scene_draft_create",revision=0,name="Tuya white",bindings=[
+                {"id":"t","entity_id":"light.t"}])))["prepared_scene_draft"]
+            draft["scenes"][0]["targets"]["light-1"]={"state":"on","color_mode":"color_temp","color_temp_kelvin":3000,"brightness":128}
+            await runtime.command(dict(op="library_save",kind="scene_drafts",id=None,revision=0,value=draft))
+            saved=runtime.library.data["scene_drafts"][0]
+            body=dict(op="scene_draft_review",revision=1,value=draft,scene_key="scene")
+            blocked=(await runtime.command(body))["scene_draft_review"]
+            self.assertFalse(blocked["publish_ready"])
+            self.assertIn("white anchors",blocked["publish_reason"])
+            pub=dict(op="scene_draft_publish",revision=1,value=draft,scene_key="scene",draft_id=saved["id"],
+                     draft_revision=saved["revision"],fingerprint=blocked["fingerprint"])
+            with self.assertRaises(ValueError):
+                await runtime.command(pub)
+            self.assertEqual(runtime.library.data["scenes"],[])
+            # Synthetic fixture only: these are not measured device calibration values.
+            value={**VALUE,"selector":runtime.device_bindings["t"],"white_points":[
+                {"goal":2700,"command":[255,100,10]},{"goal":3500,"command":[255,200,100]}]}
+            await runtime.command(dict(op="library_save",kind="calibrations",id=None,revision=1,value=value))
+            ready=(await runtime.command({**body,"revision":2}))["scene_draft_review"]
+            self.assertTrue(ready["publish_ready"],ready["publish_reason"])
+            target=ready["targets"]["light-1"]
+            self.assertIn("native_hsv",target["native"])
+            self.assertNotIn("kelvin",target["corrected"])
+            self.assertEqual(target["nominal"]["kelvin"],3000)
+            with self.assertRaises(StaleRevision):
+                await runtime.command({**pub,"revision":2})
+            result=await runtime.command({**pub,"revision":2,"fingerprint":ready["fingerprint"]})
+            scene=result["library"]["scenes"][0]
+            self.assertEqual(scene["effect"]["mixed_targets"]["t"]["kelvin"],3000)
+            self.assertEqual(runtime.manager.snapshots(),())
         finally:
             await runtime.close()

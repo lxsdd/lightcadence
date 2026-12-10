@@ -403,6 +403,9 @@ commands. Actual optics, hardware and private event composition remain open.
 
 ## Device overview and setup classification
 
+The primary HA home view links directly to device management; the existing
+additional-tools navigation remains available. The device overview shows its
+catalog receipt time and marks stale state on loss of the engine connection.
 The primary HA workspace now groups all visible registered light entities by
 area, counts configured and unconfigured entries, and provides local text and
 status filters. It distinguishes the configured native transport from an

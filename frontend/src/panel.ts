@@ -974,6 +974,7 @@ class LightCadencePanel extends LitElement {
         return html`<article class="scene-card"><span class="scene-sample" style=${"background:"+(s.effect.kind==="static"?this.layerHex(s.effect.color):"var(--primary-color)")}></span><strong>${s.name}</strong><small>${zone?.name??"Gruppe fehlt"} · ${zone?.devices.length??0} Leuchten</small><button ?disabled=${locked||!available} @click=${()=>this.stageQuickScene(s.id)}>Auswählen</button></article>`;
       })}</div>`:html`<p>Noch keine LightCadence-Lichtstimmungen gespeichert. Vorhandene HA-Szenen können getrennt geprüft und importiert werden.</p>`}
       <button @click=${()=>this.jump("library")}>Lichtstimmung gestalten</button>
+      <button @click=${()=>this.jump("devices")}>Geräte verwalten</button>
     </section>`;
   }
   private manual(off: boolean) {
@@ -1040,7 +1041,7 @@ class LightCadencePanel extends LitElement {
     }
     const sorted=[...groups.values()].sort((a,b)=>a.name.localeCompare(b.name,"de"));
     return html`<p><strong>${lights.length} sichtbare HA-Leuchten · ${count} eingerichtet · ${lights.length-count} noch nicht eingerichtet</strong></p>
-      <p>${!this.online||this.busy?"Zuletzt bekannter Stand. ":""}HA meldet Fähigkeiten und Zustand; das ist keine physische Prüfung. Eingerichtet bedeutet nicht hardwarequalifiziert. Ausgeblendete und deaktivierte Leuchten erscheinen bei Bedarf unter Systemdiagnose.</p>
+      <p>${this.lastCatalogAt?"HA-Katalog empfangen um "+this.lastCatalogAt+". ":""}${!this.online||this.busy?"Zuletzt bekannter Stand. ":""}HA meldet Fähigkeiten und Zustand; das ist keine physische Prüfung. Eingerichtet bedeutet nicht hardwarequalifiziert. Ausgeblendete und deaktivierte Leuchten erscheinen bei Bedarf unter Systemdiagnose.</p>
       <label>Leuchten suchen <input type="search" aria-label="Leuchten suchen" .value=${this.deviceSearch} @input=${(e:Event)=>this.deviceSearch=(e.target as HTMLInputElement).value}></label>
       <label>Anzeige <select aria-label="Gerätestatus filtern" .value=${this.deviceFilter} @change=${(e:Event)=>this.deviceFilter=(e.target as HTMLSelectElement).value}><option value="all">Alle Leuchten</option><option value="configured">Eingerichtet</option><option value="missing">Noch nicht eingerichtet</option><option value="unavailable">HA meldet nicht verfügbar</option></select></label>
       ${!sorted.length?html`<p role="status">Keine Leuchten passen zur Auswahl.</p>`:nothing}

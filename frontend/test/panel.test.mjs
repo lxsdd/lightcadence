@@ -2291,7 +2291,7 @@ try {
         });
         const main=page.locator("lightcadence-ha-panel");
         await main.getByText("Verbunden",{exact:true}).waitFor();
-        await main.getByRole("navigation",{name:"Funktionsbereiche"}).getByRole("button",{name:"Geräte",exact:false}).click();
+        await main.getByRole("button",{name:"Geräte verwalten",exact:true}).click();
         const devices=main.locator("#devices");
         await devices.getByText("3 sichtbare HA-Leuchten · 1 eingerichtet · 2 noch nicht eingerichtet",{exact:true}).waitFor();
         await devices.getByText("Tuya: lokales Profil prüfen",{exact:true}).waitFor();
@@ -2306,6 +2306,12 @@ try {
         await devices.getByText("Keine Leuchten passen zur Auswahl.",{exact:true}).waitFor();
         await devices.getByLabel("Leuchten suchen").fill("");
         await devices.getByLabel("Gerätestatus filtern").selectOption("configured");
+        await devices.getByText("Tuya LAN 3.5",{exact:true}).waitFor();
+        await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
+        const nav=main.getByRole("navigation",{name:"Funktionsbereiche"});
+        const expert=nav.locator("details.expert-nav");
+        if(!await expert.evaluate(el=>el.open))await expert.locator("summary").click();
+        await nav.getByRole("button",{name:"Geräte",exact:false}).click();
         await devices.getByText("Tuya LAN 3.5",{exact:true}).waitFor();
         assert.equal(await page.evaluate(()=>window.deviceCalls.filter(msg=>msg.payload).length),0);
       }finally{await page.close();}

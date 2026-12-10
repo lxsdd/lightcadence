@@ -579,6 +579,24 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             assert all_lights[c.id]["area_name"] == area.name
             assert all_lights[c.id]["platform"] == "demo"
             assert c.id not in {l["id"] for l in cat["result"]["lights"]}
+            assert all_lights[a.id]["setup"]["configured"]
+            assert all_lights[a.id]["setup"]["configured_transport"]=="chroma_v2"
+            assert all_lights[a.id]["setup"]["suggested_route"] is None
+            assert not all_lights[c.id]["setup"]["configured"]
+            assert all_lights[c.id]["setup"]["suggested_route"]=="ha_output"
+            assert all_lights[c.id]["setup"]["configured_transport"] is None
+            from custom_components.lightcadence.catalog import declared_light_modes, device_setup_catalog
+            probe=SimpleNamespace(attributes={"supported_color_modes":["rgb","unknown","rgb","color_temp"],
+                                               "private":"never-project"})
+            cap=declared_light_modes(probe,SimpleNamespace(capabilities={"supported_color_modes":["onoff"]}))
+            assert cap=={"source":"ha_state","color_modes":["color_temp","rgb"]},cap
+            cap=declared_light_modes(SimpleNamespace(attributes={"supported_color_modes":"rgb"}),
+                                     SimpleNamespace(capabilities={"supported_color_modes":["brightness"]}))
+            assert cap=={"source":"ha_registry","color_modes":["brightness"]},cap
+            assert declared_light_modes(None,SimpleNamespace(capabilities={}))=={"source":"unknown","color_modes":[]}
+            assert device_setup_catalog(hass,[{**all_lights[c.id],"entity_id":"light.stale"}],set(),{})==[]
+            assert not fixture.chroma_messages and not authority.writes
+            print("HA_RUNTIME_DEVICE_SETUP_CATALOG=PASS")
         async with await auth(session, admin) as review_ws:
             review = await command(review_ws,1,"lightcadence/quota_maintenance",entry_id=entry_id)
             assert review["success"] and review["result"]["provider_status"]=="provider_not_loaded",review

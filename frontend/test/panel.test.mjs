@@ -2268,6 +2268,50 @@ try {
     }
   });
 
+
+  await test("primary device catalog classifies visible lamps and filters without output",async()=>{
+    for(const viewport of [{width:1280,height:850},{width:390,height:844}]){
+      const page=await browser.newPage({viewport});
+      try{
+        await page.goto(origin);
+        await page.evaluate(async()=>{
+          await customElements.whenDefined("lightcadence-ha-panel");
+          document.querySelector("lightcadence-panel")?.remove();
+          const panel=document.createElement("lightcadence-ha-panel");
+          window.deviceCalls=[];
+          const row=(id,name,area,configured,route,modes,available=true)=>({id,name,entity_id:"light."+id,area_id:area,area_name:area,available,
+            setup:{configured,configured_transport:configured?"tuya_v35":null,suggested_route:configured?null:route,shared_ha_device:false,capabilities:{source:"ha_state",color_modes:modes}}});
+          const lamps=[row("a","Fixture A","Room One",true,null,["rgb"]),row("b","Fixture B","Room One",false,"tuya_native",["hs"]),row("c","Fixture C","Room Two",false,"ha_output",["onoff"],false)];
+          const state={schema_version:1,instance_id:"devices",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a"],sessions:[],targets:{},library:{revision:0,zones:[],scenes:[],persistent:true,fault:false}};
+          panel.hass={callWS:async msg=>{
+            window.deviceCalls.push(structuredClone(msg));
+            return msg.type==="lightcadence/catalog"?{schema_version:1,entries:["primary"],physical_output_enabled:true,lights:[lamps[0]],spatial_lights:lamps}:state;
+          }};
+          document.body.append(panel);
+        });
+        const main=page.locator("lightcadence-ha-panel");
+        await main.getByText("Verbunden",{exact:true}).waitFor();
+        await main.getByRole("navigation",{name:"Funktionsbereiche"}).getByRole("button",{name:"Geräte",exact:false}).click();
+        const devices=main.locator("#devices");
+        await devices.getByText("3 sichtbare HA-Leuchten · 1 eingerichtet · 2 noch nicht eingerichtet",{exact:true}).waitFor();
+        await devices.getByText("Tuya: lokales Profil prüfen",{exact:true}).waitFor();
+        await devices.getByText("HA-Ausgabeweg noch nicht eingerichtet",{exact:true}).waitFor();
+        await devices.getByLabel("Gerätestatus filtern").selectOption("missing");
+        assert.equal(await devices.getByRole("heading",{name:"Fixture A",exact:true}).count(),0);
+        await devices.getByRole("heading",{name:"Fixture B",exact:true}).waitFor();
+        await devices.getByLabel("Leuchten suchen").fill("Room Two");
+        await devices.getByRole("heading",{name:"Fixture C",exact:true}).waitFor();
+        assert.equal(await devices.getByRole("heading",{name:"Fixture B",exact:true}).count(),0);
+        await devices.getByLabel("Leuchten suchen").fill("unmatched");
+        await devices.getByText("Keine Leuchten passen zur Auswahl.",{exact:true}).waitFor();
+        await devices.getByLabel("Leuchten suchen").fill("");
+        await devices.getByLabel("Gerätestatus filtern").selectOption("configured");
+        await devices.getByText("Tuya LAN 3.5",{exact:true}).waitFor();
+        assert.equal(await page.evaluate(()=>window.deviceCalls.filter(msg=>msg.payload).length),0);
+      }finally{await page.close();}
+    }
+  });
+
   await test("native workspaces have immutable separate catalogs and no fallback",async()=>{
     const page=await browser.newPage({viewport:{width:1200,height:850}});
     await page.goto(origin);

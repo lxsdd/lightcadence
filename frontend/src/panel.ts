@@ -14,7 +14,8 @@ import type {Track,Timing} from "./timeline";
 import type {Plan,SpatialPath,SceneReview} from "./floorplan";
 
 type HA = { callWS<T>(message: Record<string, unknown>): Promise<T>; states?: Readonly<Record<string,unknown>> };
-type Light = {id: string; entity_id: string; name: string; area_id: string | null; area_name?:string|null; platform?:string; available: boolean; transport?: {kind:string;interval_seconds:number;white_kelvin?:number;ct_min_kelvin?:number;ct_max_kelvin?:number}|null; observation?: {source: "ha_cache"; status: string; power: boolean | null; color_mode: string | null; rgb: number[] | null; brightness: number | null; kelvin?:number|null;hs?:number[]|null}};
+type DeviceSetup={configured:boolean;configured_transport:string|null;suggested_route:string|null;shared_ha_device:boolean;capabilities:{source:string;color_modes:string[]}};
+type Light = {setup?:DeviceSetup;id: string; entity_id: string; name: string; area_id: string | null; area_name?:string|null; platform?:string; available: boolean; transport?: {kind:string;interval_seconds:number;white_kelvin?:number;ct_min_kelvin?:number;ct_max_kelvin?:number}|null; observation?: {source: "ha_cache"; status: string; power: boolean | null; color_mode: string | null; rgb: number[] | null; brightness: number | null; kelvin?:number|null;hs?:number[]|null}};
 type Enrollment = {id:string;entity_id:string|null;name:string|null;status:string;shared_ha_device:boolean;observation?:Light["observation"]|null};
 type Catalog = {native_simulation?:boolean;simulation_only?:boolean;private_reference?:boolean;schema_version: 1; entries: string[]; lights: Light[]; physical_output_enabled: boolean; enrollment?:Enrollment[]; spatial_lights?:Light[]};
 type MixState={master:number;groups:{gain:number;muted:boolean;solo:boolean}[]};
@@ -114,7 +115,7 @@ function color(t: RGB | undefined): string {
 }
 class LightCadencePanel extends LitElement {
   static properties = {
-    selectionIssue:{state:true},view:{state:true},simulationOpened:{state:true},manualMode:{state:true},homeArea:{state:true},quickScene:{state:true},quickRequest:{state:true},quickDiscard:{state:true},quickRefusal:{state:true},calibrationDiscard:{state:true},
+    deviceFilter:{state:true},deviceSearch:{state:true},selectionIssue:{state:true},view:{state:true},simulationOpened:{state:true},manualMode:{state:true},homeArea:{state:true},quickScene:{state:true},quickRequest:{state:true},quickDiscard:{state:true},quickRefusal:{state:true},calibrationDiscard:{state:true},
     studioDevices:{state:true},studioTemplate:{state:true},studioPrepared:{state:true},studioReview:{state:true},studioNote:{state:true},studioRating:{state:true},studioResult:{state:true},studioHistory:{state:true},studioRestore:{state:true},
     hass:{attribute:false}, catalog:{state:true}, snapshot:{state:true}, chosen:{state:true},quotaReview:{state:true},quotaMessage:{state:true},maintenanceCancelId:{state:true},
     zone:{state:true}, effect:{state:true},effectKelvin:{state:true},layers:{state:true}, tracks:{state:true},timing:{state:true},timelineLoop:{state:true},timelineAutoEnd:{state:true}, audioSource:{state:true}, selectedZone:{state:true},spatialPath:{state:true},floorplanOpen:{state:true},selectedScene:{state:true},sceneName:{state:true}, period:{state:true}, brightness:{state:true},
@@ -259,6 +260,8 @@ class LightCadencePanel extends LitElement {
   private nativeFence?:{revision:number;instance:string};
   declare hass?: HA;
   declare catalog?: Catalog;
+  declare deviceFilter:string;
+  declare deviceSearch:string;
   declare snapshot?: Snapshot;
   declare chosen: string[];
   declare zone: string;
@@ -355,7 +358,7 @@ class LightCadencePanel extends LitElement {
     this.selectedZone=zone?.id??"";this.loadedLibraryRevision=this.snapshot?.library?.revision??-1;
   }
   constructor() {
-    super(); this.selectionIssue="";this.homeArea=null;this.view="all";this.simulationOpened=false;this.manualMode="rgb";this.studioDevices=[];this.studioTemplate="";this.studioNote="";this.studioRating="not_rated";this.studioRestore=false;this.localCandidateId="";this.localCandidateMessage="";this.quotaMessage="";this.reviewSource="native";this.reviewElapsed=0;this.templateSample="";this.calibrationOpen=false; this.nativeScenes=[];this.nativeSelected="";this.nativeName="";this.chosen=[]; this.zone=""; this.effect="rainbow"; this.effectKelvin=3000; this.layers=[];this.tracks=[];this.timing={};this.timelineLoop=true;this.timelineAutoEnd=false; this.audioSource=""; this.selectedZone="";this.spatialPath="";this.floorplanOpen=false;this.selectedScene="";this.sceneName=""; this.period=4;
+    super(); this.deviceFilter="all";this.deviceSearch="";this.selectionIssue="";this.homeArea=null;this.view="all";this.simulationOpened=false;this.manualMode="rgb";this.studioDevices=[];this.studioTemplate="";this.studioNote="";this.studioRating="not_rated";this.studioRestore=false;this.localCandidateId="";this.localCandidateMessage="";this.quotaMessage="";this.reviewSource="native";this.reviewElapsed=0;this.templateSample="";this.calibrationOpen=false; this.nativeScenes=[];this.nativeSelected="";this.nativeName="";this.chosen=[]; this.zone=""; this.effect="rainbow"; this.effectKelvin=3000; this.layers=[];this.tracks=[];this.timing={};this.timelineLoop=true;this.timelineAutoEnd=false; this.audioSource=""; this.selectedZone="";this.spatialPath="";this.floorplanOpen=false;this.selectedScene="";this.sceneName=""; this.period=4;
     this.brightness=1; this.stopPolicy="restore"; this.manualDevice=""; this.manualColor="#ffffff"; this.manualBrightness=50; this.manualKelvin=4000; this.busy=false; this.status="Connecting to local engine…"; this.online=false;
   }
   connectedCallback() {
@@ -1019,6 +1022,40 @@ class LightCadencePanel extends LitElement {
     if(!this.chosen.length)this.selectionIssue="";
     this.checkSelection();
   }
+  private renderDeviceCatalog(){
+    const lights=this.catalog?.spatial_lights??this.catalog?.lights??[];
+    const configured=(l:Light)=>l.setup?.configured??this.snapshot?.enrolled_devices?.includes(l.id)??false;
+    const count=lights.filter(configured).length;
+    const routeLabels:Record<string,string>={chroma_v2:"Yeelight Chroma",yeelight_tcp:"Yeelight LAN",tuya_v35:"Tuya LAN 3.5"};
+    const modeLabels:Record<string,string>={onoff:"Ein/Aus",brightness:"Dimmen",white:"Weiß",color_temp:"Farbtemperatur",hs:"Farbe (HS)",xy:"Farbe (XY)",rgb:"RGB",rgbw:"RGBW",rgbww:"RGBWW"};
+    const hintLabels:Record<string,string>={yeelight_native:"Yeelight: lokales Profil prüfen",tuya_native:"Tuya: lokales Profil prüfen",ha_output:"HA-Ausgabeweg noch nicht eingerichtet"};
+    const groups=new Map<string,{name:string;rows:Light[]}>();
+    const needle=this.deviceSearch.trim().toLocaleLowerCase();
+    for(const light of lights){
+      if(this.deviceFilter==="configured"&&!configured(light)||this.deviceFilter==="missing"&&configured(light)||this.deviceFilter==="unavailable"&&light.available)continue;
+      if(needle&&![light.name,light.area_name??"",light.platform??"",light.entity_id].some(value=>value.toLocaleLowerCase().includes(needle)))continue;
+      const key=light.area_id??"";
+      if(!groups.has(key))groups.set(key,{name:light.area_name??"Ohne Raumzuordnung",rows:[]});
+      groups.get(key)!.rows.push(light);
+    }
+    const sorted=[...groups.values()].sort((a,b)=>a.name.localeCompare(b.name,"de"));
+    return html`<p><strong>${lights.length} sichtbare HA-Leuchten · ${count} eingerichtet · ${lights.length-count} noch nicht eingerichtet</strong></p>
+      <p>${!this.online||this.busy?"Zuletzt bekannter Stand. ":""}HA meldet Fähigkeiten und Zustand; das ist keine physische Prüfung. Eingerichtet bedeutet nicht hardwarequalifiziert. Ausgeblendete und deaktivierte Leuchten erscheinen bei Bedarf unter Systemdiagnose.</p>
+      <label>Leuchten suchen <input type="search" aria-label="Leuchten suchen" .value=${this.deviceSearch} @input=${(e:Event)=>this.deviceSearch=(e.target as HTMLInputElement).value}></label>
+      <label>Anzeige <select aria-label="Gerätestatus filtern" .value=${this.deviceFilter} @change=${(e:Event)=>this.deviceFilter=(e.target as HTMLSelectElement).value}><option value="all">Alle Leuchten</option><option value="configured">Eingerichtet</option><option value="missing">Noch nicht eingerichtet</option><option value="unavailable">HA meldet nicht verfügbar</option></select></label>
+      ${!sorted.length?html`<p role="status">Keine Leuchten passen zur Auswahl.</p>`:nothing}
+      ${sorted.map(group=>html`<section aria-label=${group.name}><h3>${group.name} · ${group.rows.length}</h3>
+        ${group.rows.map(l=>html`<article><h4>${l.name}</h4>
+          <p>${this.relatedLights.has(l.id)?"Zugeordnetes Teilgerät – keine separate Steuerung":configured(l)?"Eingerichtet":"Noch nicht eingerichtet"} · ${l.available?"HA meldet verfügbar":"HA meldet nicht verfügbar"}</p>
+          <p>${configured(l)?(routeLabels[l.setup?.configured_transport??""]??"Ausgabeweg noch nicht gemeldet"):(hintLabels[l.setup?.suggested_route??""]??"Klassifizierung noch nicht verfügbar")}</p>
+          <p>Gemeldete Fähigkeiten: ${l.setup?.capabilities.color_modes.map(m=>modeLabels[m]).filter(Boolean).join(" · ")||"Nicht bekannt"}</p>
+          ${l.setup?.shared_ha_device?html`<p>Mehrere Lichtentitäten am selben HA-Gerät – Zuordnung vor separater Aufnahme prüfen.</p>`:nothing}
+          <details><summary>Technische Details</summary><p>${l.entity_id} · ${l.platform??"HA-Integration unbekannt"} · ${observationLabel(l)}</p>
+          <p>Fähigkeitsquelle: ${l.setup?.capabilities.source==="ha_state"?"HA-Zustandsattribute":l.setup?.capabilities.source==="ha_registry"?"HA-Geräteregister":"Nicht gemeldet"}</p></details>
+        </article>`)}
+      </section>`)}
+      <p>Die Übersicht ändert keine Leuchten. Eine direkte Aufnahme über diese Ansicht ist noch nicht verfügbar.</p>`;
+  }
   private name(id:string) {return this.catalog?.lights.find(l=>l.id===id)?.name ?? id;}
   render() {
     const white=this.catalog?.lights.find(l=>l.id===this.manualDevice)?.transport;
@@ -1072,8 +1109,8 @@ class LightCadencePanel extends LitElement {
         </section>
         ${!this.primaryWorkspace?globalStatus:nothing}
         <details id="devices" tabindex="-1" ?hidden=${!this.visible("devices")}><summary>Gerätekatalog · alle registrierten Leuchten</summary>
-          <p>${this.primaryWorkspace&&this.lastCatalogAt?"HA-Katalog empfangen um "+this.lastCatalogAt+". ":""}${this.primaryWorkspace&&(!this.online||this.busy)?"Zuletzt bekannter Katalog. ":""}HA-Status ist keine Live-Erreichbarkeitsprüfung. Nicht aufgenommene Geräte bleiben sichtbar und beeinträchtigen andere Funktionen nicht.</p>
-          ${(this.catalog?.spatial_lights??this.catalog?.lights??[]).map(l=>html`<article><h3>${l.name}</h3><p>${this.relatedLights.has(l.id)?"Zugeordnetes Teilgerät":this.snapshot?.enrolled_devices?.includes(l.id)?"Für LightCadence konfiguriert":"Noch kein lokaler Ausgabepfad konfiguriert"} · ${l.available?"HA meldet verfügbar":"HA meldet nicht verfügbar"}</p><details><summary>Technische Details</summary><p>${l.entity_id} · ${l.platform??"HA-Integration unbekannt"} · ${observationLabel(l)}</p>${!this.snapshot?.enrolled_devices?.includes(l.id)&&["tuya","localtuya","tuya_local"].includes(l.platform??"")?html`<p>Tuya: Der lokale Treiber ist vorhanden. Für diese Leuchte fehlt noch ein geprüftes lokales Geräteprofil. HA-Verfügbarkeit allein bestätigt keine kompatible LAN-Version, Datenpunkte oder Wiederherstellung. Einrichtung erfolgt separat lokal; keine Zugangsdaten im Panel eingeben.</p>`:nothing}</details></article>`)}
+          ${this.primaryWorkspace?this.renderDeviceCatalog():html`<p>${this.primaryWorkspace&&this.lastCatalogAt?"HA-Katalog empfangen um "+this.lastCatalogAt+". ":""}${this.primaryWorkspace&&(!this.online||this.busy)?"Zuletzt bekannter Katalog. ":""}HA-Status ist keine Live-Erreichbarkeitsprüfung. Nicht aufgenommene Geräte bleiben sichtbar und beeinträchtigen andere Funktionen nicht.</p>
+          ${(this.catalog?.spatial_lights??this.catalog?.lights??[]).map(l=>html`<article><h3>${l.name}</h3><p>${this.relatedLights.has(l.id)?"Zugeordnetes Teilgerät":this.snapshot?.enrolled_devices?.includes(l.id)?"Für LightCadence konfiguriert":"Noch kein lokaler Ausgabepfad konfiguriert"} · ${l.available?"HA meldet verfügbar":"HA meldet nicht verfügbar"}</p><details><summary>Technische Details</summary><p>${l.entity_id} · ${l.platform??"HA-Integration unbekannt"} · ${observationLabel(l)}</p>${!this.snapshot?.enrolled_devices?.includes(l.id)&&["tuya","localtuya","tuya_local"].includes(l.platform??"")?html`<p>Tuya: Der lokale Treiber ist vorhanden. Für diese Leuchte fehlt noch ein geprüftes lokales Geräteprofil. HA-Verfügbarkeit allein bestätigt keine kompatible LAN-Version, Datenpunkte oder Wiederherstellung. Einrichtung erfolgt separat lokal; keine Zugangsdaten im Panel eingeben.</p>`:nothing}</details></article>`)}`}
         </details>
         ${physical&&!simulated&&this.visible("teststudio")?this.renderStudio():nothing}
         <div class="system-details" ?hidden=${!this.visible("system")}>

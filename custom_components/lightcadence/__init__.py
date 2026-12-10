@@ -5,7 +5,7 @@ from homeassistant.components import websocket_api
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .catalog import light_catalog, validate_preview_selection, enrollment_report, validate_floor_identity_review
+from .catalog import light_catalog, validate_preview_selection, enrollment_report, validate_floor_identity_review, device_setup_catalog
 from .client import EngineClient, EngineError, active_clients
 from .const import DOMAIN, CONF_PORT, CONF_TOKEN, CONF_PHYSICAL, CONF_SIMULATION
 from .panel import register_panel
@@ -326,8 +326,10 @@ async def ws_catalog(hass, connection, msg):
         enrolled = set(state["enrolled_devices"])
         enrollment = enrollment_report(hass, enrolled)
         transports = state.get("device_transports", {})
+        # Refresh after the await: do not classify a stale registry binding.
+        spatial_lights = device_setup_catalog(hass, light_catalog(hass), enrolled, transports)
         lights = [dict(light, physical_output_enabled=True, transport=transports.get(light["id"]))
-                  for light in lights if light["id"] in enrolled]
+                  for light in spatial_lights if light["id"] in enrolled]
     connection.send_result(msg["id"], {
         "schema_version": 1,
         "entries": sorted(clients),

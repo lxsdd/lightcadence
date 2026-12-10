@@ -217,3 +217,58 @@ def enrollment_report(hass, enrolled):
                      "status": status, "shared_ha_device": identity in shared,
                      "observation": cached_light_state(state) if entry and entry.domain == "light" else None})
     return rows
+
+
+# HA colour modes are capability declarations, never live physical readback.
+_COLOR_MODES=("onoff","brightness","white","color_temp","hs","xy","rgb","rgbw","rgbww")
+_NATIVE_ROUTES={"yeelight":"yeelight_native","tuya_local":"tuya_native"}
+_TRANSPORTS=frozenset(("chroma_v2","yeelight_tcp","tuya_v35"))
+
+
+def declared_light_modes(state, entry):
+    """Project only known HA capability declarations; no inferred RGB or CT."""
+    for source, attrs in (("ha_state",state.attributes if state is not None else {}),
+                          ("ha_registry",entry.capabilities or {})):
+        value=attrs.get("supported_color_modes")
+        if isinstance(value,(list,tuple,set,frozenset)) and all(isinstance(v,str) for v in value):
+            modes=[mode for mode in _COLOR_MODES if mode in value]
+            if modes:
+                return {"source":source,"color_modes":modes}
+    return {"source":"unknown","color_modes":[]}
+
+
+def device_setup_catalog(hass, lights, enrolled, transports):
+    """Classify visible HA lights using only registry and cache, not credentials.
+
+    Route hints identify a supported integration family, not a compatible
+    endpoint. Count shared registry devices across all light entities, even
+    hidden ones. No assumptions about independent physical segments.
+    """
+    entries={entry.id:entry for entry in er.async_get(hass).entities.values()
+             if entry.domain=="light"}
+    counts={}
+    for entry in entries.values():
+        if entry.device_id:
+            counts[entry.device_id]=counts.get(entry.device_id,0)+1
+    result=[]
+    for light in lights:
+        entry=entries.get(light["id"])
+        if entry is None or entry.entity_id!=light["entity_id"]:
+            # The input was taken before an awaited engine read. Never use an
+            # old entity binding as a current setup review.
+            continue
+        if entry.disabled or entry.hidden:
+            continue
+        state=hass.states.get(entry.entity_id)
+        configured=light["id"] in enrolled
+        transport=transports.get(light["id"])
+        kind=transport.get("kind") if isinstance(transport,dict) else None
+        kind=kind if isinstance(kind,str) and kind in _TRANSPORTS else None
+        result.append({**light,"available":state is not None and state.state in ("on","off"),
+            "observation":cached_light_state(state),"setup":{
+                "configured":configured,
+                "configured_transport":kind if configured else None,
+                "suggested_route":None if configured else _NATIVE_ROUTES.get(entry.platform,"ha_output"),
+                "shared_ha_device":bool(entry.device_id and counts.get(entry.device_id,0)>1),
+                "capabilities":declared_light_modes(state,entry)}})
+    return result

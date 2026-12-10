@@ -399,3 +399,19 @@ clock binding or automatic conversion is inferred. No show or library write
 is performed by the authoring shortcuts. Original primary desktop/mobile
 browser regressions check phase timing, sample payload, undo, and no implicit
 commands. Actual optics, hardware and private event composition remain open.
+
+
+## Device overview and setup classification
+
+The primary HA workspace now groups all visible registered light entities by
+area, counts configured and unconfigured entries, and provides local text and
+status filters. It distinguishes the configured native transport from an
+integration-family hint for a missing profile (Yeelight / Tuya Local) or an
+as-yet unavailable general HA output adapter. HA state or registry colour-mode
+declarations are allowlisted and labelled as such, never assumed device
+capabilities or hardware qualification. Shared HA devices are marked for
+identity review; related floorplan segments are not separate controls.
+No automatic enrollment, credential extraction, device I/O, HA service calls
+or configuration writes are performed by this overview. A missing backend
+classification remains unknown, and an unavailable engine leaves the last
+received overview explicitly stale.

@@ -328,7 +328,15 @@ class PreviewRuntime:
         """Shared inactive prepare and review, including unsaved edits."""
         op=body["op"]
         if op=="scene_draft_publish":
-            fields(body,("op","revision","value","scene_key","draft_id","draft_revision","fingerprint"))
+            fields(body,("op","revision","value","scene_key","draft_id","draft_revision","fingerprint"),("replace_scene_id",))
+            replacement=body.get("replace_scene_id")
+            if "replace_scene_id" in body:
+                identity(replacement)
+                physical=getattr(self,"physical",None)
+                if (getattr(physical,"_reserved",set()) or
+                        any(origin["scene_id"]==replacement and self.manager.phase(sid) is not Phase.STOPPED
+                            for sid,origin in self.scene_launches.origins.items())):
+                    raise ValueError("settle admission and stop the saved scene before updating it")
             review=self.scene_draft_operation({"op":"scene_draft_review","revision":body["revision"],
                        "value":body["value"],"scene_key":body["scene_key"]})["scene_draft_review"]
             from .sessions import StaleRevision
@@ -337,7 +345,7 @@ class PreviewRuntime:
             if not review["publish_ready"]:
                 raise ValueError("complete compatible fixed scene required")
             scene_id=self.library.publish_scene_draft(body["revision"],body["draft_id"],
-                          body["draft_revision"],body["value"],body["scene_key"])
+                          body["draft_revision"],body["value"],body["scene_key"],replacement)
             return {**self.state(),"published_scene_id":scene_id}
         fields(body,("op","revision","document","name") if op=="scene_draft_prepare" else
                ("op","revision","bindings","name") if op=="scene_draft_create" else

@@ -91,7 +91,7 @@ class ProjectLibrary:
                 raise ValueError("invalid library collection")
             for obj in doc[kind]:
                 keys = ("schema_version", "id", "revision", "updated_at", "name")
-                exact(obj, keys + (("devices",) if kind == "zones" else ("zone_id", "effect", "stop_policy") + (("ha_source",) if isinstance(obj, dict) and "ha_source" in obj else ()) + (("spatial_path",) if isinstance(obj, dict) and "spatial_path" in obj else ()) if kind == "scenes" else PROFILE_FIELDS[1:] + tuple(k for k in OPTIONAL_PROFILE_FIELDS if isinstance(obj, dict) and k in obj) if kind == "calibrations" else DRAFT_FIELDS[1:] if kind == "calibration_drafts" else SCENE_DRAFT_FIELDS[1:] if kind == "scene_drafts" else ("width", "height", "features") + (("source_scale",) if isinstance(obj, dict) and "source_scale" in obj else ())))
+                exact(obj, keys + (("devices",) if kind == "zones" else ("zone_id", "effect", "stop_policy") + (("ha_source",) if isinstance(obj, dict) and "ha_source" in obj else ()) + (("spatial_path",) if isinstance(obj, dict) and "spatial_path" in obj else ()) + (("draft_source",) if isinstance(obj, dict) and "draft_source" in obj else ()) if kind == "scenes" else PROFILE_FIELDS[1:] + tuple(k for k in OPTIONAL_PROFILE_FIELDS if isinstance(obj, dict) and k in obj) if kind == "calibrations" else DRAFT_FIELDS[1:] if kind == "calibration_drafts" else SCENE_DRAFT_FIELDS[1:] if kind == "scene_drafts" else ("width", "height", "features") + (("source_scale",) if isinstance(obj, dict) and "source_scale" in obj else ())))
                 if (type(obj["schema_version"]) is not int or obj["schema_version"] != 1 or
                         type(obj["revision"]) is not int or obj["revision"] < 1 or
                         not isinstance(obj["id"], str) or str(UUID(obj["id"])) != obj["id"] or obj["id"] in ids):
@@ -112,6 +112,14 @@ class ProjectLibrary:
                     policy=StopPolicy(obj["stop_policy"])
                     if spec.kind is EffectKind.MIXED_STATIC and (policy is not StopPolicy.RESTORE or "spatial_path" in obj):
                         raise ValueError("fixed scene requires restore policy and no spatial path")
+                    if "draft_source" in obj:
+                        source=obj["draft_source"]
+                        exact(source, ("draft_id","draft_revision","scene_key"))
+                        if (spec.kind is not EffectKind.MIXED_STATIC or not isinstance(source["draft_id"],str)
+                                or str(UUID(source["draft_id"]))!=source["draft_id"]
+                                or type(source["draft_revision"]) is not int or source["draft_revision"]<1
+                                or not isinstance(source["scene_key"],str) or not source["scene_key"].strip()):
+                            raise ValueError("invalid fixed scene draft provenance")
                     if "spatial_path" in obj:
                         path = obj["spatial_path"]
                         exact(path, ("floorplan_id", "path_id", "geometry_fingerprint"))
@@ -244,7 +252,7 @@ class ProjectLibrary:
             self._save(doc)
         self.data = doc
 
-    def publish_scene_draft(self,revision,draft_id,draft_revision,value,scene_key):
+    def publish_scene_draft(self,revision,draft_id,draft_revision,value,scene_key,replace_scene_id=None):
         """One local library transaction for the fixed scene and its active zone."""
         if self.fault or (self.directory is not None and self.lock is None):
             raise OSError("library unavailable")
@@ -257,11 +265,34 @@ class ProjectLibrary:
         title,devices,spec=mixed_scene_preset(value,scene_key)
         doc=deepcopy(self.data)
         stamp=datetime.now(timezone.utc).isoformat()
-        zone_id,scene_id=str(uuid4()),str(uuid4())
-        doc["zones"].append({"schema_version":1,"id":zone_id,"revision":1,"updated_at":stamp,
-                             "name":name(title)+" · Lichtstimmung","devices":devices})
-        doc["scenes"].append({"schema_version":1,"id":scene_id,"revision":1,"updated_at":stamp,
-                              "name":name(title),"zone_id":zone_id,"effect":spec,"stop_policy":"restore"})
+        linked=[r for r in doc["scenes"] if r.get("draft_source",{}).get("draft_id")==draft_id
+                and r["draft_source"]["scene_key"]==scene_key]
+        source={"draft_id":draft_id,"draft_revision":draft_revision,"scene_key":scene_key}
+        old=None
+        if replace_scene_id is not None:
+            old=next((r for r in linked if r["id"]==replace_scene_id),None)
+            if old is None:
+                raise ValueError("replacement must identify the published source scene")
+        elif linked:
+            raise ValueError("source scene already published; explicitly update existing scene")
+        # A stable scene ID is the HA action identity. Never change a shared
+        # zone in place: reuse its exact membership or allocate a new zone.
+        # Old groups remain available for other saved shows/floor references.
+        old_zone=next((z for z in doc["zones"] if old and z["id"]==old["zone_id"]),None)
+        if old_zone is not None and old_zone["devices"]==devices:
+            zone_id=old_zone["id"]
+        else:
+            zone_id=str(uuid4())
+            doc["zones"].append({"schema_version":1,"id":zone_id,"revision":1,"updated_at":stamp,
+                                 "name":name(title)+" · Lichtstimmung","devices":devices})
+        scene_id=old["id"] if old else str(uuid4())
+        item={"schema_version":1,"id":scene_id,"revision":old["revision"]+1 if old else 1,
+              "updated_at":stamp,"name":name(title),"zone_id":zone_id,"effect":spec,
+              "stop_policy":"restore","draft_source":source}
+        if old is None:
+            doc["scenes"].append(item)
+        else:
+            doc["scenes"][doc["scenes"].index(old)]=item
         doc["revision"]+=1
         self.validate(doc)
         if self.directory is not None:

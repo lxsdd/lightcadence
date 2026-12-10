@@ -992,6 +992,19 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
                 fixed=await command(fixed_ws,4,"lightcadence/physical",entry_id=entry_id,payload=publish)
                 assert fixed["success"],fixed
                 fixed_id=fixed["result"]["published_scene_id"]
+                published=next(s for s in fixed["result"]["library"]["scenes"] if s["id"]==fixed_id)
+                assert published["draft_source"]=={"draft_id":row["id"],"draft_revision":row["revision"],"scene_key":"scene"}
+                async with await auth(session,admin) as update_ws:
+                    current_review={**review_payload,"revision":fixed["result"]["library"]["revision"]}
+                    checked=await command(update_ws,1,"lightcadence/physical",entry_id=entry_id,payload=current_review)
+                    assert checked["success"],checked
+                    update={**publish,"revision":current_review["revision"],"fingerprint":checked["result"]["scene_draft_review"]["fingerprint"],"replace_scene_id":fixed_id}
+                    revised=await command(update_ws,2,"lightcadence/physical",entry_id=entry_id,payload=update)
+                    assert revised["success"] and revised["result"]["published_scene_id"]==fixed_id,revised
+                    updated=next(s for s in revised["result"]["library"]["scenes"] if s["id"]==fixed_id)
+                    assert updated["revision"]==2 and updated["zone_id"]==published["zone_id"]
+                    assert len(revised["result"]["library"]["scenes"])==len(fixed["result"]["library"]["scenes"])
+                print("HA_RUNTIME_FIXED_SCENE_UPDATE_IDENTITY=PASS")
                 assert len(authority.writes)==before_new and authority.states==originals
                 # Refusal through the original saved-scene API: exact replay
                 # returns the same diagnostic even after the authority recovers.

@@ -351,3 +351,18 @@ existing allowlisted participant-only diagnostics for calibration start.
 The guided comparison now displays the next action, lamp names, native vs
 RGB white output, and form-only brightness adjustments. The suggested values
 remain unqualified, no Kelvin-to-RGB guess or automatic apply is introduced.
+
+
+### Fixed scenes: explicit revision, stable HA identity
+
+New fixed scenes record the source draft ID/revision and scene key. Opening
+Edit in primary playback selects only that exact source, never a name match,
+and refuses to replace unsaved edits. A fresh saved and reviewed source may
+explicitly replace the linked scene using its existing UUID and incremented
+revision. Duplicate default publication and cross-source replacement are
+rejected. Current playback and in-flight physical admission block replacement;
+no device commands occur. Identical membership reuses the zone; changed
+membership allocates a new zone without altering any previous group or floor
+references. Old scenes without provenance remain playable and are not guessed
+or migrated. Deleted drafts do not invalidate existing saved scenes. Timed
+fingerprint checks continue to cover the actual effect and participants.

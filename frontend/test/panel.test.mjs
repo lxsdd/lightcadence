@@ -1918,7 +1918,7 @@ try {
           if(payload.op==="scene_draft_publish"){
             state.library.revision++;
             state.library.zones=[{id:"zone-fixed",name:"Abendlicht",revision:1,devices:["a","b","c"]}];
-            state.library.scenes=[{id:"fixed-id",name:"Abendlicht",revision:1,zone_id:"zone-fixed",stop_policy:"restore",effect:{kind:"mixed_static",period_seconds:4,brightness:1,color:[1,0,0],width:.25,mixed_targets:{a:{red:1,green:0,blue:0,brightness:.5},b:{red:1,green:1,blue:1,brightness:.5,kelvin:3000},c:{red:0,green:0,blue:0,brightness:0,power_off:true},d:null}}}];
+            state.library.scenes=[{id:"fixed-id",name:"Abendlicht",revision:payload.replace_scene_id?2:1,zone_id:"zone-fixed",stop_policy:"restore",draft_source:{draft_id:payload.draft_id,draft_revision:payload.draft_revision,scene_key:payload.scene_key},effect:{kind:"mixed_static",period_seconds:4,brightness:1,color:[1,0,0],width:.25,mixed_targets:{a:{red:1,green:0,blue:0,brightness:.5},b:{red:1,green:1,blue:1,brightness:.5,kelvin:3000},c:{red:0,green:0,blue:0,brightness:0,power_off:true},d:null}}}];
             return {...structuredClone(state),published_scene_id:"fixed-id"};
           }
           if(payload.op==="scene_start"){
@@ -1947,6 +1947,20 @@ try {
     await main.locator("#play").getByText("Lamp c: Aus",{exact:true}).waitFor();
     await main.locator("#play").getByText("Lamp d: Unverändert",{exact:true}).waitFor();
     assert.equal(await page.evaluate(()=>window.fixedCalls.length),2);
+    await main.locator("#play").getByRole("button",{name:"Bearbeiten",exact:true}).click();
+    await designer.getByText("Zugehöriger Entwurf geöffnet.",{exact:false}).waitFor();
+    assert.equal(await designer.getByLabel("Gespeicherter Entwurf",{exact:true}).inputValue(),"draft-id");
+    const update=designer.getByRole("button",{name:"Bereitgestellte Lichtstimmung aktualisieren",exact:true});
+    assert.equal(await update.isDisabled(),true);
+    await designer.getByRole("button",{name:"Lichtstimmung prüfen",exact:true}).click();
+    await update.click();
+    await designer.locator("p[role=status]:visible").filter({hasText:"Lichtstimmung aktualisiert. Bestehende Wiedergabe-ID erhalten. Kein Licht geändert."}).waitFor();
+    const updated=await page.evaluate(()=>window.fixedCalls);
+    assert.deepEqual(updated.map(p=>p.op),["scene_draft_review","scene_draft_publish","scene_draft_review","scene_draft_publish"]);
+    assert.equal(updated[3].replace_scene_id,"fixed-id");
+    await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
+    assert.equal(await main.locator(".home-summary .scene-card").count(),1);
+    await main.locator(".home-summary .scene-card").getByRole("button",{name:"Auswählen",exact:true}).click();
     await main.locator("#play").getByRole("button",{name:"Lichtstimmung einschalten",exact:true}).click();
     await main.getByRole("button",{name:"Beenden: Abendlicht",exact:true}).waitFor();
     const start=await page.evaluate(()=>window.fixedCalls.at(-1));

@@ -189,6 +189,33 @@ class PublishedMixedScenePersistenceTests(unittest.TestCase):
             self.assertTrue(review["publish_ready"])
             scene_id=runtime.command({**body,"op":"scene_draft_publish","draft_id":saved["id"],
                                      "draft_revision":saved["revision"],"fingerprint":review["fingerprint"]})["published_scene_id"]
+            published=runtime.library.data["scenes"][0]
+            self.assertEqual(published["draft_source"],{"draft_id":saved["id"],"draft_revision":1,"scene_key":"scene"})
+            self.assertEqual(published["revision"],1)
+            zone_id=published["zone_id"]
+            review=runtime.command({**body,"revision":2})["scene_draft_review"]
+            with self.assertRaisesRegex(ValueError,"already published"):
+                runtime.command({**body,"revision":2,"op":"scene_draft_publish","draft_id":saved["id"],"draft_revision":1,"fingerprint":review["fingerprint"]})
+            # A second draft cannot replace a scene by name or by guessing its ID.
+            other=save(runtime,"scene_drafts",value)
+            body={**body,"revision":3}
+            review=runtime.command(body)["scene_draft_review"]
+            with self.assertRaisesRegex(ValueError,"published source"):
+                runtime.command({**body,"op":"scene_draft_publish","draft_id":other["id"],"draft_revision":1,"fingerprint":review["fingerprint"],"replace_scene_id":scene_id})
+            value["scenes"][0]["targets"]["light-1"]["brightness"]=192
+            runtime.command(dict(op="library_save",revision=3,kind="scene_drafts",id=saved["id"],value=value))
+            body={**body,"revision":4}
+            review=runtime.command(body)["scene_draft_review"]
+            replace={**body,"op":"scene_draft_publish","draft_id":saved["id"],"draft_revision":2,
+                     "fingerprint":review["fingerprint"],"replace_scene_id":scene_id}
+            self.assertEqual(runtime.command(replace)["published_scene_id"],scene_id)
+            self.assertEqual(len(runtime.library.data["scenes"]),1)
+            self.assertEqual(len(runtime.library.data["zones"]),1)
+            self.assertEqual(runtime.library.data["scenes"][0]["zone_id"],zone_id)
+            self.assertEqual(runtime.library.data["scenes"][0]["revision"],2)
+            self.assertEqual(runtime.library.data["scenes"][0]["draft_source"]["draft_revision"],2)
+            with self.assertRaises(StaleRevision):
+                runtime.command(replace)
             runtime.library.close()
             reopened=PreviewRuntime(lambda:0.)
             reopened.library=ProjectLibrary(root)
@@ -199,8 +226,24 @@ class PublishedMixedScenePersistenceTests(unittest.TestCase):
                 self.assertIsInstance(spec.render(0.,0.,device_id="b"),PowerOffTarget)
                 with self.assertRaises(ValueError):
                     spec.render(0.,0.,device_id="c")
-                out=reopened.command(dict(op="scene_start",request_id="reopen",scene_id=scene_id,library_revision=2,devices=["a","b"]))
+                out=reopened.command(dict(op="scene_start",request_id="reopen",scene_id=scene_id,library_revision=5,devices=["a","b"]))
                 self.assertEqual(tuple(out["sessions"][0]["devices"]),("a","b"))
+                self.assertAlmostEqual(spec.render(0.,0.,device_id="a").brightness,192/255)
+                updated=runtime.library.data["scenes"][0]
+                self.assertEqual(scene["draft_source"],updated["draft_source"])
+                current_review=reopened.command({**body,"revision":5})["scene_draft_review"]
+                with self.assertRaisesRegex(ValueError,"stop the saved scene"):
+                    reopened.command({**replace,"revision":5,"fingerprint":current_review["fingerprint"]})
+                reopened.command({"op":"stop","session_id":out["sessions"][0]["id"],"revision":out["sessions"][0]["revision"]})
+                value["scenes"][0]["targets"]["light-2"]=None
+                reopened.command(dict(op="library_save",revision=5,kind="scene_drafts",id=saved["id"],value=value))
+                review_body={**body,"revision":6,"value":value}
+                review=reopened.command(review_body)["scene_draft_review"]
+                self.assertEqual(reopened.command({**replace,**review_body,"op":"scene_draft_publish","draft_revision":3,"fingerprint":review["fingerprint"]})["published_scene_id"],scene_id)
+                self.assertEqual(len(reopened.library.data["scenes"]),1)
+                self.assertEqual(len(reopened.library.data["zones"]),2)
+                self.assertEqual(reopened.library.data["zones"][0]["devices"],["a","b"])
+                self.assertEqual(reopened.library.data["zones"][1]["devices"],["a"])
                 self.assertIsNone(reopened.manager.owner("c"))
             finally:
                 reopened.library.close()

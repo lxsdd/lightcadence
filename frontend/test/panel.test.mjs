@@ -1797,6 +1797,72 @@ try {
     }
   });
 
+
+  await test("primary timeline phase guidance reuses the actual editor and prepares explicit read-only samples",async()=>{
+    for(const viewport of [{width:1280,height:850},{width:390,height:844}]){
+      const page=await browser.newPage({viewport});
+      try{
+        await page.goto(origin);
+        await page.evaluate(async()=>{
+          await customElements.whenDefined("lightcadence-ha-panel");
+          document.querySelector("lightcadence-panel")?.remove();
+          const panel=document.createElement("lightcadence-ha-panel");
+          const light={id:"a",name:"Reference A",entity_id:"light.a",available:true,area_id:null};
+          const state={schema_version:1,instance_id:"phase-guide",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a"],sessions:[],targets:{},
+            library:{revision:1,zones:[],scenes:[],scene_drafts:[],floorplans:[],persistent:true,fault:false}};
+          window.phaseCalls=[];
+          panel.hass={callWS:async msg=>{
+            if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["primary"],physical_output_enabled:true,lights:[light]};
+            const p=msg.payload;
+            if(p){
+              window.phaseCalls.push(structuredClone(p));
+              if(p.op!=="effect_template_review")throw Error("unexpected command "+p.op);
+              return {...structuredClone(state),effect_template_review:{instance_id:state.instance_id,revision:1,valid:true,duration_seconds:8,hardware_qualified:false,sample:{elapsed:p.sample_elapsed,positions:"ordered_devices",targets:{a:{nominal:{red:1,green:0,blue:0,brightness:.7},status:"preview_only"}},hardware_qualified:false}}};
+            }
+            return structuredClone(state);
+          }};
+          document.body.append(panel);
+        });
+        const main=page.locator("lightcadence-ha-panel");
+        await main.getByText("Verbunden",{exact:true}).waitFor();
+        await main.getByRole("button",{name:"Effekte und Shows",exact:false}).click();
+        await main.getByLabel("Lichteffekt",{exact:true}).selectOption("timeline");
+        await main.locator(".workspace label.lamp").filter({hasText:"Reference A"}).locator("input").check();
+        const tl=main.locator("lightcadence-timeline"),overview=tl.getByRole("region",{name:"Showablauf"});
+        await tl.getByRole("button",{name:"Lichtspur hinzufügen",exact:true}).click();
+        await tl.getByLabel("Lichtspur 1 Name",{exact:true}).fill("Vorbereitung");
+        await tl.getByLabel("Lichtspur 1 Name",{exact:true}).press("Tab");
+        await tl.getByRole("button",{name:"Zeitabschnitt hinzufügen",exact:true}).click();
+        await tl.getByLabel("Dauer",{exact:true}).fill("2");
+        await tl.getByLabel("Dauer",{exact:true}).press("Tab");
+        await tl.getByRole("button",{name:"Sanft ein- und ausblenden",exact:true}).click();
+        assert.equal(await tl.getByLabel("Einblenden",{exact:true}).inputValue(),"1");
+        assert.equal(await tl.getByLabel("Ausblenden",{exact:true}).inputValue(),"1");
+        await tl.getByRole("button",{name:"Abschnitt ans Spurende kopieren",exact:true}).click();
+        await tl.getByLabel("Dauer",{exact:true}).fill("6");
+        await tl.getByLabel("Dauer",{exact:true}).press("Tab");
+        await overview.getByText("8.00 s",{exact:true}).waitFor();
+        assert.equal(await overview.locator(".phase-row").count(),2);
+        await overview.getByRole("button",{name:"Abschnitt bearbeiten",exact:true}).nth(1).click();
+        assert.equal(await tl.getByLabel("Beginn",{exact:true}).inputValue(),"2");
+        await tl.getByRole("button",{name:"Mitte als Prüfpunkt wählen",exact:true}).click();
+        const review=main.getByRole("region",{name:"Vorbereitete Show prüfen"});
+        assert.equal(await review.getByLabel("Prüfzeitpunkt (Sekunden)",{exact:true}).inputValue(),"5");
+        assert.deepEqual(await page.evaluate(()=>window.phaseCalls),[]);
+        await review.getByRole("button",{name:"Gesamte vorbereitete Show prüfen",exact:true}).click();
+        await review.getByRole("region",{name:"Berechnete Lichtziele"}).getByText("Berechnete Lichtziele · 5 s",{exact:true}).waitFor();
+        const calls=await page.evaluate(()=>window.phaseCalls);
+        assert.equal(calls.length,1);assert.equal(calls[0].op,"effect_template_review");assert.equal(calls[0].sample_elapsed,5);
+        assert.deepEqual(calls[0].devices,["a"]);
+        assert.deepEqual(calls[0].effect.tracks[0].clips.map(c=>[c.start,c.duration,c.fade_in,c.fade_out]),[[0,2,1,1],[2,6,1,1]]);
+        await main.getByRole("button",{name:"Zeitablauf rückgängig",exact:true}).click();
+        assert.equal(await review.getByRole("region",{name:"Berechnete Lichtziele"}).count(),0);
+        await overview.getByText("4.00 s",{exact:true}).waitFor();
+        assert.equal(await page.evaluate(()=>window.phaseCalls.length),1);
+      }finally{await page.close();}
+    }
+  });
+
   await test("primary visual scene designer preserves nominal goals and inactive draft semantics",async()=>{
     for(const viewport of [{width:1280,height:850},{width:390,height:844}]){
       const page=await browser.newPage({viewport});

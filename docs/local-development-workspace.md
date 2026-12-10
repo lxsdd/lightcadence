@@ -380,3 +380,22 @@ actual batch change is one undo transaction, invalidates the previous review,
 and sends no commands. Browser regressions exercise desktop and mobile,
 selection boundaries, exact RGB transfer, brightness-only changes, OFF,
 undo restoration, unselected CT and zero implicit commands.
+
+
+### Guided timeline phase workflow
+
+The primary HA panel uses the original timeline model and editor. A compact
+chronological overview shows duration, track membership, effect, brightness
+and fade durations; sorting the overview does not change composition order.
+Phase selection opens the existing inspector. Explicit phase copy at the
+track end retains the authored clip fields, and a one-unit symmetric fade
+shortcut is bounded to half the clip duration. These are authoring defaults,
+not physical safety thresholds. The original undo/redo history handles each
+change. For seconds-based non-audio timelines without a spatial path, selecting
+a phase start or midpoint stages an exact read-only sample in the existing
+engine validation section; it never sends a command until explicit validation.
+Beat-based timelines retain the existing manual seconds sample; no new
+clock binding or automatic conversion is inferred. No show or library write
+is performed by the authoring shortcuts. Original primary desktop/mobile
+browser regressions check phase timing, sample payload, undo, and no implicit
+commands. Actual optics, hardware and private event composition remain open.

@@ -638,6 +638,15 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
                 assert json.loads(refused["error"]["message"]) == {"admission_failures": [
                     {"participant": 1, "phase": "state_read", "reason": "native_quota_rejected"}]}, refused
                 assert a.id not in refused["error"]["message"] and b.id not in refused["error"]["message"]
+                # The same allowlisted participant contract also covers the
+                # ordinary two-lamp calibration admission.
+                calibration_refusal={"op":"calibration_start","request_id":"calibration-refused",
+                    "instance_id":runtime.instance_id,"devices":[a.id,b.id],"reference":a.id,
+                    "targets":{d:{"rgb":[255,128,64],"brightness":.5} for d in (a.id,b.id)}}
+                async with await auth(session,admin) as calibration_ws:
+                    rejected=await command(calibration_ws,1,"lightcadence/physical",entry_id=entry_id,payload=calibration_refusal)
+                assert not rejected["success"] and rejected["error"]==refused["error"],rejected
+                print("HA_RUNTIME_CALIBRATION_ADMISSION_REFUSAL=PASS")
                 assert not fixture.chroma_messages and not authority.writes
                 assert not runtime.manager.snapshots() and not runtime.physical._reserved
             finally:

@@ -336,3 +336,18 @@ navigation remain read-only. Original bundle browser regressions use 12 rooms,
 overflow, reachable first room, reachable scene shortcut, focus, disclosure,
 explicit stop and zero implicit light commands. These are browser layout
 fixtures, not practical HA device acceptance or a real browser zoom claim.
+
+
+### Primary calibration: explicit next action and uncertain admission
+
+Native primary UI keeps the current comparison request in the same existing
+start fence until a confirmed response, a scoped settled refusal, or conscious
+discard after checking the lights. It blocks other new commands while that
+request is unresolved (explicit stop/recovery remain available), allows only
+an explicit retry with identical targets and ID within the same engine
+instance, and does not replay a request after restart. The fence is in-memory
+for the current panel lifetime, not a durable recovery journal. HA reuses the
+existing allowlisted participant-only diagnostics for calibration start.
+The guided comparison now displays the next action, lamp names, native vs
+RGB white output, and form-only brightness adjustments. The suggested values
+remain unqualified, no Kelvin-to-RGB guess or automatic apply is introduced.

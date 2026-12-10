@@ -2005,6 +2005,88 @@ try {
   });
 
 
+
+  await test("primary calibration keeps an uncertain start and allows only an explicit identical retry or discard",async()=>{
+    const page=await browser.newPage({viewport:{width:390,height:844}});
+    try{
+      await page.goto(origin);
+      await page.evaluate(async()=>{
+        await customElements.whenDefined("lightcadence-ha-panel");
+        document.querySelector("lightcadence-panel")?.remove();
+        const p=document.createElement("lightcadence-ha-panel");
+        const lamps=[{id:"a",name:"Referenz",entity_id:"light.a",available:true,transport:{kind:"yeelight_tcp",ct_min_kelvin:2700,ct_max_kelvin:6500}},
+          {id:"b",name:"Tresen",entity_id:"light.b",available:true,transport:{kind:"tuya_v35"}}].map(l=>({...l,area_id:"living",area_name:"Wohnzimmer"}));
+        const s={schema_version:1,instance_id:"calibration-one",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,
+          enrolled_devices:["a","b"],sessions:[],targets:{},transport_status:{},calibration_bindings:{a:{model:"synthetic",firmware:"1",transport:"yeelight_tcp"},b:{model:"synthetic",firmware:"1",transport:"tuya_v35"}},
+          library:{revision:1,zones:[],scenes:[],calibrations:[],calibration_drafts:[],persistent:true,fault:false}};
+        const f=window.calibrationPending={calls:[],state:s,mode:"lost"};
+        const linear=v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;};
+        p.hass={callWS:async msg=>{
+          if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["primary"],physical_output_enabled:true,lights:lamps};
+          if(msg.payload){const v=msg.payload;f.calls.push(structuredClone(v));
+            if(v.op==="calibration_start"){
+              if(f.mode==="conflict")throw {code:"device_conflict"};
+              if(!s.sessions.length){const a={id:"compare",zone_id:"Calibration comparison",phase:"running",revision:1,generation:1,devices:v.devices,effect:{kind:"static"},comparison:{reference:v.reference,targets:Object.fromEntries(Object.entries(v.targets).map(([id,t])=>[id,t.kelvin?{red:1,green:1,blue:1,kelvin:t.kelvin,brightness:t.brightness}:{red:linear(t.rgb[0]),green:linear(t.rgb[1]),blue:linear(t.rgb[2]),brightness:t.brightness}]))}};
+                s.sessions=[a];s.transport_status=Object.fromEntries(a.devices.map(id=>[id,{session_id:a.id,generation:1,outcome:"submitted_unverified"}]));}
+              if(f.mode==="lost")throw {code:"engine_error"};
+            }else if(v.op==="stop"){s.sessions=[];s.transport_status={};}
+            else throw Error("unexpected command "+v.op);
+          }return structuredClone(s);
+        }};
+        document.body.append(p);
+      });
+      const main=page.locator("lightcadence-ha-panel"),nav=main.getByRole("navigation",{name:"Funktionsbereiche"});
+      await main.getByText("Verbunden",{exact:true}).waitFor();
+      await nav.getByText("Weitere Werkzeuge",{exact:true}).click();
+      await nav.getByRole("button",{name:"Kalibrierung",exact:false}).click();
+      const cal=main.locator("lightcadence-calibration");
+      await cal.getByLabel("Weißlichtvergleich (Kelvin)",{exact:true}).check();
+      await cal.getByLabel("Referenzleuchte",{exact:true}).selectOption("a");
+      await cal.getByLabel("Vergleichsleuchte",{exact:true}).selectOption("b");
+      await cal.getByRole("button",{name:"Weißlicht 2700 K",exact:true}).click();
+      await cal.getByText("Vergleich · Tresen",{exact:true}).waitFor();
+      await cal.getByText("RGB-Weißlichtabgleich",{exact:true}).waitFor();
+      await cal.getByRole("button",{name:"+ 5 %",exact:true}).click();
+      assert.equal(await cal.getByLabel("Angepasste Helligkeit (%)",{exact:true}).inputValue(),"55");
+      await cal.getByLabel("Angepasste Farbe",{exact:true}).fill("#ffc090");
+      assert.deepEqual(await page.evaluate(()=>window.calibrationPending.calls),[]);
+      await cal.getByRole("button",{name:"Vergleich starten",exact:true}).click();
+      const pending=main.locator("#calibration-pending");
+      await pending.getByRole("heading",{name:"Lichtabgleich noch nicht bestätigt"}).waitFor();
+      assert.equal(await cal.getByRole("button",{name:"Weißlichtpunkt festhalten"}).isDisabled(),true);
+      await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
+      await nav.getByRole("button",{name:"Licht steuern",exact:false}).click();
+      assert.equal(await main.getByRole("button",{name:"Farbe anwenden",exact:true}).isDisabled(),true);
+      await main.getByRole("button",{name:"Offenen Lichtabgleich prüfen",exact:true}).click();
+      await page.evaluate(()=>window.calibrationPending.mode="conflict");
+      await pending.getByRole("button",{name:"Gleiche Vergleichsanfrage prüfen"}).click();
+      await main.locator(".toolbar").getByText(/bereits belegt/).waitFor();
+      await page.evaluate(()=>window.calibrationPending.mode="confirmed");
+      await pending.getByRole("button",{name:"Gleiche Vergleichsanfrage prüfen"}).click();
+      await pending.waitFor({state:"detached"});
+      await cal.getByText("Ausgabe gesendet – beide Leuchten visuell prüfen, erst dann Messpunkt festhalten.",{exact:true}).waitFor();
+      const calls=await page.evaluate(()=>window.calibrationPending.calls);
+      assert.equal(calls.length,3);assert.deepEqual(calls[0],calls[1]);assert.deepEqual(calls[1],calls[2]);
+      assert.deepEqual(calls[0].targets,{a:{kelvin:2700,brightness:.5},b:{rgb:[255,192,144],brightness:.55}});
+      await cal.getByRole("button",{name:"Vergleich beenden und Licht wiederherstellen"}).click();
+      await cal.getByRole("button",{name:"Vergleich starten",exact:true}).waitFor();
+      await page.evaluate(()=>window.calibrationPending.mode="lost");
+      await cal.getByRole("button",{name:"Vergleich starten",exact:true}).click();
+      await pending.waitFor();
+      await page.evaluate(()=>{const s=window.calibrationPending.state;s.instance_id="calibration-two";s.sessions=[];s.transport_status={};});
+      await pending.getByText("Die Anfrage gehört zu einer früheren Engine. Sie wird nicht erneut gesendet.",{exact:true}).waitFor();
+      assert.equal(await pending.getByRole("button",{name:"Gleiche Vergleichsanfrage prüfen"}).count(),0);
+      await pending.getByText("Vergleichsanfrage verwerfen",{exact:true}).click();
+      assert.equal(await pending.getByRole("button",{name:"Vergleichsanfrage bewusst verwerfen"}).isDisabled(),true);
+      await pending.getByLabel("Ich habe die Vergleichsleuchten geprüft.",{exact:true}).check();
+      await pending.getByRole("button",{name:"Vergleichsanfrage bewusst verwerfen"}).click();
+      await pending.waitFor({state:"detached"});
+      const last=await page.evaluate(()=>window.calibrationPending.calls);
+      assert.deepEqual(last.map(x=>x.op),["calibration_start","calibration_start","calibration_start","stop","calibration_start"]);
+      assert.notEqual(last[0].request_id,last[4].request_id);
+    }finally{await page.close();}
+  });
+
   await test("primary compact mobile overview exposes rooms, scene shortcut and stop without light commands",async()=>{
     for(const spec of [{width:390,height:844,zoom:1},{width:320,height:640,zoom:1},{width:640,height:1280,zoom:2}]){
       const page=await browser.newPage({viewport:{width:spec.width,height:spec.height}});

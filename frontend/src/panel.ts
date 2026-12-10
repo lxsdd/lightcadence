@@ -54,6 +54,7 @@ type TrialPreparation={template:string;request:Start;library_revision:number;dev
 type Snapshot = {published_scene_id?:string;trial_result?:TrialResult;test_history?:TestHistory;trial_templates?:TrialTemplate[];trial_preparation?:TrialPreparation;admission_review?:{devices:AdmissionRow[];state_read_only:true;hardware_qualified:false};trial_frame_rates?:Record<string,number>;trial_evidence?:Record<string,{positions:Record<string,number>;stop_reason:string|null;active_seconds:number|null}>;maintenance_holds?:MaintenanceHold[];maintenance_supported_devices?:string[];quota_monitor?:QuotaMonitor;simulation_only?:boolean;effect_template_review?:EffectTemplateReview;prepared_scene_draft?:DraftValue;scene_draft_review?:DraftReview;communication_budgets?:Record<string,CommunicationBudget>;saved_scene_review?:SavedReview;calibration_coverage?:Coverage;transport_metrics?:Record<string,TransportMetrics>;transport_status?:Record<string,{session_id:string;generation:number;outcome:string;sequence?:number|null}>;calibration_projection?:Projection;calibration_bindings?:Record<string,{model:string;firmware:string;transport:string}>;library?:Library;audio_sources?:AudioSource[];recovery_required?:Recovery[]; recovery_journal_fault?:boolean; schema_version: 1; instance_id: string; output_mode: "preview" | "physical_candidate" | "simulation"; physical_output_enabled: boolean; hardware_qualified?: boolean; enrolled_devices?: string[]; manual_result?: "confirmed" | "unconfirmed"; sessions: Session[]; targets: Record<string, {target: RGB}>};
 type StopPolicy = "restore" | "hold" | "off";
 type Start = {trial_fps?:number;stop_policy?: StopPolicy; instance_id?: string; op: "start"; request_id: string; zone_id: string; devices: string[]; positions?:Record<string,number>; effect: Timing & {kind: string; period_seconds: number; brightness: number; color?:number[];width?:number;kelvin?:number;audio_source?:string;layers?:Layer[];tracks?:Track[];loop?:boolean;auto_end?:boolean}};
+type CalibrationStartRequest=Extract<CalibrationCommand,{op:"calibration_start"}>&{trial_fps?:never};
 type SceneStart={expected_content_fingerprint?:string;op:"scene_start";instance_id:string;request_id:string;scene_id:string;library_revision:number;devices:string[];trial_fps?:never};
 type Manual = {instance_id: string; op: "manual_set"; request_id: string; device_id: string; state: {power: true; brightness_pct: number} & ({rgb:number[]}|{kelvin:number})} | {instance_id: string; op: "manual_off"; request_id: string; device_id: string};
 type TimelineControl={op:"timeline_control";instance_id:string;session_id:string;revision:number;action:"pause"|"resume"|"seek";position?:number};
@@ -113,7 +114,7 @@ function color(t: RGB | undefined): string {
 }
 class LightCadencePanel extends LitElement {
   static properties = {
-    selectionIssue:{state:true},view:{state:true},simulationOpened:{state:true},manualMode:{state:true},homeArea:{state:true},quickScene:{state:true},quickRequest:{state:true},quickDiscard:{state:true},quickRefusal:{state:true},
+    selectionIssue:{state:true},view:{state:true},simulationOpened:{state:true},manualMode:{state:true},homeArea:{state:true},quickScene:{state:true},quickRequest:{state:true},quickDiscard:{state:true},quickRefusal:{state:true},calibrationDiscard:{state:true},
     studioDevices:{state:true},studioTemplate:{state:true},studioPrepared:{state:true},studioReview:{state:true},studioNote:{state:true},studioRating:{state:true},studioResult:{state:true},studioHistory:{state:true},studioRestore:{state:true},
     hass:{attribute:false}, catalog:{state:true}, snapshot:{state:true}, chosen:{state:true},quotaReview:{state:true},quotaMessage:{state:true},maintenanceCancelId:{state:true},
     zone:{state:true}, effect:{state:true},effectKelvin:{state:true},layers:{state:true}, tracks:{state:true},timing:{state:true},timelineLoop:{state:true},timelineAutoEnd:{state:true}, audioSource:{state:true}, selectedZone:{state:true},spatialPath:{state:true},floorplanOpen:{state:true},selectedScene:{state:true},sceneName:{state:true}, period:{state:true}, brightness:{state:true},
@@ -148,7 +149,7 @@ class LightCadencePanel extends LitElement {
     if(this.focused)this.view=id==="recovery"?"system":id;
     if(id==="floorplan")this.floorplanOpen=true;
     if(id==="calibration-title")this.calibrationOpen=true;
-    this.focusSection(id);
+    this.focusSection(id==="calibration-title"&&this.pendingStart?.op==="calibration_start"?"calibration-pending":id);
   }
   private focusSection(id:string){
     void this.updateComplete.then(()=>{
@@ -291,7 +292,8 @@ class LightCadencePanel extends LitElement {
   declare online: boolean;
   private timer?: number;
   private epoch = 0;
-  private pendingStart?: Start|SceneStart;
+  private pendingStart?: Start|SceneStart|CalibrationStartRequest;
+  declare calibrationDiscard?:boolean;
   declare stopPolicy: StopPolicy;
   declare manualDevice: string;
   declare manualColor: string;
@@ -381,7 +383,7 @@ class LightCadencePanel extends LitElement {
   private accept(s: Snapshot) {
     const physical=this.catalog?.physical_output_enabled===true;
     if((s.simulation_only===true)!==(this.catalog?.simulation_only===true)||s.schema_version!==1 || s.output_mode!==(this.catalog?.native_simulation?"simulation":physical?"physical_candidate":"preview") || s.physical_output_enabled!==physical || (this.candidateMode && (s.hardware_qualified!==false || !Array.isArray(s.enrolled_devices)))) throw new Error("incompatible engine API");
-    if(this.snapshot && this.snapshot.instance_id!==s.instance_id) {if(this.chosen.length)this.selectionIssue=this.ui("Lichtsteuerung neu gestartet. Teilnehmer erneut bestätigen.","Engine restarted. Confirm selected lamps again.");this.pendingStart=undefined;this.quickRequest=undefined;this.quickScene=undefined;this.quickRefusal=undefined;this.uncertainSceneRequest=undefined;this.manualDiscard=false;this.nativeInspection=undefined;this.nativeFence=undefined;this.quotaReview=undefined;this.quotaMessage="";this.maintenanceCancelId=undefined;this.studioPrepared=undefined;this.studioReview=undefined;this.studioResult=undefined;this.studioHistory=undefined;}
+    if(this.snapshot && this.snapshot.instance_id!==s.instance_id) {if(this.chosen.length)this.selectionIssue=this.ui("Lichtsteuerung neu gestartet. Teilnehmer erneut bestätigen.","Engine restarted. Confirm selected lamps again.");if(this.pendingStart?.op!=="calibration_start")this.pendingStart=undefined;this.calibrationDiscard=false;this.quickRequest=undefined;this.quickScene=undefined;this.quickRefusal=undefined;this.uncertainSceneRequest=undefined;this.manualDiscard=false;this.nativeInspection=undefined;this.nativeFence=undefined;this.quotaReview=undefined;this.quotaMessage="";this.maintenanceCancelId=undefined;this.studioPrepared=undefined;this.studioReview=undefined;this.studioResult=undefined;this.studioHistory=undefined;}
     this.snapshot=s;
     this.lastStateRefresh=performance.now();this.lastStateAt=this.receiptTime();
     const allowed=new Set(this.controlLights.map(l=>l.id));
@@ -481,9 +483,18 @@ class LightCadencePanel extends LitElement {
   private async send(payload: Command) {
     if(!this.hass || !this.entry || !this.online || this.busy) return;
     if((payload.op==="manual_set"||payload.op==="manual_off")&&payload.instance_id!==this.snapshot?.instance_id){this.status=this.ui("Die alte Anfrage gehört zu einer früheren Engine. Prüfe die Leuchte und verwerfe die Anfrage bewusst.","Old instance request: inspect the lamp and explicitly discard.");return;}
+    if(this.primaryWorkspace&&this.pendingStart?.op==="calibration_start"&&payload!==this.pendingStart&&payload.op!=="stop"&&payload.op!=="recover"){
+      this.status="Offenen Lichtabgleich zuerst prüfen.";return;
+    }
     if(payload.op==="start"||payload.op==="scene_start"||payload.op==="calibration_start"){
       const problem=this.startProblem(payload.devices,payload===this.pendingStart);
       if(problem){this.status=problem;return;}
+    }
+    if(this.primaryWorkspace&&payload.op==="calibration_start"){
+      if(payload.instance_id!==this.snapshot?.instance_id){
+        this.status="Die Vergleichsanfrage gehört zu einer früheren Engine. Prüfe die Leuchten und verwirf die Anfrage bewusst.";return;
+      }
+      if(!this.pendingStart){this.pendingStart=structuredClone(payload);this.calibrationDiscard=false;}
     }
     const manual=payload.op==="manual_set" || payload.op==="manual_off";
     if(manual && !this.candidateMode) return;
@@ -495,6 +506,7 @@ class LightCadencePanel extends LitElement {
       const command=this.candidateMode?{...payload,instance_id:payload.instance_id??this.snapshot?.instance_id}:payload;
       const state=await this.hass.callWS<Snapshot>({type:this.commandRoute,entry_id:this.entry,payload:command});
       if(epoch!==this.epoch) return;
+      if(this.primaryWorkspace&&payload.op==="calibration_start"&&state.instance_id!==payload.instance_id)throw new Error("comparison response instance changed");
       const previous=this.snapshot?.library;
       this.accept(state);
       if(payload.op==="trial_prepare")this.studioPrepared=state.trial_preparation;
@@ -523,22 +535,24 @@ class LightCadencePanel extends LitElement {
       }
       if(payload.op==="maintenance_hold"||payload.op==="maintenance_cancel_unused"){this.maintenanceCancelId=undefined;this.quotaReview=undefined;this.quotaMessage="";}
       if(payload.op==="start"||payload.op==="scene_start") this.pendingStart=undefined;
+      if(payload.op==="calibration_start"&&this.pendingStart?.op==="calibration_start"&&this.pendingStart.request_id===payload.request_id){this.pendingStart=undefined;this.calibrationDiscard=false;}
       if(manual&&state.manual_result==="confirmed"&&state.instance_id===payload.instance_id){this.pendingManual=undefined;this.manualDiscard=false;}
       if(payload.op==="scene_start"){this.quickRequest=undefined;this.quickScene=undefined;this.quickRefusal=undefined;this.uncertainSceneRequest=undefined;this.quickDiscard=false;if(this.view==="play")this.jump("running");}
       if(payload.op==="start"){if(payload.trial_fps)this.studioPrepared=undefined;else{this.setSelection([]); this.zone="";}}
       this.status=this.focused?this.commandStatus(payload,state):payload.op==="maintenance_hold"?"Local maintenance reserved — no restart sent":payload.op==="maintenance_cancel_unused"?"Unused reservation cancelled — not a reboot verification":payload.op==="effect_template_review"?"Effect template reviewed — no show started or saved":payload.op==="scene_review"?"Saved scene sample reviewed — no lamp commands":payload.op==="library_save"||payload.op==="library_delete"?"Library updated — no lamp commands sent":payload.op==="recover"?(state.manual_result==="confirmed"?"Recovery resolved after state readback":"Recovery unconfirmed — inspect the lamp before making a new decision"):manual?(state.manual_result==="confirmed"?"Manual state readback confirmed (not optical confirmation)":"Manual outcome unconfirmed — inspect device before another command"):state.physical_output_enabled?"Engine command accepted · not optical confirmation":"Preview command confirmed";
     } catch(error) {
       if(epoch===this.epoch) {
-        const startRequest=payload.op==="start"||payload.op==="scene_start"?payload:undefined;
+        const startRequest=payload.op==="start"||payload.op==="scene_start"||(this.primaryWorkspace&&payload.op==="calibration_start")?payload:undefined;
         const rejected=startRequest?admissionRows(error,startRequest.devices.length):undefined;
         const code=typeof error==="object" && error!==null && "code" in error ? String(error.code) : "";
         const rows=startRequest&&rejected?rejected.map(row=>({
           name:this.catalog?.lights.find(l=>l.id===startRequest.devices[row.participant])?.name??("Leuchte "+(row.participant+1)),
           phase:admissionPhases[row.phase],reason:admissionReasons[row.reason]})):undefined;
         if(startRequest&&rows){
-          this.status="Start abgelehnt — keine neue Show gestartet. "+rows.map(row=>row.name+": "+row.phase+" — "+row.reason).join(" · ");
+          this.status=(startRequest.op==="calibration_start"?"Lichtabgleich abgelehnt — kein neuer Vergleich gestartet. ":"Start abgelehnt — keine neue Show gestartet. ")+rows.map(row=>row.name+": "+row.phase+" — "+row.reason).join(" · ");
           this.pendingStart=undefined;
           this.studioPrepared=undefined;
+          if(startRequest.op==="calibration_start")this.calibrationDiscard=false;
           if(startRequest.op==="scene_start"){
             this.quickRefusal={heading:"Lichtstimmung konnte nicht gestartet werden.",rows};
             this.uncertainSceneRequest=undefined;
@@ -564,7 +578,7 @@ class LightCadencePanel extends LitElement {
     } finally {if(epoch===this.epoch) {this.busy=false; void this.refresh();}}
   }
   private start() {
-    if(this.pendingStart) {if(this.pendingStart.op==="scene_start"){this.jump("play");return;}void this.send(this.pendingStart); return;}
+    if(this.pendingStart) {if(this.pendingStart.op==="scene_start"){this.jump("play");return;}if(this.pendingStart.op==="calibration_start"){this.jump("calibration-title");return;}void this.send(this.pendingStart); return;}
     if(this.selectionIssue||this.startProblem(this.chosen)){this.status=this.selectionIssue||this.startProblem(this.chosen);return;}
     if(!this.validWhite())return;
     if(!this.zone.trim() || !this.chosen.length || !Number.isFinite(this.period) || this.period<=0 || !Number.isFinite(this.brightness) || this.brightness<0 || this.brightness>1) return;
@@ -881,6 +895,18 @@ class LightCadencePanel extends LitElement {
     this.quickRequest=payload.request_id;this.quickDiscard=false;this.pendingStart=payload;
     void this.send(payload);
   }
+  private renderPendingCalibration(request:CalibrationStartRequest){
+    const same=request.instance_id===this.snapshot?.instance_id;
+    return html`<section id="calibration-pending" tabindex="-1" aria-labelledby="calibration-pending-title">
+      <h2 id="calibration-pending-title">Lichtabgleich noch nicht bestätigt</h2>
+      <p role="alert">Betroffene Leuchten: ${request.devices.map(id=>this.name(id)).join(" / ")}. Prüfe die laufenden Wiedergaben und das tatsächliche Licht. Keine neue Startanfrage wird gesendet.</p>
+      ${same?html`<button class="primary" ?disabled=${!this.online||this.busy} @click=${()=>{if(this.pendingStart===request)void this.send(request);}}>Gleiche Vergleichsanfrage prüfen</button>`:html`<p role="alert">Die Anfrage gehört zu einer früheren Engine. Sie wird nicht erneut gesendet.</p>`}
+      <button @click=${()=>this.jump("running")}>Aktive Wiedergaben prüfen</button>
+      <details><summary>Vergleichsanfrage verwerfen</summary><p>Verwerfen stoppt keinen Vergleich und ändert kein Licht. Prüfe zuerst die beiden Leuchten und gegebenenfalls die Wiederherstellung.</p>
+        <label><input type="checkbox" .checked=${!!this.calibrationDiscard} @change=${(e:Event)=>this.calibrationDiscard=(e.target as HTMLInputElement).checked}> Ich habe die Vergleichsleuchten geprüft.</label>
+        <button ?disabled=${this.busy||!this.online||!this.calibrationDiscard} @click=${()=>{if(this.pendingStart===request&&this.calibrationDiscard&&!this.busy&&this.online){this.pendingStart=undefined;this.calibrationDiscard=false;this.status="Vergleichsanfrage bewusst verworfen. Keine Leuchte verändert.";void this.refresh(true);}}}>Vergleichsanfrage bewusst verwerfen</button>
+      </details></section>`;
+  }
   private renderQuickPlay(){
     const q=this.quickSelection,problem=this.quickProblem();
     const pending=this.pendingStart&&this.pendingStart.request_id===this.quickRequest;
@@ -965,6 +991,7 @@ class LightCadencePanel extends LitElement {
     return this.chosen.filter(id=>{const l=this.controlLights.find(row=>row.id===id);return !l||!l.available||l.entity_id!==this.selectionBindings.get(id);});
   }
   private startProblem(devices:string[],retry=false){
+    if(this.pendingStart&&!retry)return this.ui("Offene Startanfrage zuerst prüfen.","Resolve the outstanding start request first.");
     if(this.pendingManual&&devices.includes(this.pendingManual.device_id))return this.ui("Offene Lichtänderung zuerst prüfen.","Resolve the outstanding manual request first.");
     if(!retry&&devices.some(id=>!this.controlLights.some(l=>l.id===id&&l.available)))return this.ui("Mindestens eine gewählte Leuchte ist nicht verfügbar.","A selected lamp is unavailable.");
     return "";
@@ -1007,6 +1034,7 @@ class LightCadencePanel extends LitElement {
           ${this.primaryWorkspace&&(!this.online||this.busy)?html`<p class="freshness" role="status">${this.snapshot?"Zuletzt gemeldet: "+active.length+" aktive Wiedergaben · Engine-Antwort "+this.lastStateAt:"Noch keine Engine-Antwort erhalten."} ${this.catalog?"HA-Katalog zuletzt empfangen: "+this.lastCatalogAt+".":""} ${!this.online?"Alle angezeigten Leuchten-, Sitzungs- und Wiederherstellungsdaten sind zuletzt bekannte Werte, keine aktuelle Bestätigung. Aktualisieren oder bei ausbleibender Antwort die Seite neu öffnen.":"Bis zur Antwort ist die neue Aktion nicht bestätigt."}</p>`:nothing}
           ${this.primaryWorkspace&&!this.online&&active.some(row=>row.scene_origin?.scene_id)?html`<details class="freshness"><summary>Alternativer Stoppweg für gespeicherte Lichtstimmungen</summary><p>Nur wenn Home Assistant die lokale Engine noch erreicht: In den HA-Entwicklerwerkzeugen die Aktion <code>lightcadence.stop_scene</code> mit der passenden <code>scene_id</code> ausführen. Die Aktion prüft die aktuelle eindeutige Sitzung. Kein garantierter Stopp bei gemeinsamem Verbindungsausfall; danach Zustand erneut prüfen.</p>${active.filter(row=>row.scene_origin?.scene_id&&active.filter(other=>other.scene_origin?.scene_id===row.scene_origin?.scene_id).length===1).map(row=>html`<p>${row.scene_origin!.scene_name}: <code>${row.scene_origin!.scene_id}</code></p>`)}</details>`:nothing}
           ${this.focused&&this.pendingStart?.request_id===this.quickRequest&&this.quickRequest?html`<button @click=${()=>this.jump("play")}>Offene Lichtstimmungsanfrage prüfen</button>`:nothing}
+          ${this.focused&&this.pendingStart?.op==="calibration_start"?html`<button @click=${()=>this.jump("calibration-title")}>Offenen Lichtabgleich prüfen</button>`:nothing}
           ${this.focused&&this.pendingManual?html`<button @click=${()=>this.jump("manual")}>Offene Lichtänderung prüfen</button>`:nothing}
           ${this.focused&&active.length?html`<button @click=${()=>this.jump("running")}>Wiedergaben verwalten</button>`:nothing}
           ${this.simulationOpened?html`<button @click=${()=>this.jump("simulation")}>Virtuelle Vorschau</button>`:nothing}
@@ -1047,6 +1075,7 @@ class LightCadencePanel extends LitElement {
         ${!this.focused&&lib?.floorplans?html`<button aria-expanded=${String(this.floorplanOpen)} @click=${()=>this.floorplanOpen=!this.floorplanOpen}>${this.floorplanOpen?"Hide floorplan editor":"Open floorplan editor"}</button>`:nothing}
         ${lib?.floorplans?html`<section ?hidden=${!this.floorplanOpen||!this.visible("floorplan")} aria-labelledby="floorplan"><h2 id="floorplan" tabindex="-1">${this.ui("Grundriss und Lichtgestaltung","Floorplan editor")}</h2>
           ${this.focused?html`<p>Leuchten und Lichtwege auswählen, ohne dadurch Licht einzuschalten.</p><button @click=${()=>this.jump("setup")}>Auswahl im Effekteditor öffnen</button>${this.workspaceScope==="primary"?html`<button @click=${()=>{this.simulationOpened=true;this.jump("simulation");}}>Optionale virtuelle Vorschau</button>`:nothing}`:nothing}<lightcadence-floorplan .library=${lib} .lights=${this.catalog?.spatial_lights??this.catalog?.lights??[]} .instanceId=${this.snapshot?.instance_id??""} .disabled=${libraryLocked} .targetColors=${Object.fromEntries(Object.entries(this.snapshot?.targets??{}).map(([id,v])=>[id,color(v.target)]))} .coverage=${this.online?this.snapshot?.calibration_coverage:undefined} .sceneReview=${this.spatialReview} .calibrationDisabled=${libraryLocked||!physical} @floorplan-calibration=${(e:CustomEvent<{device:string;instance:string;revision:number}>)=>this.stageFloorCalibration(e)} .selectionDisabled=${formLocked||!this.online} @floorplan-selection=${(e:CustomEvent<{devices:string[];zone_id:string|null;name:string}>)=>this.selectFloor(e)} @floorplan-command=${(e:CustomEvent<LibraryCommand>)=>this.send(e.detail)}></lightcadence-floorplan></section>`:nothing}
+        ${this.primaryWorkspace&&this.pendingStart?.op==="calibration_start"&&this.visible("calibration-title")?this.renderPendingCalibration(this.pendingStart):nothing}
         ${physical&&lib?.calibrations&&this.snapshot?.calibration_bindings?html`${!this.focused?html`<button aria-expanded=${String(this.calibrationOpen)} @click=${()=>this.calibrationOpen=!this.calibrationOpen}>${this.calibrationOpen?"Hide calibration":"Open calibration assistant"}</button>`:nothing}<section ?hidden=${!this.calibrationOpen||!this.visible("calibration-title")} aria-labelledby="calibration-title"><h2 id="calibration-title" tabindex="-1">${this.ui("Farben und Weißlicht abstimmen","Calibration assistant")}</h2>${this.focused?html`<p>Referenz und Vergleichsleuchte auswählen. Erst ein ausdrücklicher Vergleich startet Licht; Entwürfe bleiben bis zur Freigabe inaktiv.</p>`:nothing}<lightcadence-calibration .german=${this.focused} .floorSelection=${this.floorSelection} .lights=${this.controlLights} .snapshot=${this.snapshot} .projection=${this.calibrationProjection} .disabled=${formLocked||!this.online||!!this.pendingManual} .stopDisabled=${!this.online||this.busy} @calibration-command=${(e:CustomEvent<CalibrationCommand>)=>this.send(e.detail)} @calibration-selection-consumed=${(e:CustomEvent<CalibrationSelection>)=>{if(e.detail===this.floorSelection)this.floorSelection=undefined;}}></lightcadence-calibration></section>`:nothing}
         ${this.simulationOpened&&this.workspaceScope==="primary"?html`<section id="simulation" tabindex="-1" ?hidden=${!this.visible("simulation")}><h2>Virtuelle Vorschau · optional</h2><p>Benötigt eine separat eingerichtete Simulationsengine. Diese Vorschau verwendet keine realen Geräte und keine produktive Bibliothek. Für die reale Anwendung ist sie nicht erforderlich.</p><button @click=${()=>this.jump("floorplan")}>Zurück zum Grundriss</button><lightcadence-simulation-panel .hass=${this.hass}></lightcadence-simulation-panel></section>`:nothing}
         ${this.view==="home"?this.renderHome():nothing}
@@ -1090,7 +1119,7 @@ class LightCadencePanel extends LitElement {
             ${lib?this.renderEffectTemplateReview(libraryLocked):nothing}
             ${this.focused&&lib?html`<section aria-label="Show speichern und prüfen"><h3>Show speichern und prüfen</h3><p>Speichern ändert kein Licht. Wähle zuerst eine feste Gruppe, speichere die Show und prüfe dann die gespeicherte Definition.</p><label>Vorhandene Gruppe <select aria-label="Showgruppe laden" .value=${this.selectedZone} ?disabled=${libraryLocked} @change=${(e:Event)=>{const id=(e.target as HTMLSelectElement).value;if(id)this.loadZone(id);}}><option value="">Gruppe auswählen</option>${lib.zones.map(z=>html`<option value=${z.id}>${z.name}</option>`)}</select></label><button ?disabled=${libraryLocked||!validZone} @click=${()=>this.libraryWrite("zones",false,true)}>Auswahl als neue Gruppe speichern</button><label>Gespeicherte Show <select aria-label="Show laden" .value=${this.selectedScene} ?disabled=${libraryLocked} @change=${(e:Event)=>{const id=(e.target as HTMLSelectElement).value;if(id)this.loadScene(id);}}><option value="">Show auswählen</option>${lib.scenes.map(s=>html`<option value=${s.id}>${s.name}</option>`)}</select></label><label>Showname <input aria-label="Showname" .value=${this.sceneName} ?disabled=${libraryLocked} @input=${(e:Event)=>this.sceneName=(e.target as HTMLInputElement).value}></label><button ?disabled=${libraryLocked||!validScene} @click=${()=>this.libraryWrite("scenes",false,true)}>Als neue Show speichern</button><button ?disabled=${libraryLocked||!validScene||!this.selectedScene} @click=${()=>this.libraryWrite("scenes")}>Gespeicherte Show aktualisieren</button>${this.selectedScene&&physical?this.renderSavedReview(libraryLocked):nothing}</section>`:nothing}
             <button class="primary" ?disabled=${!this.online||this.busy||fault||this.chosen.some(id=>blocked.has(id))||(!this.pendingStart&&(!!this.selectionIssue||!!this.startProblem(this.chosen)||!this.zone.trim()||!this.chosen.length||this.chosen.some(id=>locked.has(id))||!(this.period>0)||!this.validWhite()||(this.needsAudio()&&!sources.some(s=>s.id===this.audioSource))||(this.effect==="layered"&&!this.validLayers())||(this.effect==="timeline"&&!this.validTimeline())))} @click=${()=>this.start()}>${this.pendingStart?this.ui("Gleiche Anfrage prüfen","Retry same start"):simulated?"Start simulated show":physical?this.ui("Lichtshow starten","Start hardware test"):this.ui("Vorschau starten","Start preview")}</button>
-            ${this.pendingStart&&!this.busy&&this.pendingStart.request_id!==this.quickRequest?html`<button @click=${()=>{this.pendingStart=undefined;this.status="Start retry cleared; refresh server state before a new start.";void this.refresh(true);this.requestUpdate();}}>Clear retry</button>`:nothing}
+            ${this.pendingStart&&!this.busy&&this.pendingStart.op!=="calibration_start"&&this.pendingStart.request_id!==this.quickRequest?html`<button @click=${()=>{this.pendingStart=undefined;this.status="Start retry cleared; refresh server state before a new start.";void this.refresh(true);this.requestUpdate();}}>Clear retry</button>`:nothing}
           </section>
           <div class="right-stack" ?hidden=${this.focused&&this.view==="setup"}>
           ${lib?html`<section ?hidden=${!this.visible("library")} aria-labelledby="library"><h2 id="library" tabindex="-1">${this.ui("Szenen und Gruppen","Zones and scenes")}</h2>${this.focused?html`<p>Gestalte eine neue Lichtstimmung oder bearbeite einen bestehenden Entwurf. Die Wiedergabe gespeicherter Lichtstimmungen findest du auf der Übersicht.</p>`:nothing}

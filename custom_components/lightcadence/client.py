@@ -32,7 +32,7 @@ _ADMISSION_REASONS = frozenset((
 
 def admission_message(body, payload):
     """Return a scoped, identifier-free diagnostic for a refused start only."""
-    if not isinstance(payload, dict) or payload.get("op") not in ("start", "scene_start"):
+    if not isinstance(payload, dict) or payload.get("op") not in ("start", "scene_start", "calibration_start"):
         return None
     devices = payload.get("devices")
     if (not isinstance(devices, list) or not devices

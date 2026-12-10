@@ -148,6 +148,9 @@ class LightCadencePanel extends LitElement {
     if(this.focused)this.view=id==="recovery"?"system":id;
     if(id==="floorplan")this.floorplanOpen=true;
     if(id==="calibration-title")this.calibrationOpen=true;
+    this.focusSection(id);
+  }
+  private focusSection(id:string){
     void this.updateComplete.then(()=>{
       const target=this.renderRoot.querySelector<HTMLElement>("#"+id);
       if(!target)return;
@@ -831,7 +834,7 @@ class LightCadencePanel extends LitElement {
     return (this.catalog?.spatial_lights??this.catalog?.lights??[]).filter(l=>!this.relatedLights.has(l.id));
   }
   private renderNavigation(items:{id:string;name:string;info:string;available:boolean}[]){
-    const tile=(item:typeof items[number])=>html`<button class="quick-tile" aria-current=${this.view===item.id?"page":"false"} ?disabled=${!item.available} @click=${()=>this.jump(item.id)}><strong>${item.name}</strong><small>${item.available?item.info:"Noch nicht verfügbar — Engine/Modus prüfen"}</small></button>`;
+    const tile=(item:typeof items[number])=>html`<button class="quick-tile" title=${item.info} aria-current=${this.view===item.id?"page":"false"} ?disabled=${!item.available} @click=${()=>this.jump(item.id)}><strong>${item.name}</strong><small>${item.available?item.info:this.primaryWorkspace?"Nicht verfügbar":"Noch nicht verfügbar — Engine/Modus prüfen"}</small></button>`;
     if(!this.focused)return items.map(tile);
     const ordinary=new Set(["manual","library","setup","floorplan"]);
     return html`<div class="quick-grid">${items.filter(i=>ordinary.has(i.id)).map(tile)}</div>
@@ -912,7 +915,7 @@ class LightCadencePanel extends LitElement {
     const selected=this.homeArea!==null&&areas.has(this.homeArea)?areas.get(this.homeArea):undefined;
     const shown=this.homeArea===""?lamps:selected?.lamps??[];
     const locked=this.busy||!this.online||!!this.pendingStart||!!this.pendingManual||!!lib?.fault;
-    return html`<section class="home-summary"><h2>Dein Licht im Überblick</h2>
+    return html`<section class="home-summary"><div class="home-heading"><h2>Dein Licht im Überblick</h2><button @click=${()=>this.focusSection("home-scenes")}>Zu Lichtstimmungen</button></div>
       <p>${this.online?"Wähle einen Raum, eine Leuchte oder eine gespeicherte Lichtstimmung.":"Lokale Verbindung prüfen."} Beim Öffnen oder Auswählen wird kein Licht eingeschaltet.</p>
       <h3>Räume</h3>
       <div class="room-grid"><button class="room-card" aria-pressed=${String(this.homeArea==="")} @click=${()=>this.homeArea=""}><strong>Alle Leuchten</strong><small>${lamps.length} Leuchten</small></button>
@@ -921,7 +924,7 @@ class LightCadencePanel extends LitElement {
       ${shown.length?html`<div class="room-grid">${shown.map(l=>html`<article class="light-card"><strong>${l.name}</strong>
       <small>${this.online&&!this.busy?"":"Zuletzt bekannt: "}${!l.available?"HA meldet nicht verfügbar":l.observation?.power===true?"Ein (HA-Status)":l.observation?.power===false?"Aus (HA-Status)":"Zustand nicht bestätigt"}</small>
       ${physical&&enrolled.has(l.id)?html`<button ?disabled=${locked||!ready.has(l.id)} @click=${()=>{this.selectManual(l.id);this.jump("manual");}}>Licht einstellen</button>`:html`<small>${physical?"Noch nicht in LightCadence aufgenommen":"Keine physische Ausgabe"}</small><button @click=${()=>this.jump("devices")}>Geräteübersicht</button>`}</article>`)}</div>`:this.homeArea!==null?html`<p>Keine Leuchten in dieser Auswahl.</p>`:nothing}
-      <h3>Lichtstimmungen</h3>
+      <h3 id="home-scenes" tabindex="-1">Lichtstimmungen</h3>
       ${lib?.scenes.length?html`<div class="room-grid">${lib.scenes.map(s=>{
         const zone=lib.zones.find(z=>z.id===s.zone_id),available=!!zone&&zone.devices.length>0&&zone.devices.every(d=>ready.has(d));
         return html`<article class="scene-card"><span class="scene-sample" style=${"background:"+(s.effect.kind==="static"?this.layerHex(s.effect.color):"var(--primary-color)")}></span><strong>${s.name}</strong><small>${zone?.name??"Gruppe fehlt"} · ${zone?.devices.length??0} Leuchten</small><button ?disabled=${locked||!available} @click=${()=>this.stageQuickScene(s.id)}>Auswählen</button></article>`;
@@ -999,17 +1002,7 @@ class LightCadencePanel extends LitElement {
     const paths=lib?.spatial_paths?.filter(p=>p.zone_id===this.selectedZone)??[];
     const validZone=!!this.zone.trim()&&this.chosen.length>0&&!this.selectionIssue&&!this.selectionUnavailable.length;
     const validScene=!this.selectionIssue&&!this.selectionUnavailable.length&&(!this.spatialPath||!!this.editorPath)&&this.matchingZone&&this.validWhite()&&this.validTargetMasks(lib?.zones.find(z=>z.id===this.selectedZone)?.devices??[])&&(this.effect!=="timeline"||this.validTimeline())&&(this.effect!=="layered"||this.validLayers())&&!!this.sceneName.trim()&&!!lib?.zones.some(z=>z.id===this.selectedZone)&&Number.isFinite(this.period)&&this.period>0&&Number.isFinite(this.brightness)&&this.brightness>=0&&this.brightness<=1;
-    return html`
-      <main>
-        <header><div><h1>LightCadence</h1><p>${simulated?(this.catalog?.native_simulation?"Isolated HA simulation":"Synthetic local workbench"):physical?this.ui("Lokale Lichtgestaltung","Hardware test workspace"):this.ui("Virtuelle Vorschau","Live preview workspace")}</p></div><span class="badge" data-connected=${this.online?"yes":"no"}>${this.online?this.ui("Verbunden","Connected"):this.ui("Nicht verbunden","Disconnected")}</span></header>
-        <p class="notice">${simulated?"SIMULATION ONLY — no real device output, hardware measurements or optical feedback. All lamps, calibration values and transport timings are synthetic. Do not reuse this library in a real installation.":physical?this.ui("Reale Lichtsteuerung für eingerichtete Leuchten. Die praktische Geräteabnahme ist noch offen. Home Assistant und Google Home können das Licht unabhängig verändern. Angezeigte Farben sind Zielwerte, keine Messung.","Hardware candidate — real lamp commands are enabled for enrolled devices only. Not hardware-qualified. Use explicit LightCadence HA actions for cooperating automations. Ordinary light services and Google Home are not intercepted. Colours are targets, not optical feedback."):this.ui("Vorschau: Es werden keine realen Leuchten gesteuert.","Preview only — no physical lamps are controlled. Colours below are engine targets, not device feedback.")}</p>
-        <section class="quickstart" aria-label="Schnellstart">
-          <h2 id="home" tabindex="-1">Dein Licht, deine Atmosphäre</h2><p>Wähle einen Bereich. Alle Funktionen verwenden dieselbe lokale Engine.</p>
-          ${this.focused&&this.view!=="home"?html`<button class="home-link" @click=${()=>this.jump("home")}>Zur Übersicht</button>`:nothing}
-          <nav aria-label="Funktionsbereiche" class=${this.focused?"focused-nav":"quick-grid"}>
-          ${this.renderNavigation([{id:"manual",name:"Licht steuern",info:"Farbe und Helligkeit",available:physical},{id:"library",name:"Szenen",info:"Stimmungen speichern und vergleichen",available:!!lib},{id:"setup",name:"Effekte und Shows",info:"Verläufe, Bewegung und Timeline",available:true},{id:"audio",name:"Musik",info:"Lokale Audioquelle",available:true},{id:"floorplan",name:"Grundriss",info:"Räume und Lichtwege",available:!!lib?.floorplans},{id:"calibration-title",name:"Kalibrierung",info:"Farben und Weißlicht abstimmen",available:physical&&!!lib?.calibrations&&!!this.snapshot?.calibration_bindings},{id:"devices",name:"Geräte",info:"Verfügbarkeit und Zuordnung",available:!!this.catalog},{id:"teststudio",name:"Teststudio",info:"Gezielte Vergleiche und Diagnose",available:physical&&!simulated},{id:"system",name:"System und Wartung",info:"Verbindung, Schutz und Diagnose",available:true}])}
-          </nav>
-        </section>
+    const globalStatus=html`
         <div class="session-bar" aria-label="Aktive Wiedergabe"><strong>${this.primaryWorkspace&&!this.online?"Aktueller Wiedergabestatus unbekannt":this.primaryWorkspace&&this.busy?"Anfrage läuft – letzter gemeldeter Stand":active.length+" aktive Wiedergaben"}</strong>
           ${this.primaryWorkspace&&(!this.online||this.busy)?html`<p class="freshness" role="status">${this.snapshot?"Zuletzt gemeldet: "+active.length+" aktive Wiedergaben · Engine-Antwort "+this.lastStateAt:"Noch keine Engine-Antwort erhalten."} ${this.catalog?"HA-Katalog zuletzt empfangen: "+this.lastCatalogAt+".":""} ${!this.online?"Alle angezeigten Leuchten-, Sitzungs- und Wiederherstellungsdaten sind zuletzt bekannte Werte, keine aktuelle Bestätigung. Aktualisieren oder bei ausbleibender Antwort die Seite neu öffnen.":"Bis zur Antwort ist die neue Aktion nicht bestätigt."}</p>`:nothing}
           ${this.primaryWorkspace&&!this.online&&active.some(row=>row.scene_origin?.scene_id)?html`<details class="freshness"><summary>Alternativer Stoppweg für gespeicherte Lichtstimmungen</summary><p>Nur wenn Home Assistant die lokale Engine noch erreicht: In den HA-Entwicklerwerkzeugen die Aktion <code>lightcadence.stop_scene</code> mit der passenden <code>scene_id</code> ausführen. Die Aktion prüft die aktuelle eindeutige Sitzung. Kein garantierter Stopp bei gemeinsamem Verbindungsausfall; danach Zustand erneut prüfen.</p>${active.filter(row=>row.scene_origin?.scene_id&&active.filter(other=>other.scene_origin?.scene_id===row.scene_origin?.scene_id).length===1).map(row=>html`<p>${row.scene_origin!.scene_name}: <code>${row.scene_origin!.scene_id}</code></p>`)}</details>`:nothing}
@@ -1020,7 +1013,21 @@ class LightCadencePanel extends LitElement {
           ${active.map(row=>html`<button ?disabled=${!this.online||this.busy||row.timeline?.ending===true} @click=${()=>this.send({op:"stop",session_id:row.id,revision:row.revision})}>${this.focused&&row.phase==="stopping"?"Beenden erneut prüfen":"Beenden"}: ${row.scene_origin?.scene_name??row.zone_id}</button>`)}
           ${recovery.length||fault?html`<button @click=${()=>this.jump("recovery")}>Wiederherstellung prüfen</button>`:nothing}
         </div>
-        <div class="toolbar" id="system" tabindex="-1"><p role="status" aria-live="polite">${this.focused&&this.status==="Connecting to local engine…"?"Verbindung zur lokalen Lichtsteuerung wird aufgebaut …":this.status}</p><button @click=${()=>this.refresh(true)} ?disabled=${this.busy}>${this.ui("Aktualisieren","Refresh")}</button></div>
+        <div class="toolbar" id="system" tabindex="-1"><p role="status" aria-live="polite">${this.focused&&this.status==="Connecting to local engine…"?"Verbindung zur lokalen Lichtsteuerung wird aufgebaut …":this.status}</p><button @click=${()=>this.refresh(true)} ?disabled=${this.busy}>${this.ui("Aktualisieren","Refresh")}</button></div>`;
+    return html`
+      <main class=${this.primaryWorkspace?"primary-workspace":""}>
+        <header id=${this.primaryWorkspace?"home":nothing} tabindex=${this.primaryWorkspace?"-1":nothing}><div><h1>LightCadence</h1><p>${simulated?(this.catalog?.native_simulation?"Isolated HA simulation":"Synthetic local workbench"):physical?this.ui("Lokale Lichtgestaltung","Hardware test workspace"):this.ui("Virtuelle Vorschau","Live preview workspace")}</p></div><span class="badge" data-connected=${this.online?"yes":"no"}>${this.online?this.ui("Verbunden","Connected"):this.ui("Nicht verbunden","Disconnected")}</span></header>
+        ${this.primaryWorkspace&&physical&&!simulated?html`<details class="notice safety-notice"><summary>Reale Lichtausgabe · Geräteabnahme offen</summary><p>Home Assistant und Google Home können das Licht unabhängig verändern. Angezeigte Farben sind Zielwerte, keine Messung. Die praktische Geräteabnahme ist noch offen; nur eingerichtete Leuchten werden gesteuert.</p></details>`:html`<p class="notice">${simulated?"SIMULATION ONLY — no real device output, hardware measurements or optical feedback. All lamps, calibration values and transport timings are synthetic. Do not reuse this library in a real installation.":physical?this.ui("Reale Lichtsteuerung für eingerichtete Leuchten. Die praktische Geräteabnahme ist noch offen. Home Assistant und Google Home können das Licht unabhängig verändern. Angezeigte Farben sind Zielwerte, keine Messung.","Hardware candidate — real lamp commands are enabled for enrolled devices only. Not hardware-qualified. Use explicit LightCadence HA actions for cooperating automations. Ordinary light services and Google Home are not intercepted. Colours are targets, not optical feedback."):this.ui("Vorschau: Es werden keine realen Leuchten gesteuert.","Preview only — no physical lamps are controlled. Colours below are engine targets, not device feedback.")}</p>`}
+        ${this.primaryWorkspace?globalStatus:nothing}
+        <section class="quickstart" aria-label="Schnellstart">
+          <div class="quickstart-heading"><h2 id=${this.primaryWorkspace?nothing:"home"} tabindex="-1">${this.primaryWorkspace?"Bereiche":"Dein Licht, deine Atmosphäre"}</h2>
+          ${this.focused&&this.view!=="home"?html`<button class="home-link" @click=${()=>this.jump("home")}>Zur Übersicht</button>`:nothing}</div>
+          ${this.primaryWorkspace?nothing:html`<p>Wähle einen Bereich. Alle Funktionen verwenden dieselbe lokale Engine.</p>`}
+          <nav aria-label="Funktionsbereiche" class=${this.focused?"focused-nav":"quick-grid"}>
+          ${this.renderNavigation([{id:"manual",name:"Licht steuern",info:"Farbe und Helligkeit",available:physical},{id:"library",name:"Szenen",info:"Stimmungen speichern und vergleichen",available:!!lib},{id:"setup",name:"Effekte und Shows",info:"Verläufe, Bewegung und Timeline",available:true},{id:"audio",name:"Musik",info:"Lokale Audioquelle",available:true},{id:"floorplan",name:"Grundriss",info:"Räume und Lichtwege",available:!!lib?.floorplans},{id:"calibration-title",name:"Kalibrierung",info:"Farben und Weißlicht abstimmen",available:physical&&!!lib?.calibrations&&!!this.snapshot?.calibration_bindings},{id:"devices",name:"Geräte",info:"Verfügbarkeit und Zuordnung",available:!!this.catalog},{id:"teststudio",name:"Teststudio",info:"Gezielte Vergleiche und Diagnose",available:physical&&!simulated},{id:"system",name:"System und Wartung",info:"Verbindung, Schutz und Diagnose",available:true}])}
+          </nav>
+        </section>
+        ${!this.primaryWorkspace?globalStatus:nothing}
         <details id="devices" tabindex="-1" ?hidden=${!this.visible("devices")}><summary>Gerätekatalog · alle registrierten Leuchten</summary>
           <p>${this.primaryWorkspace&&this.lastCatalogAt?"HA-Katalog empfangen um "+this.lastCatalogAt+". ":""}${this.primaryWorkspace&&(!this.online||this.busy)?"Zuletzt bekannter Katalog. ":""}HA-Status ist keine Live-Erreichbarkeitsprüfung. Nicht aufgenommene Geräte bleiben sichtbar und beeinträchtigen andere Funktionen nicht.</p>
           ${(this.catalog?.spatial_lights??this.catalog?.lights??[]).map(l=>html`<article><h3>${l.name}</h3><p>${this.relatedLights.has(l.id)?"Zugeordnetes Teilgerät":this.snapshot?.enrolled_devices?.includes(l.id)?"Für LightCadence konfiguriert":"Noch kein lokaler Ausgabepfad konfiguriert"} · ${l.available?"HA meldet verfügbar":"HA meldet nicht verfügbar"}</p><details><summary>Technische Details</summary><p>${l.entity_id} · ${l.platform??"HA-Integration unbekannt"} · ${observationLabel(l)}</p>${!this.snapshot?.enrolled_devices?.includes(l.id)&&["tuya","localtuya","tuya_local"].includes(l.platform??"")?html`<p>Tuya: Der lokale Treiber ist vorhanden. Für diese Leuchte fehlt noch ein geprüftes lokales Geräteprofil. HA-Verfügbarkeit allein bestätigt keine kompatible LAN-Version, Datenpunkte oder Wiederherstellung. Einrichtung erfolgt separat lokal; keine Zugangsdaten im Panel eingeben.</p>`:nothing}</details></article>`)}

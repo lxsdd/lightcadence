@@ -2004,6 +2004,73 @@ try {
     await page.close();
   });
 
+
+  await test("primary compact mobile overview exposes rooms, scene shortcut and stop without light commands",async()=>{
+    for(const spec of [{width:390,height:844,zoom:1},{width:320,height:640,zoom:1},{width:640,height:1280,zoom:2}]){
+      const page=await browser.newPage({viewport:{width:spec.width,height:spec.height}});
+      try{
+        await page.goto(origin);
+        await page.evaluate(async zoom=>{
+          await customElements.whenDefined("lightcadence-ha-panel");
+          document.querySelector("lightcadence-panel")?.remove();
+          document.body.style.zoom=String(zoom);
+          document.body.style.margin="0";
+          const p=document.createElement("lightcadence-ha-panel");
+          const lamps=Array.from({length:12},(_,i)=>({id:"l"+i,name:"Leuchte "+(i+1),entity_id:"light.l"+i,available:true,
+            area_id:"r"+i,area_name:i===0?"Wohnzimmer":"Raum "+(i+1)}));
+          const effect={kind:"static",period_seconds:4,brightness:.5,color:[1,.5,0],width:.25};
+          const state={schema_version:1,instance_id:"mobile",output_mode:"physical_candidate",physical_output_enabled:true,
+            hardware_qualified:false,enrolled_devices:lamps.map(l=>l.id),sessions:[],targets:{},
+            library:{revision:1,zones:[{id:"z",name:"Wohnzimmer",revision:1,devices:["l0"]}],
+              scenes:Array.from({length:16},(_,i)=>({id:"s"+i,name:"Lichtstimmung "+(i+1),zone_id:"z",revision:1,effect,stop_policy:"restore"})),
+              floorplans:[],calibrations:[],persistent:true,fault:false}};
+          const f=window.mobileLayout={calls:[],state};
+          p.hass={callWS:async msg=>{
+            f.calls.push(structuredClone(msg));
+            if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["primary"],physical_output_enabled:true,lights:lamps};
+            if(msg.payload){if(msg.payload.op!=="stop")throw new Error("Unexpected light command");state.sessions=[];}
+            return structuredClone(state);
+          }};
+          document.body.append(p);
+        },spec.zoom);
+        const main=page.locator("lightcadence-ha-panel");
+        await main.getByText("Verbunden",{exact:true}).waitFor();
+        await main.locator(".room-card").first().waitFor();
+        const layout=await page.evaluate(zoom=>{
+          const host=document.querySelector("lightcadence-ha-panel"),root=host.shadowRoot,m=root.querySelector("main");
+          const top=host.getBoundingClientRect().top;
+          const rect=q=>root.querySelector(q).getBoundingClientRect();
+          return {width:m.clientWidth,scrollWidth:m.scrollWidth,firstRoom:(rect(".room-card").top-top)/zoom,
+            roomBottom:(rect(".room-card").bottom-top)/zoom,sceneShortcut:(rect(".home-heading button").top-top)/zoom,
+            firstScene:(rect(".scene-card").top-top)/zoom,
+            touch:[...root.querySelectorAll(".primary-workspace .quick-tile,.primary-workspace .expert-nav>summary,.primary-workspace .safety-notice>summary,.home-heading button")].filter(e=>e.getBoundingClientRect().height>0).every(e=>e.getBoundingClientRect().height/zoom>=43.9)};
+        },spec.zoom);
+        assert.ok(layout.scrollWidth<=layout.width+1,JSON.stringify(layout));
+        assert.ok(layout.firstRoom<=560&&layout.roomBottom<=spec.height/spec.zoom,JSON.stringify(layout));
+        assert.ok(layout.sceneShortcut<=500,JSON.stringify(layout));
+        assert.ok(layout.touch,JSON.stringify(layout));
+        console.log("PRIMARY_MOBILE_LAYOUT",JSON.stringify({...spec,...layout}));
+        const details=main.locator(".safety-notice");
+        assert.equal(await details.getAttribute("open"),null);
+        await details.locator("summary").click();
+        await details.getByText(/Home Assistant und Google Home können das Licht unabhängig verändern/).waitFor();
+        await details.locator("summary").click();
+        await main.getByRole("button",{name:"Zu Lichtstimmungen",exact:true}).click();
+        await page.waitForFunction(()=>{const e=document.querySelector("lightcadence-ha-panel").shadowRoot.querySelector("#home-scenes");return e.getBoundingClientRect().top>=0&&e.getBoundingClientRect().top<innerHeight/2&&e===e.getRootNode().activeElement;});
+        await main.locator(".scene-card").first().getByRole("button",{name:"Auswählen",exact:true}).click();
+        await main.locator("#play").getByRole("heading",{name:"Lichtstimmung 1",exact:true}).waitFor();
+        assert.equal(await page.evaluate(()=>window.mobileLayout.calls.filter(x=>x.payload).length),0);
+        await page.evaluate(()=>{window.mobileLayout.state.sessions=[{id:"running",zone_id:"z",phase:"running",revision:1,generation:1,devices:["l0"],effect:{kind:"static"},scene_origin:{scene_id:"s0",scene_revision:1,scene_name:"Lichtstimmung 1"}}]});
+        const bar=main.locator(".session-bar");
+        await bar.getByRole("button",{name:"Beenden: Lichtstimmung 1",exact:true}).waitFor();
+        await main.getByRole("navigation",{name:"Funktionsbereiche"}).getByRole("button",{name:"Effekte und Shows",exact:false}).click();
+        await bar.getByRole("button",{name:"Beenden: Lichtstimmung 1",exact:true}).click();
+        await bar.getByText("0 aktive Wiedergaben",{exact:true}).waitFor();
+        assert.deepEqual(await page.evaluate(()=>window.mobileLayout.calls.filter(x=>x.payload).map(x=>x.payload.op)),["stop"]);
+      }finally{await page.close();}
+    }
+  });
+
   await test("native workspaces have immutable separate catalogs and no fallback",async()=>{
     const page=await browser.newPage({viewport:{width:1200,height:850}});
     await page.goto(origin);

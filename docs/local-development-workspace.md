@@ -320,3 +320,19 @@ primary panel shows affected lamp names, phase, reason and explicit next
 steps locally on the scene page; unknown/malformed errors and later generic
 conflicts after an uncertain attempt retain the exact retry fence. No automatic
 retry, restart, device conversion or calibration-value inference is added.
+
+
+### Review II: compact primary workspace on mobile
+
+R2-011: the native primary panel places current session status, pending-request
+and stop/recovery actions before navigation, without changing the existing
+standalone/simulation workspace ordering. The physical-mode warning has a
+permanent concise summary and expandable full limitations. The primary panel
+uses compact two-column navigation on small containers, retains 44 CSS pixel
+minimum actions, and provides a direct in-page jump to saved light moods from
+the overview, including when many rooms or lamps are listed. Selection and
+navigation remain read-only. Original bundle browser regressions use 12 rooms,
+16 scenes, 390/320 CSS pixel widths and a 2x CSS zoom layout; assert no horizontal
+overflow, reachable first room, reachable scene shortcut, focus, disclosure,
+explicit stop and zero implicit light commands. These are browser layout
+fixtures, not practical HA device acceptance or a real browser zoom claim.

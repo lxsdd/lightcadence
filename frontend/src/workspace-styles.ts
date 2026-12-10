@@ -114,6 +114,50 @@ export const workspaceStyles=css`
   button.primary{margin-top:12px;background:#17486b;background:color-mix(in srgb,var(--primary-color,#237db8) 40%,#000);color:#fff}
   summary{min-block-size:44px;align-content:center;cursor:pointer}
   .freshness{flex:1 1 100%;margin:0;min-inline-size:0;overflow-wrap:anywhere}
+  /* The primary workspace puts operational state before navigation. Keep
+     safety details available without an always-expanded explanatory wall. */
+  .primary-workspace .quickstart-heading,.primary-workspace .home-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+  .primary-workspace .quickstart-heading h2,.primary-workspace .home-heading h2{margin:0}
+  .primary-workspace .quickstart-heading{margin-block-end:8px}
+  .primary-workspace .safety-notice{padding-block:0;padding-inline:12px}
+  .primary-workspace .safety-notice>summary{font-weight:600}
+  .primary-workspace .safety-notice>p{margin-block:0 10px}
+  .primary-workspace .home-heading button{flex:0 0 auto}
+  .primary-workspace .scene-refusal{border-inline-start:3px solid var(--warning-color,#d89c43);display:grid;gap:8px}
+  .primary-workspace .scene-refusal ul{margin:0;padding-inline-start:1.4em}
+  @container lightcadence (max-width:760px){
+    main.primary-workspace{padding:8px;gap:8px}
+    .primary-workspace header{gap:6px;flex-wrap:nowrap}
+    .primary-workspace header>div{flex:1 1 0}
+    .primary-workspace header h1{font-size:clamp(20px,5.6cqi,26px)}
+    .primary-workspace header p{display:none}
+    .primary-workspace .badge{padding:6px 8px;flex:0 0 auto;font-size:.875rem}
+    .primary-workspace .safety-notice{padding-inline:8px;font-size:.875rem}
+    .primary-workspace .session-bar{padding:6px 8px;gap:6px}
+    .primary-workspace .toolbar{gap:8px;flex-wrap:nowrap}
+    .primary-workspace .toolbar>p{margin:0;font-size:.875rem;flex:1 1 0}
+    .primary-workspace .toolbar>button{padding-inline:8px;flex:0 0 auto}
+    .primary-workspace .quickstart{padding:8px}
+    .primary-workspace .quickstart-heading{margin-block-end:4px}
+    .primary-workspace .quickstart-heading h2{font-size:1rem}
+    .primary-workspace .focused-nav .quick-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}
+    .primary-workspace .quick-tile{min-block-size:44px;padding:6px 8px;gap:0;border-radius:8px}
+    .primary-workspace .quick-tile strong{font-size:.92rem}
+    .primary-workspace .quick-tile:not(:disabled) small{display:none}
+    .primary-workspace .quick-tile:disabled small{font-size:.75rem}
+    .primary-workspace .expert-nav{padding-block-start:0;margin-block-start:4px}
+    .primary-workspace .home-summary{padding:10px}
+    .primary-workspace .home-summary h2{font-size:1.125rem}
+    .primary-workspace .home-summary p{margin:6px 0}
+    .primary-workspace .home-summary h3{margin-block-start:12px}
+    .primary-workspace .home-summary .room-grid+h3{margin-block-start:12px}
+    .primary-workspace .room-grid{gap:6px}
+    .primary-workspace .room-card{min-block-size:56px;padding:8px;gap:3px}
+  }
+  @container lightcadence (max-width:280px){
+    .primary-workspace header,.primary-workspace .toolbar{flex-wrap:wrap}
+    .primary-workspace .focused-nav .quick-grid{grid-template-columns:minmax(0,1fr)}
+  }
   button:disabled{opacity:.5;cursor:not-allowed}
   button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--primary-color,#48a9e8);outline-offset:2px}
   .timeline-controls{display:flex;flex-wrap:wrap;align-items:end;gap:8px;margin-block:8px}

@@ -597,6 +597,52 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             assert device_setup_catalog(hass,[{**all_lights[c.id],"entity_id":"light.stale"}],set(),{})==[]
             assert not fixture.chroma_messages and not authority.writes
             print("HA_RUNTIME_DEVICE_SETUP_CATALOG=PASS")
+            from custom_components.lightcadence.ha_output import (
+                capture_reported_light, reported_restore_intent, matches_reported_light,
+                reported_setup_review, ReportedLight)
+            def reported(power="on", **attrs):
+                return SimpleNamespace(state=power,attributes=attrs)
+            cases=(
+                ("onoff",{},None,{}),
+                ("brightness",{"brightness":123},None,{"brightness":123}),
+                ("white",{"brightness":123},None,{"white":123}),
+                ("color_temp",{"brightness":123,"color_temp_kelvin":3200},3200,{"brightness":123,"color_temp_kelvin":3200}),
+                ("rgb",{"brightness":123,"rgb_color":[1,2,3]},(1,2,3),{"brightness":123,"rgb_color":(1,2,3)}),
+                ("hs",{"brightness":123,"hs_color":[120.5,50]},(120.5,50),{"brightness":123,"hs_color":(120.5,50)}),
+                ("xy",{"brightness":123,"xy_color":[.2,.3]},(.2,.3),{"brightness":123,"xy_color":(.2,.3)}),
+                ("rgbw",{"brightness":123,"rgbw_color":[1,2,3,4]},(1,2,3,4),{"brightness":123,"rgbw_color":(1,2,3,4)}),
+                ("rgbww",{"brightness":123,"rgbww_color":[1,2,3,4,5]},(1,2,3,4,5),{"brightness":123,"rgbww_color":(1,2,3,4,5)}),
+            )
+            for mode,attrs,color,intent in cases:
+                sample=reported(color_mode=mode,**attrs)
+                snapshot=capture_reported_light(sample,[mode])
+                assert snapshot==ReportedLight(True,mode,attrs.get("brightness"),color)
+                assert reported_restore_intent(snapshot)==("turn_on",intent)
+                assert matches_reported_light(snapshot,sample,[mode])
+                assert reported_setup_review(sample,[mode])=={"status":"reported_snapshot","reason":None}
+                assert not matches_reported_light(snapshot,reported("unavailable"),[mode])
+                if mode!="onoff":
+                    assert reported_setup_review(reported("off",color_mode=mode,**attrs),[mode])["reason"]=="off_latent_state_unknown"
+                    assert not matches_reported_light(snapshot,reported(color_mode=mode,**{**attrs,"brightness":124}),[mode])
+            off=capture_reported_light(reported("off"),["onoff"])
+            assert reported_restore_intent(off)==("turn_off",{})
+            assert not matches_reported_light(off,reported("on"),["onoff"])
+            for sample,modes,reason in (
+                (None,["onoff"],"unavailable"),
+                (reported(),[],"capabilities_unknown"),
+                (reported(effect="rainbow"),["onoff"],"effect_active"),
+                (reported(color_mode="rgb"),["brightness"],"mode_unknown"),
+                (reported(color_mode="brightness",brightness=True),["brightness"],"incomplete_brightness"),
+                (reported(color_mode="rgb",brightness=100,rgb_color=[1,2,256]),["rgb"],"incomplete_color"),
+                (reported(color_mode="hs",brightness=100,hs_color=[float("nan"),50]),["hs"],"incomplete_color"),
+                (reported(color_mode="xy",brightness=100,xy_color=[.2]),["xy"],"incomplete_color"),
+                (reported(color_mode="color_temp",brightness=100,color_temp_kelvin=3200,min_color_temp_kelvin=3500),["color_temp"],"incomplete_color"),
+            ):
+                assert reported_setup_review(sample,modes)=={"status":"blocked","reason":reason}
+            assert all_lights[c.id]["setup"]["ha_reported_review"]["status"]=="blocked"
+            assert not fixture.chroma_messages and not authority.writes
+            print("HA_RUNTIME_REPORTED_LIGHT_CONTRACT=PASS")
+
         async with await auth(session, admin) as review_ws:
             review = await command(review_ws,1,"lightcadence/quota_maintenance",entry_id=entry_id)
             assert review["success"] and review["result"]["provider_status"]=="provider_not_loaded",review

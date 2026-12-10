@@ -5,6 +5,8 @@ an entity registry entry. Multi-channel devices and groups need later mapping.
 """
 from math import isfinite
 
+from .ha_output import MODES, reported_setup_review
+
 from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
 
 
@@ -220,7 +222,7 @@ def enrollment_report(hass, enrolled):
 
 
 # HA colour modes are capability declarations, never live physical readback.
-_COLOR_MODES=("onoff","brightness","white","color_temp","hs","xy","rgb","rgbw","rgbww")
+_COLOR_MODES=MODES
 _NATIVE_ROUTES={"yeelight":"yeelight_native","tuya_local":"tuya_native"}
 _TRANSPORTS=frozenset(("chroma_v2","yeelight_tcp","tuya_v35"))
 
@@ -264,11 +266,13 @@ def device_setup_catalog(hass, lights, enrolled, transports):
         transport=transports.get(light["id"])
         kind=transport.get("kind") if isinstance(transport,dict) else None
         kind=kind if isinstance(kind,str) and kind in _TRANSPORTS else None
+        capabilities=declared_light_modes(state,entry)
         result.append({**light,"available":state is not None and state.state in ("on","off"),
             "observation":cached_light_state(state),"setup":{
                 "configured":configured,
                 "configured_transport":kind if configured else None,
                 "suggested_route":None if configured else _NATIVE_ROUTES.get(entry.platform,"ha_output"),
                 "shared_ha_device":bool(entry.device_id and counts.get(entry.device_id,0)>1),
-                "capabilities":declared_light_modes(state,entry)}})
+                "capabilities":capabilities,
+                "ha_reported_review":reported_setup_review(state,capabilities["color_modes"])}})
     return result

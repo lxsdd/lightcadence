@@ -272,3 +272,22 @@ retry, and 15 independent localhost UDP sockets with a single renewal refusal,
 cleanup. Expected counts: 1 submitted frame on failed member, 3 on each healthy
 member. Actual CI pending. No real lamp, optical or network-loss measurement;
 performance NOT_MEASURED. Independent second review and hardware acceptance OPEN.
+
+
+## General HA output: reported-state contract (not an active adapter)
+
+The HA-side pure contract preserves explicitly declared on/off, brightness,
+white, Kelvin, HS, XY, RGB, RGBW and RGBWW modes without converting away
+native HA-visible channels. It validates ranges and exact reported-state
+comparison and prepares a single-entity restore service intent, without
+dispatch. Active effects, unsupported or incomplete states are refused.
+An off dimmer or colour light is not safe to restore merely by restoring
+power: hidden last-on settings may have changed. Such states remain blocked
+until an explicit safe policy/authority exists; an on/off-only light can be
+represented while off. These are HA-reported snapshots, not fresh physical
+readback, command acknowledgements or hardware acceptance. The existing
+device catalog explains the diagnostic for unconfigured general HA lights.
+The cooperating runtime bridge, exclusive ownership, event freshness,
+external-writer detection, durable restore integration and real service
+dispatch remain separate unimplemented work. No alternate writer, polling,
+service calls, new listener or credentials are introduced by this block.

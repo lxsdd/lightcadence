@@ -984,6 +984,34 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
                 assert fixed["success"],fixed
                 fixed_id=fixed["result"]["published_scene_id"]
                 assert len(authority.writes)==before_new and authority.states==originals
+                # Refusal through the original saved-scene API: exact replay
+                # returns the same diagnostic even after the authority recovers.
+                refused_payload={"op":"scene_start","request_id":"fixed-admission-refused",
+                    "instance_id":runtime.instance_id,"scene_id":fixed_id,
+                    "library_revision":runtime.library.data["revision"],"devices":[a.id]}
+                original_read=authority.read
+                reads=[]
+                async def refused_fixed_read(profile):
+                    reads.append(profile.device_id)
+                    raise OSError("device reported native TCP quota rejection")
+                authority.read=refused_fixed_read
+                async with await auth(session,admin) as refusal_ws:
+                    try:
+                        refused=await command(refusal_ws,1,"lightcadence/physical",entry_id=entry_id,payload=refused_payload)
+                        assert not refused["success"] and refused["error"]["code"]=="admission_refused",refused
+                        assert json.loads(refused["error"]["message"])=={"admission_failures":[
+                            {"participant":0,"phase":"state_read","reason":"native_quota_rejected"}]},refused
+                        assert reads==[a.id]
+                    finally:
+                        authority.read=original_read
+                    replay=await command(refusal_ws,2,"lightcadence/physical",entry_id=entry_id,payload=refused_payload)
+                    assert not replay["success"] and replay["error"]==refused["error"],replay
+                    changed=await command(refusal_ws,3,"lightcadence/physical",entry_id=entry_id,
+                        payload={**refused_payload,"library_revision":refused_payload["library_revision"]+1})
+                    assert not changed["success"] and changed["error"]["code"]=="invalid_request",changed
+                assert runtime.manager.owner(a.id) is None and not runtime.physical._reserved
+                assert len(authority.writes)==before_new and authority.states==originals
+                print("HA_RUNTIME_SAVED_SCENE_REFUSAL_REPLAY=PASS")
                 started=await command(fixed_ws,5,"call_service",domain="lightcadence",service="start_scene",
                                       service_data={"scene_id":fixed_id})
                 assert started["success"],started

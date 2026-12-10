@@ -10,7 +10,7 @@ from uuid import uuid4
 from .effects import LightTarget, KelvinTarget, PowerOffTarget, linear_channel, decode_effect, Effect, EffectKind
 from .calibration import compile_profiles, raw_targets, selector, supports_native_white, validate_raw, Correction, native_ct_command, decode_draft, scene_raw_target
 from .sessions import DeviceState, Phase, SessionManager, StopPolicy, ordered_positions
-from .enrollment import PhysicalSessions
+from .enrollment import PhysicalSessions, AdmissionFailureDetails
 from .audio import AudioHub
 from .library import ProjectLibrary
 from .scene_launch import SceneLaunches
@@ -1194,7 +1194,13 @@ class PhysicalRuntime(PreviewRuntime):
                 self.validate_audio(effect)
                 timing, timed = self.scene_launches.prepare_timing(body, self.library, effect, self.clock, self.wall_clock)
                 self.scene_launches.begin(body, self.library, timed)
-                session = await self.physical.start(request, zone, devices, effect, policy, positions, timeline_start=timing)
+                try:
+                    session = await self.physical.start(request, zone, devices, effect, policy, positions, timeline_start=timing)
+                except OSError as exc:
+                    details = getattr(exc, "admission_details", None)
+                    if isinstance(details, AdmissionFailureDetails):
+                        self.scene_launches.refuse(body, details)
+                    raise
                 if timed is not None:
                     origin["timing"] = {k:v for k,v in timed.items() if k != "receipt_key"}
                     origin["timing"]["admission_delay_seconds"] = session.started_at - timing.anchor

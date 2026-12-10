@@ -307,3 +307,16 @@ construction at 0/32/128/512 historical sessions with a live lease and a fenced
 STOPPING lease. This is a deterministic work-count regression, not NAS CPU,
 network jitter, wall-time or memory-use evidence; full state JSON still retains
 history and is not bounded by this change.
+
+
+### Review II: saved-scene admission diagnostics and replay
+
+R2-015: saved-scene start uses the same scoped, allowlisted admission diagnostics
+as direct start. HA returns participant positions only. Settled typed refusals
+are replayed by exact request body in the current engine instance without
+repeating physical admission; uncertain, changed or in-flight requests do not
+become a refusal. Timed occurrence receipts remain consumed. The original
+primary panel shows affected lamp names, phase, reason and explicit next
+steps locally on the scene page; unknown/malformed errors and later generic
+conflicts after an uncertain attempt retain the exact retry fence. No automatic
+retry, restart, device conversion or calibration-value inference is added.

@@ -9,6 +9,7 @@ import re
 from uuid import uuid4
 
 from .effects import decode_effect
+from .enrollment import AdmissionFailureDetails
 from .sessions import StaleRevision, StopPolicy, TimelineStart
 
 
@@ -30,6 +31,12 @@ class SceneLaunches:
         if previous is not None:
             if previous[0] != body or previous[1] is None:
                 raise ValueError("saved-scene request conflicts or outcome pending")
+            if isinstance(previous[1], AdmissionFailureDetails):
+                # Replay a settled refusal, not the admission transaction.
+                # No raw exception or traceback is retained in history.
+                error = OSError("saved-scene admission refused")
+                error.admission_details = deepcopy(previous[1])
+                raise error
             return previous[1], None
         return None, (str(uuid4()), *self.resolve(body,library,bindings=bindings,transports=transports))
 
@@ -156,6 +163,13 @@ class SceneLaunches:
             finally:
                 os.close(directory)
         self.requests[body["request_id"]] = (deepcopy(body), None)
+
+    def refuse(self, body, details):
+        if not isinstance(details, AdmissionFailureDetails):
+            raise ValueError("settled admission details required")
+        if self.requests.get(body["request_id"]) != (body, None):
+            raise ValueError("saved-scene request no longer pending")
+        self.requests[body["request_id"]] = (deepcopy(body), deepcopy(details))
 
     def finish(self, body, session, origin):
         self.origins[session.id] = origin

@@ -113,7 +113,7 @@ function color(t: RGB | undefined): string {
 }
 class LightCadencePanel extends LitElement {
   static properties = {
-    selectionIssue:{state:true},view:{state:true},simulationOpened:{state:true},manualMode:{state:true},homeArea:{state:true},quickScene:{state:true},quickRequest:{state:true},quickDiscard:{state:true},
+    selectionIssue:{state:true},view:{state:true},simulationOpened:{state:true},manualMode:{state:true},homeArea:{state:true},quickScene:{state:true},quickRequest:{state:true},quickDiscard:{state:true},quickRefusal:{state:true},
     studioDevices:{state:true},studioTemplate:{state:true},studioPrepared:{state:true},studioReview:{state:true},studioNote:{state:true},studioRating:{state:true},studioResult:{state:true},studioHistory:{state:true},studioRestore:{state:true},
     hass:{attribute:false}, catalog:{state:true}, snapshot:{state:true}, chosen:{state:true},quotaReview:{state:true},quotaMessage:{state:true},maintenanceCancelId:{state:true},
     zone:{state:true}, effect:{state:true},effectKelvin:{state:true},layers:{state:true}, tracks:{state:true},timing:{state:true},timelineLoop:{state:true},timelineAutoEnd:{state:true}, audioSource:{state:true}, selectedZone:{state:true},spatialPath:{state:true},floorplanOpen:{state:true},selectedScene:{state:true},sceneName:{state:true}, period:{state:true}, brightness:{state:true},
@@ -127,6 +127,8 @@ class LightCadencePanel extends LitElement {
   declare quickScene?:{id:string;instance:string;revision:number;expectedContent?:string};
   declare quickRequest?:string;
   declare quickDiscard?:boolean;
+  declare quickRefusal?:{heading:string;rows:{name:string;phase:string;reason:string}[]};
+  private uncertainSceneRequest?:string;
   declare simulationOpened:boolean;
   declare manualMode:"rgb"|"ct";
   private visible(id:string){return this.view==="all"||this.view===id;}
@@ -376,7 +378,7 @@ class LightCadencePanel extends LitElement {
   private accept(s: Snapshot) {
     const physical=this.catalog?.physical_output_enabled===true;
     if((s.simulation_only===true)!==(this.catalog?.simulation_only===true)||s.schema_version!==1 || s.output_mode!==(this.catalog?.native_simulation?"simulation":physical?"physical_candidate":"preview") || s.physical_output_enabled!==physical || (this.candidateMode && (s.hardware_qualified!==false || !Array.isArray(s.enrolled_devices)))) throw new Error("incompatible engine API");
-    if(this.snapshot && this.snapshot.instance_id!==s.instance_id) {if(this.chosen.length)this.selectionIssue=this.ui("Lichtsteuerung neu gestartet. Teilnehmer erneut bestätigen.","Engine restarted. Confirm selected lamps again.");this.pendingStart=undefined;this.quickRequest=undefined;this.quickScene=undefined;this.manualDiscard=false;this.nativeInspection=undefined;this.nativeFence=undefined;this.quotaReview=undefined;this.quotaMessage="";this.maintenanceCancelId=undefined;this.studioPrepared=undefined;this.studioReview=undefined;this.studioResult=undefined;this.studioHistory=undefined;}
+    if(this.snapshot && this.snapshot.instance_id!==s.instance_id) {if(this.chosen.length)this.selectionIssue=this.ui("Lichtsteuerung neu gestartet. Teilnehmer erneut bestätigen.","Engine restarted. Confirm selected lamps again.");this.pendingStart=undefined;this.quickRequest=undefined;this.quickScene=undefined;this.quickRefusal=undefined;this.uncertainSceneRequest=undefined;this.manualDiscard=false;this.nativeInspection=undefined;this.nativeFence=undefined;this.quotaReview=undefined;this.quotaMessage="";this.maintenanceCancelId=undefined;this.studioPrepared=undefined;this.studioReview=undefined;this.studioResult=undefined;this.studioHistory=undefined;}
     this.snapshot=s;
     this.lastStateRefresh=performance.now();this.lastStateAt=this.receiptTime();
     const allowed=new Set(this.controlLights.map(l=>l.id));
@@ -519,22 +521,42 @@ class LightCadencePanel extends LitElement {
       if(payload.op==="maintenance_hold"||payload.op==="maintenance_cancel_unused"){this.maintenanceCancelId=undefined;this.quotaReview=undefined;this.quotaMessage="";}
       if(payload.op==="start"||payload.op==="scene_start") this.pendingStart=undefined;
       if(manual&&state.manual_result==="confirmed"&&state.instance_id===payload.instance_id){this.pendingManual=undefined;this.manualDiscard=false;}
-      if(payload.op==="scene_start"){this.quickRequest=undefined;this.quickScene=undefined;this.quickDiscard=false;if(this.view==="play")this.jump("running");}
+      if(payload.op==="scene_start"){this.quickRequest=undefined;this.quickScene=undefined;this.quickRefusal=undefined;this.uncertainSceneRequest=undefined;this.quickDiscard=false;if(this.view==="play")this.jump("running");}
       if(payload.op==="start"){if(payload.trial_fps)this.studioPrepared=undefined;else{this.setSelection([]); this.zone="";}}
       this.status=this.focused?this.commandStatus(payload,state):payload.op==="maintenance_hold"?"Local maintenance reserved — no restart sent":payload.op==="maintenance_cancel_unused"?"Unused reservation cancelled — not a reboot verification":payload.op==="effect_template_review"?"Effect template reviewed — no show started or saved":payload.op==="scene_review"?"Saved scene sample reviewed — no lamp commands":payload.op==="library_save"||payload.op==="library_delete"?"Library updated — no lamp commands sent":payload.op==="recover"?(state.manual_result==="confirmed"?"Recovery resolved after state readback":"Recovery unconfirmed — inspect the lamp before making a new decision"):manual?(state.manual_result==="confirmed"?"Manual state readback confirmed (not optical confirmation)":"Manual outcome unconfirmed — inspect device before another command"):state.physical_output_enabled?"Engine command accepted · not optical confirmation":"Preview command confirmed";
     } catch(error) {
       if(epoch===this.epoch) {
-        const rejected=payload.op==="start"?admissionRows(error,payload.devices.length):undefined;
-        this.status=rejected&&payload.op==="start"?"Start abgelehnt — keine neue Show gestartet. "+rejected.map(row=>this.name(payload.devices[row.participant])+": "+admissionPhases[row.phase]+" — "+admissionReasons[row.reason]).join(" · "):payload.op==="scene_draft_ab_start"?explain(error,this.focused)+this.ui(" Prüfe laufende Wiedergaben vor einer neuen Auswahl. Keine automatische Wiederholung."," — inspect running shows before reviewing or starting again. No automatic retry."):explain(error,this.focused);
-        if(rejected&&payload.op==="start"){this.pendingStart=undefined;this.studioPrepared=undefined;if(payload.request_id===this.quickRequest)this.quickRequest=undefined;}
-        // Preserve a potentially delivered start for an explicit identical retry.
-        // Known rejections did not create a session.
+        const startRequest=payload.op==="start"||payload.op==="scene_start"?payload:undefined;
+        const rejected=startRequest?admissionRows(error,startRequest.devices.length):undefined;
         const code=typeof error==="object" && error!==null && "code" in error ? String(error.code) : "";
-        if(["device_conflict","stale_revision","stale_instance","invalid_selection","invalid_request","not_found"].includes(code)) {
-          if(payload.op==="start"||(payload.op==="scene_start"&&["stale_revision","stale_instance","device_conflict"].includes(code))){this.pendingStart=undefined;if(payload.request_id===this.quickRequest)this.quickRequest=undefined;}
-          // Even a later error response may describe a retry of an earlier unconfirmed write.
-          // Keep the original manual request until confirmed or consciously discarded.
+        const rows=startRequest&&rejected?rejected.map(row=>({
+          name:this.catalog?.lights.find(l=>l.id===startRequest.devices[row.participant])?.name??("Leuchte "+(row.participant+1)),
+          phase:admissionPhases[row.phase],reason:admissionReasons[row.reason]})):undefined;
+        if(startRequest&&rows){
+          this.status="Start abgelehnt — keine neue Show gestartet. "+rows.map(row=>row.name+": "+row.phase+" — "+row.reason).join(" · ");
+          this.pendingStart=undefined;
+          this.studioPrepared=undefined;
+          if(startRequest.op==="scene_start"){
+            this.quickRefusal={heading:"Lichtstimmung konnte nicht gestartet werden.",rows};
+            this.uncertainSceneRequest=undefined;
+          }
+          if(startRequest.request_id===this.quickRequest)this.quickRequest=undefined;
+        }else{
+          this.status=payload.op==="scene_draft_ab_start"?explain(error,this.focused)+this.ui(" Prüfe laufende Wiedergaben vor einer neuen Auswahl. Keine automatische Wiederholung."," — inspect running shows before reviewing or starting again. No automatic retry."):explain(error,this.focused);
+          // A generic response after an unconfirmed saved-scene command
+          // does not settle the earlier attempt. Keep the exact request.
+          if(payload.op==="scene_start"){
+            if(this.uncertainSceneRequest!==payload.request_id&&["stale_revision","stale_instance","device_conflict"].includes(code)){
+              this.pendingStart=undefined;this.quickRequest=undefined;
+              this.quickRefusal={heading:this.status,rows:[]};
+            }else{
+              this.uncertainSceneRequest=payload.request_id;
+            }
+          }else if(payload.op==="start"&&["device_conflict","stale_revision","stale_instance","invalid_selection","invalid_request","not_found"].includes(code)){
+            this.pendingStart=undefined;
+          }
         }
+        // Keep the original manual request until confirmed or consciously discarded.
       }
     } finally {if(epoch===this.epoch) {this.busy=false; void this.refresh();}}
   }
@@ -821,6 +843,7 @@ class LightCadencePanel extends LitElement {
     if(!s||!lib||lib.fault||!this.online||this.busy||this.pendingStart||this.pendingManual)return;
     const scene=lib.scenes.find(row=>row.id===id);
     if(!scene)return;
+    this.quickRefusal=undefined;this.uncertainSceneRequest=undefined;
     this.quickScene={id,instance:s.instance_id,revision:lib.revision};
     this.jump("play");
   }
@@ -851,6 +874,7 @@ class LightCadencePanel extends LitElement {
     const q=this.quickSelection,s=this.snapshot;if(!q||!s)return;
     const payload:SceneStart={op:"scene_start",instance_id:s.instance_id,request_id:requestId(),scene_id:q.scene.id,
       devices:[...q.zone.devices],library_revision:this.quickScene!.revision,...(this.quickScene?.expectedContent?{expected_content_fingerprint:this.quickScene.expectedContent}:{})};
+    this.quickRefusal=undefined;this.uncertainSceneRequest=undefined;
     this.quickRequest=payload.request_id;this.quickDiscard=false;this.pendingStart=payload;
     void this.send(payload);
   }
@@ -868,8 +892,9 @@ class LightCadencePanel extends LitElement {
       ${pending?html`<p role="alert">Der Ausgang der Anfrage ist noch unklar. Prüfe dieselbe Anfrage, statt eine neue Wiedergabe zu starten.</p>
         <button class="primary" ?disabled=${!this.online||this.busy} @click=${()=>{const request=this.pendingStart;if(request&&request.request_id===this.quickRequest)void this.send(request);}}>Gleiche Anfrage prüfen</button>
         <button @click=${()=>this.jump("running")}>Aktive Wiedergaben prüfen</button>
-        <details><summary>Offene Anfrage verwerfen</summary><p>Nur wenn du die laufenden Wiedergaben und das tatsächliche Licht geprüft hast. Verwerfen stoppt keine Wiedergabe.</p><label><input type="checkbox" .checked=${!!this.quickDiscard} @change=${(e:Event)=>this.quickDiscard=(e.target as HTMLInputElement).checked}> Ich habe die Wiedergaben und Leuchten geprüft.</label><button ?disabled=${this.busy||!this.online||!this.quickDiscard} @click=${()=>{if(this.pendingStart?.op==="scene_start"&&this.quickDiscard&&!this.busy&&this.online){this.pendingStart=undefined;this.quickRequest=undefined;this.quickScene=undefined;this.quickDiscard=false;this.status="Offene Anfrage verworfen; keine Leuchte verändert.";this.jump("home");void this.refresh(true);}}}>Anfrage bewusst verwerfen</button></details>`:
-        html`${problem?html`<p role="status">${problem}</p>`:html`<p>Bereit. Erst beim Einschalten ändert sich das Licht.</p>`}
+        <details><summary>Offene Anfrage verwerfen</summary><p>Nur wenn du die laufenden Wiedergaben und das tatsächliche Licht geprüft hast. Verwerfen stoppt keine Wiedergabe.</p><label><input type="checkbox" .checked=${!!this.quickDiscard} @change=${(e:Event)=>this.quickDiscard=(e.target as HTMLInputElement).checked}> Ich habe die Wiedergaben und Leuchten geprüft.</label><button ?disabled=${this.busy||!this.online||!this.quickDiscard} @click=${()=>{if(this.pendingStart?.op==="scene_start"&&this.quickDiscard&&!this.busy&&this.online){this.pendingStart=undefined;this.quickRequest=undefined;this.quickScene=undefined;this.quickRefusal=undefined;this.uncertainSceneRequest=undefined;this.quickDiscard=false;this.status="Offene Anfrage verworfen; keine Leuchte verändert.";this.jump("home");void this.refresh(true);}}}>Anfrage bewusst verwerfen</button></details>`:
+        html`${this.quickRefusal?html`<article role="alert" class="scene-refusal"><h3>${this.quickRefusal.heading}</h3>${this.quickRefusal.rows.length?html`<p>Keine neue Wiedergabe gestartet. Prüfe die betroffenen Leuchten:</p><ul>${this.quickRefusal.rows.map(row=>html`<li><strong>${row.name}</strong> · ${row.phase}: ${row.reason}</li>`)}</ul>`:nothing}<p>Keine automatische Wiederholung. Prüfe Verbindung, Gerätemodus oder Wartungsstatus und aktualisiere die Übersicht, bevor du erneut einschaltest.</p><button ?disabled=${this.busy} @click=${()=>this.refresh(true)}>Gerätestatus aktualisieren</button><button @click=${()=>this.jump("devices")}>Geräteübersicht öffnen</button></article>`:nothing}
+        ${problem?html`<p role="status">${problem}</p>`:this.quickRefusal?nothing:html`<p>Bereit. Erst beim Einschalten ändert sich das Licht.</p>`}
         <button class="primary play-action" ?disabled=${!!problem} @click=${()=>this.playQuickScene()}>Lichtstimmung einschalten</button>
         <button ?disabled=${!q||!this.online||this.busy||!!this.pendingStart||!!this.pendingManual} @click=${()=>{if(q){if(q.scene.effect.kind==="mixed_static")this.jump("library");else{this.loadScene(q.scene.id);this.jump("setup");}}}}>Bearbeiten</button>`}
       <button @click=${()=>this.jump("home")}>Zurück zur Auswahl</button>

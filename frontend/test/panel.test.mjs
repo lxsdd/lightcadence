@@ -1528,7 +1528,7 @@ try {
         const other={...lamp,id:"b",name:"Reference B",entity_id:"light.b",area_id:"bedroom",area_name:"Schlafzimmer",observation:{source:"ha_cache",status:"cached_rgb",power:true,rgb:[32,64,128],brightness:102}};
         const missing={id:"t",name:"Tresen",entity_id:"light.tresen",available:true,area_id:"living",area_name:"Wohnzimmer",platform:"tuya_local"};
         const s={schema_version:1,instance_id:"focused",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a","b"],sessions:[],targets:{},library:{revision:1,zones:[{id:"zone",name:"Wohnzimmer",revision:1,devices:["a"]}],scenes:[{id:"scene",name:"Sofalicht",revision:1,zone_id:"zone",effect:{kind:"static",period_seconds:4,brightness:.5,color:[1,.5,0],width:.25},stop_policy:"restore"}],floorplans:[],calibrations:[],persistent:true,fault:false},calibration_bindings:{a:{model:"color4",firmware:"synthetic",transport:"chroma_v2"},b:{model:"color4",firmware:"synthetic",transport:"chroma_v2"}}};
-        window.focusState=s;window.focusStartUncertain=false;window.focusStopPending=false;window.focusManualResult="confirmed";window.focusCatalogMode="normal";
+        window.focusState=s;window.focusStartUncertain=false;window.focusStartRefusal=null;window.focusStopPending=false;window.focusManualResult="confirmed";window.focusCatalogMode="normal";
         el.hass={callWS:async msg=>{
           window.focusCalls.push(structuredClone(msg));
           if(msg.workspace==="simulation")throw new Error("No simulation configured");
@@ -1536,7 +1536,7 @@ try {
           if(msg.payload?.op==="manual_set"||msg.payload?.op==="manual_off"){if(window.focusManualResult==="uncertain")throw {code:"engine_error"};return {...s,manual_result:window.focusManualResult};}
           if(msg.payload?.op==="start"){const p=msg.payload;s.sessions=[{id:"editor-show",zone_id:p.zone_id,phase:"running",revision:1,generation:1,devices:p.devices,effect:p.effect}];}
           if(msg.payload?.op==="calibration_start"){const p=msg.payload;const toLinear=v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;};s.sessions=[{id:"comparison",zone_id:"Calibration comparison",phase:"running",revision:1,generation:1,devices:p.devices,effect:{kind:"static"},comparison:{reference:p.reference,targets:Object.fromEntries(Object.entries(p.targets).map(([id,t])=>[id,{red:toLinear(t.rgb[0]),green:toLinear(t.rgb[1]),blue:toLinear(t.rgb[2]),brightness:t.brightness}]))}}];s.transport_status=Object.fromEntries(p.devices.map(id=>[id,{session_id:"comparison",generation:1,outcome:"submitted_unverified"}]));}
-          if(msg.payload?.op==="scene_start"){const p=msg.payload;if(window.focusStartUncertain)throw {code:"engine_error"};const scene=s.library.scenes.find(r=>r.id===p.scene_id);s.sessions=[{id:"played",zone_id:scene.zone_id,phase:"running",revision:1,generation:1,devices:p.devices,effect:scene.effect,scene_origin:{scene_id:scene.id,scene_revision:scene.revision,scene_name:scene.name}}];}
+          if(msg.payload?.op==="scene_start"){const p=msg.payload;if(window.focusStartUncertain)throw {code:"engine_error"};if(window.focusStartRefusal==="known")throw {code:"admission_refused",message:JSON.stringify({admission_failures:[{participant:0,phase:"state_read",reason:"native_quota_rejected"}]})};if(window.focusStartRefusal==="malformed")throw {code:"admission_refused",message:JSON.stringify({admission_failures:[{participant:99,phase:"state_read",reason:"native_quota_rejected"}]})};if(window.focusStartRefusal==="conflict")throw {code:"device_conflict"};const scene=s.library.scenes.find(r=>r.id===p.scene_id);s.sessions=[{id:"played",zone_id:scene.zone_id,phase:"running",revision:1,generation:1,devices:p.devices,effect:scene.effect,scene_origin:{scene_id:scene.id,scene_revision:scene.revision,scene_name:scene.name}}];}
           if(msg.payload?.op==="stop")s.sessions=s.sessions.map(row=>row.id===msg.payload.session_id?{...row,revision:row.revision+1,phase:window.focusStopPending?"stopping":"stopped"}:row);
           return structuredClone(s);
         }};
@@ -1572,16 +1572,28 @@ try {
       await page.evaluate(()=>window.focusState.sessions=[{id:"other",zone_id:"Andere Show",phase:"running",revision:1,devices:["a"],effect:{kind:"static"}}]);
       await play.getByText("Mindestens eine Leuchte gehört bereits zu einer aktiven Wiedergabe. Beende diese zuerst.",{exact:true}).waitFor();
       assert.equal(await play.getByRole("button",{name:"Lichtstimmung einschalten"}).isDisabled(),true);
-      await page.evaluate(()=>{window.focusState.sessions=[];window.focusStartUncertain=true;});
+      await page.evaluate(()=>{window.focusState.sessions=[];window.focusStartRefusal="known";});
+      await play.getByRole("button",{name:"Lichtstimmung einschalten"}).click();
+      const refusal=play.locator(".scene-refusal");
+      await refusal.getByText("Lichtstimmung konnte nicht gestartet werden.").waitFor();
+      await refusal.getByText(/Reference A.*Quota-Überschreitung/).waitFor();
+      assert.equal(await play.getByRole("button",{name:"Gleiche Anfrage prüfen"}).count(),0);
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="scene_start").length),1);
+      await refusal.getByRole("button",{name:"Gerätestatus aktualisieren"}).click();
+      await page.evaluate(()=>window.focusStartRefusal="malformed");
       await play.getByRole("button",{name:"Lichtstimmung einschalten"}).click();
       await play.getByRole("button",{name:"Gleiche Anfrage prüfen",exact:true}).waitFor();
       await play.getByRole("button",{name:"Zurück zur Auswahl"}).click();
       await main.getByRole("button",{name:"Offene Lichtstimmungsanfrage prüfen"}).click();
-      await page.evaluate(()=>window.focusStartUncertain=false);
+      await page.evaluate(()=>window.focusStartRefusal="conflict");
+      await play.getByRole("button",{name:"Gleiche Anfrage prüfen",exact:true}).click();
+      await main.locator(".toolbar").getByText(/bereits belegt/).waitFor();
+      await play.getByRole("button",{name:"Gleiche Anfrage prüfen",exact:true}).waitFor();
+      await page.evaluate(()=>window.focusStartRefusal=null);
       await play.getByRole("button",{name:"Gleiche Anfrage prüfen",exact:true}).click();
       await main.getByRole("heading",{name:"Aktive Wiedergaben · 1",exact:true}).waitFor();
       const starts=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="scene_start").map(x=>x.payload));
-      assert.equal(starts.length,2);assert.deepEqual(starts[0],starts[1]);assert.equal(starts[0].scene_id,"scene");
+      assert.equal(starts.length,4);assert.notEqual(starts[0].request_id,starts[1].request_id);assert.deepEqual(starts[1],starts[2]);assert.deepEqual(starts[2],starts[3]);assert.equal(starts[0].scene_id,"scene");
       assert.deepEqual(starts[0].devices,["a"]);assert.equal(starts[0].library_revision,2);assert.equal(starts[0].effect,undefined);
       await page.evaluate(()=>window.focusStopPending=true);
       await main.getByRole("button",{name:"Beenden: Sofalicht",exact:true}).click();

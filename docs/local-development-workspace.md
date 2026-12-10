@@ -250,3 +250,29 @@ values. A sample is not a complete safety or physical rehearsal. The native
 HA timing path, source identity proof, fully creative timeline workflow,
 mixed ON/OFF/unchanged draft activation, and real owner acceptance remain
 separate. No private floorplan or owner scene is shipped by these changes.
+
+
+### Review II: freshness and readable primary actions
+
+R2-007: the primary HA panel coalesces known light-state updates into its existing
+catalog read (minimum two seconds), with a five-second fallback for registry
+changes, unchanged hass objects and clients without a states map. No new timer,
+LAN probe or physical command is introduced. Existing floorplan cadence and
+standalone/simulation refresh semantics are retained. The time shown is local
+receipt time, not the age of HA's underlying physical observation. The primary
+panel marks missing/stalled state replies, last-known session count, catalog
+receipt and all old values explicitly; a still-running request is not a new
+confirmed state. A pending read is not multiplied when it stalls. Reconnect
+accepts authoritative state without replaying commands. A saved-scene stop via
+existing HA lightcadence.stop_scene is only an alternative when HA can still
+reach the engine and resolves a unique session, not a guaranteed independent
+emergency path. Browser regressions exercise cached updates, disconnect, stalled
+read, reconnect and absence of commands. Native NAS load is NOT_MEASURED.
+
+R2-012: shared primary action backgrounds use a bounded darkened HA accent with
+white foreground, including the guided calibration button. A white accent is the
+brightest possible result (#666; theoretical contrast 5.74:1), with a fixed
+fallback for browsers without color-mix. Important native summary targets use
+the existing 44px minimum. Browser assertions measure the actual enabled save
+button under the two reviewed blue accents and a white accent. Full theme,
+zoom, contrast and owner visual acceptance remain separate.

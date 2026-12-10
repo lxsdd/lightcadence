@@ -13,7 +13,7 @@ import type {CandidateFile} from "./local-candidates";
 import type {Track,Timing} from "./timeline";
 import type {Plan,SpatialPath,SceneReview} from "./floorplan";
 
-type HA = { callWS<T>(message: Record<string, unknown>): Promise<T> };
+type HA = { callWS<T>(message: Record<string, unknown>): Promise<T>; states?: Readonly<Record<string,unknown>> };
 type Light = {id: string; entity_id: string; name: string; area_id: string | null; area_name?:string|null; platform?:string; available: boolean; transport?: {kind:string;interval_seconds:number;white_kelvin?:number;ct_min_kelvin?:number;ct_max_kelvin?:number}|null; observation?: {source: "ha_cache"; status: string; power: boolean | null; color_mode: string | null; rgb: number[] | null; brightness: number | null; kelvin?:number|null;hs?:number[]|null}};
 type Enrollment = {id:string;entity_id:string|null;name:string|null;status:string;shared_ha_device:boolean;observation?:Light["observation"]|null};
 type Catalog = {native_simulation?:boolean;simulation_only?:boolean;private_reference?:boolean;schema_version: 1; entries: string[]; lights: Light[]; physical_output_enabled: boolean; enrollment?:Enrollment[]; spatial_lights?:Light[]};
@@ -297,6 +297,25 @@ class LightCadencePanel extends LitElement {
   private entry?: string;
   private refreshing = false;
   private lastCatalogRefresh=0;
+  private lastStateRefresh?:number;
+  private lastStateAt="";
+  private lastCatalogAt="";
+  private catalogSignal=0;
+  private catalogAcknowledged=0;
+  private get primaryWorkspace(){return this.workspaceScope==="primary";}
+  private receiptTime(){return new Date().toLocaleTimeString("de-DE");}
+  private poll(){
+    const now=performance.now();
+    // A hung read cannot make cached state appear live indefinitely. Keep the
+    // single in-flight read; do not start parallel reads or replay commands.
+    if(this.primaryWorkspace&&this.online&&!this.busy&&this.lastStateRefresh!==undefined&&now-this.lastStateRefresh>=5000){
+      this.online=false;this.status="Keine frische Statusantwort. Der aktuelle Lichtzustand ist unbekannt.";
+    }
+    const age=now-this.lastCatalogRefresh;
+    const due=this.catalog!==undefined&&((this.floorplanOpen&&age>=2000)||
+      (this.primaryWorkspace&&(age>=5000||(age>=2000&&this.catalogSignal!==this.catalogAcknowledged))));
+    void this.refresh(due);
+  }
   private get relatedLights(){return new Set((this.snapshot?.library?.floorplans??[]).flatMap(p=>p.features.flatMap(f=>f.related_device_ids??[])));}
   private get controlLights(){const related=this.relatedLights;return (this.catalog?.lights??[]).filter(l=>!related.has(l.id));}
   private get currentSavedReview(){const r=this.savedReview,s=this.snapshot;if(!this.online||!r||!s?.library||s.library.fault||r.instance_id!==s.instance_id||r.library_revision!==s.library.revision||r.scene_id!==this.selectedScene||r.elapsed!==this.reviewElapsed||(r.path_id?(r.floorplan_id+"/"+r.path_id):"")!==this.spatialPath)return undefined;return r;}
@@ -334,7 +353,7 @@ class LightCadencePanel extends LitElement {
   }
   connectedCallback() {
     super.connectedCallback(); this.epoch++;
-    this.timer=window.setInterval(()=>{void this.refresh(this.floorplanOpen&&this.catalog!==undefined&&Date.now()-this.lastCatalogRefresh>=2000);},500);
+    this.timer=window.setInterval(()=>this.poll(),500);
     void this.refresh(true);
   }
   disconnectedCallback() {
@@ -342,7 +361,14 @@ class LightCadencePanel extends LitElement {
     super.disconnectedCallback();
   }
   updated(changed: Map<PropertyKey,unknown>) {
-    if(changed.has("hass") && !changed.get("hass") && this.hass) void this.refresh(true);
+    if(!changed.has("hass")||!this.hass)return;
+    const previous=changed.get("hass") as HA|undefined;
+    if(!previous){void this.refresh(true);return;}
+    // Only relevant HA light-state changes accelerate the existing catalog
+    // refresh. Registry additions/renames are covered by the bounded fallback.
+    if(this.primaryWorkspace&&previous.states!==this.hass.states&&
+      (this.catalog?.spatial_lights??this.catalog?.lights??[]).some(l=>previous.states?.[l.entity_id]!==this.hass?.states?.[l.entity_id]))this.catalogSignal++;
+
   }
   protected get workspaceScope():"primary"|"simulation"|undefined{return undefined;}
   private get candidateMode(){return this.catalog?.physical_output_enabled===true||this.catalog?.native_simulation===true;}
@@ -352,6 +378,7 @@ class LightCadencePanel extends LitElement {
     if((s.simulation_only===true)!==(this.catalog?.simulation_only===true)||s.schema_version!==1 || s.output_mode!==(this.catalog?.native_simulation?"simulation":physical?"physical_candidate":"preview") || s.physical_output_enabled!==physical || (this.candidateMode && (s.hardware_qualified!==false || !Array.isArray(s.enrolled_devices)))) throw new Error("incompatible engine API");
     if(this.snapshot && this.snapshot.instance_id!==s.instance_id) {if(this.chosen.length)this.selectionIssue=this.ui("Lichtsteuerung neu gestartet. Teilnehmer erneut bestätigen.","Engine restarted. Confirm selected lamps again.");this.pendingStart=undefined;this.quickRequest=undefined;this.quickScene=undefined;this.manualDiscard=false;this.nativeInspection=undefined;this.nativeFence=undefined;this.quotaReview=undefined;this.quotaMessage="";this.maintenanceCancelId=undefined;this.studioPrepared=undefined;this.studioReview=undefined;this.studioResult=undefined;this.studioHistory=undefined;}
     this.snapshot=s;
+    this.lastStateRefresh=performance.now();this.lastStateAt=this.receiptTime();
     const allowed=new Set(this.controlLights.map(l=>l.id));
     this.checkSelection();
     if(this.manualDevice&&!allowed.has(this.manualDevice))this.manualDevice="";
@@ -380,11 +407,12 @@ class LightCadencePanel extends LitElement {
     this.refreshing=true;
     try {
       if(full || !this.entry || !this.catalog) {
-        const scope=this.workspaceScope;
+        const scope=this.workspaceScope,signal=this.catalogSignal;
         const cat=await this.hass.callWS<Catalog>({type:"lightcadence/catalog",...(scope?{workspace:scope}:{})});
         if(epoch!==this.epoch) return;
         if(cat.schema_version!==1 || typeof cat.physical_output_enabled!=="boolean" || cat.entries.length!==1 || (scope==="simulation"&&(cat.native_simulation!==true||cat.simulation_only!==true||cat.physical_output_enabled)) || (scope==="primary"&&(cat.native_simulation===true||cat.simulation_only===true))) throw new Error("engine workspace unavailable");
-        this.catalog=cat; this.entry=cat.entries[0];this.lastCatalogRefresh=Date.now();
+        this.catalog=cat; this.entry=cat.entries[0];this.lastCatalogRefresh=performance.now();
+        this.lastCatalogAt=this.receiptTime();this.catalogAcknowledged=signal;
         this.checkSelection();
       }
       const state=await this.hass.callWS<Snapshot>({type:"lightcadence/state",entry_id:this.entry});
@@ -864,7 +892,7 @@ class LightCadencePanel extends LitElement {
       ${[...areas.entries()].filter(([id])=>id!==null).sort((a,b)=>a[1].name.localeCompare(b[1].name,"de")).map(([id,row])=>html`<button class="room-card" aria-pressed=${String(this.homeArea===id)} @click=${()=>this.homeArea=id}><strong>${row.name}</strong><small>${row.lamps.filter(l=>enrolled.has(l.id)).length} / ${row.lamps.length} aufgenommen</small></button>`)}</div>
       ${this.homeArea!==null?html`<h3>${selected?.name??"Leuchten"}</h3>`:nothing}
       ${shown.length?html`<div class="room-grid">${shown.map(l=>html`<article class="light-card"><strong>${l.name}</strong>
-      <small>${!l.available?"HA meldet nicht verfügbar":l.observation?.power===true?"Ein (HA-Status)":l.observation?.power===false?"Aus (HA-Status)":"Zustand nicht bestätigt"}</small>
+      <small>${this.online&&!this.busy?"":"Zuletzt bekannt: "}${!l.available?"HA meldet nicht verfügbar":l.observation?.power===true?"Ein (HA-Status)":l.observation?.power===false?"Aus (HA-Status)":"Zustand nicht bestätigt"}</small>
       ${physical&&enrolled.has(l.id)?html`<button ?disabled=${locked||!ready.has(l.id)} @click=${()=>{this.selectManual(l.id);this.jump("manual");}}>Licht einstellen</button>`:html`<small>${physical?"Noch nicht in LightCadence aufgenommen":"Keine physische Ausgabe"}</small><button @click=${()=>this.jump("devices")}>Geräteübersicht</button>`}</article>`)}</div>`:this.homeArea!==null?html`<p>Keine Leuchten in dieser Auswahl.</p>`:nothing}
       <h3>Lichtstimmungen</h3>
       ${lib?.scenes.length?html`<div class="room-grid">${lib.scenes.map(s=>{
@@ -955,7 +983,9 @@ class LightCadencePanel extends LitElement {
           ${this.renderNavigation([{id:"manual",name:"Licht steuern",info:"Farbe und Helligkeit",available:physical},{id:"library",name:"Szenen",info:"Stimmungen speichern und vergleichen",available:!!lib},{id:"setup",name:"Effekte und Shows",info:"Verläufe, Bewegung und Timeline",available:true},{id:"audio",name:"Musik",info:"Lokale Audioquelle",available:true},{id:"floorplan",name:"Grundriss",info:"Räume und Lichtwege",available:!!lib?.floorplans},{id:"calibration-title",name:"Kalibrierung",info:"Farben und Weißlicht abstimmen",available:physical&&!!lib?.calibrations&&!!this.snapshot?.calibration_bindings},{id:"devices",name:"Geräte",info:"Verfügbarkeit und Zuordnung",available:!!this.catalog},{id:"teststudio",name:"Teststudio",info:"Gezielte Vergleiche und Diagnose",available:physical&&!simulated},{id:"system",name:"System und Wartung",info:"Verbindung, Schutz und Diagnose",available:true}])}
           </nav>
         </section>
-        <div class="session-bar" aria-label="Aktive Wiedergabe"><strong>${active.length} aktive Wiedergaben</strong>
+        <div class="session-bar" aria-label="Aktive Wiedergabe"><strong>${this.primaryWorkspace&&!this.online?"Aktueller Wiedergabestatus unbekannt":this.primaryWorkspace&&this.busy?"Anfrage läuft – letzter gemeldeter Stand":active.length+" aktive Wiedergaben"}</strong>
+          ${this.primaryWorkspace&&(!this.online||this.busy)?html`<p class="freshness" role="status">${this.snapshot?"Zuletzt gemeldet: "+active.length+" aktive Wiedergaben · Engine-Antwort "+this.lastStateAt:"Noch keine Engine-Antwort erhalten."} ${this.catalog?"HA-Katalog zuletzt empfangen: "+this.lastCatalogAt+".":""} ${!this.online?"Alle angezeigten Leuchten-, Sitzungs- und Wiederherstellungsdaten sind zuletzt bekannte Werte, keine aktuelle Bestätigung. Aktualisieren oder bei ausbleibender Antwort die Seite neu öffnen.":"Bis zur Antwort ist die neue Aktion nicht bestätigt."}</p>`:nothing}
+          ${this.primaryWorkspace&&!this.online&&active.some(row=>row.scene_origin?.scene_id)?html`<details class="freshness"><summary>Alternativer Stoppweg für gespeicherte Lichtstimmungen</summary><p>Nur wenn Home Assistant die lokale Engine noch erreicht: In den HA-Entwicklerwerkzeugen die Aktion <code>lightcadence.stop_scene</code> mit der passenden <code>scene_id</code> ausführen. Die Aktion prüft die aktuelle eindeutige Sitzung. Kein garantierter Stopp bei gemeinsamem Verbindungsausfall; danach Zustand erneut prüfen.</p>${active.filter(row=>row.scene_origin?.scene_id&&active.filter(other=>other.scene_origin?.scene_id===row.scene_origin?.scene_id).length===1).map(row=>html`<p>${row.scene_origin!.scene_name}: <code>${row.scene_origin!.scene_id}</code></p>`)}</details>`:nothing}
           ${this.focused&&this.pendingStart?.request_id===this.quickRequest&&this.quickRequest?html`<button @click=${()=>this.jump("play")}>Offene Lichtstimmungsanfrage prüfen</button>`:nothing}
           ${this.focused&&this.pendingManual?html`<button @click=${()=>this.jump("manual")}>Offene Lichtänderung prüfen</button>`:nothing}
           ${this.focused&&active.length?html`<button @click=${()=>this.jump("running")}>Wiedergaben verwalten</button>`:nothing}
@@ -965,7 +995,7 @@ class LightCadencePanel extends LitElement {
         </div>
         <div class="toolbar" id="system" tabindex="-1"><p role="status" aria-live="polite">${this.focused&&this.status==="Connecting to local engine…"?"Verbindung zur lokalen Lichtsteuerung wird aufgebaut …":this.status}</p><button @click=${()=>this.refresh(true)} ?disabled=${this.busy}>${this.ui("Aktualisieren","Refresh")}</button></div>
         <details id="devices" tabindex="-1" ?hidden=${!this.visible("devices")}><summary>Gerätekatalog · alle registrierten Leuchten</summary>
-          <p>HA-Status ist keine Live-Erreichbarkeitsprüfung. Nicht aufgenommene Geräte bleiben sichtbar und beeinträchtigen andere Funktionen nicht.</p>
+          <p>${this.primaryWorkspace&&this.lastCatalogAt?"HA-Katalog empfangen um "+this.lastCatalogAt+". ":""}${this.primaryWorkspace&&(!this.online||this.busy)?"Zuletzt bekannter Katalog. ":""}HA-Status ist keine Live-Erreichbarkeitsprüfung. Nicht aufgenommene Geräte bleiben sichtbar und beeinträchtigen andere Funktionen nicht.</p>
           ${(this.catalog?.spatial_lights??this.catalog?.lights??[]).map(l=>html`<article><h3>${l.name}</h3><p>${this.relatedLights.has(l.id)?"Zugeordnetes Teilgerät":this.snapshot?.enrolled_devices?.includes(l.id)?"Für LightCadence konfiguriert":"Noch kein lokaler Ausgabepfad konfiguriert"} · ${l.available?"HA meldet verfügbar":"HA meldet nicht verfügbar"}</p><details><summary>Technische Details</summary><p>${l.entity_id} · ${l.platform??"HA-Integration unbekannt"} · ${observationLabel(l)}</p>${!this.snapshot?.enrolled_devices?.includes(l.id)&&["tuya","localtuya","tuya_local"].includes(l.platform??"")?html`<p>Tuya: Der lokale Treiber ist vorhanden. Für diese Leuchte fehlt noch ein geprüftes lokales Geräteprofil. HA-Verfügbarkeit allein bestätigt keine kompatible LAN-Version, Datenpunkte oder Wiederherstellung. Einrichtung erfolgt separat lokal; keine Zugangsdaten im Panel eingeben.</p>`:nothing}</details></article>`)}
         </details>
         ${physical&&!simulated&&this.visible("teststudio")?this.renderStudio():nothing}

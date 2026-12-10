@@ -1848,7 +1848,24 @@ try {
       const reviewed=await page.evaluate(()=>window.designCalls.at(-1).value.scenes[0]);
       assert.deepEqual(reviewed.original,{"light-1":null,"light-2":null,"light-3":null,"light-4":null});
       assert.deepEqual(reviewed.targets,{"light-1":{state:"on",color_mode:"rgb",brightness:89,rgb_color:[208,128,64]},"light-2":{state:"on",color_mode:"color_temp",brightness:128,color_temp_kelvin:3000},"light-3":{state:"off"},"light-4":null});
-      await designer.getByRole("button",{name:"Entwurf speichern",exact:true}).click();
+      // Measure the actual enabled production button, not CSS literals.
+      const save=designer.getByRole("button",{name:"Entwurf speichern",exact:true});
+      assert.equal(await save.isEnabled(),true);
+      for(const accent of ["#03a9f4","#5b9ef5","#ffffff"]){
+        const ratio=await save.evaluate((button,accent)=>{
+          const host=button.getRootNode().host;
+          host.style.setProperty("--primary-color",accent);
+          const css=getComputedStyle(button),canvas=document.createElement("canvas");
+          canvas.width=canvas.height=1;
+          const ctx=canvas.getContext("2d",{willReadFrequently:true});
+          const lum=color=>{ctx.clearRect(0,0,1,1);ctx.fillStyle=color;ctx.fillRect(0,0,1,1);const rgb=[...ctx.getImageData(0,0,1,1).data].slice(0,3).map(v=>{const x=v/255;return x<=.04045?x/12.92:((x+.055)/1.055)**2.4;});return .2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2];};
+          const values=[lum(css.color),lum(css.backgroundColor)].sort((a,b)=>b-a);
+          host.style.removeProperty("--primary-color");
+          return (values[0]+.05)/(values[1]+.05);
+        },accent);
+        assert.ok(ratio>=4.5,"Primary action contrast "+accent+": "+ratio);
+      }
+      await save.click();
       await designer.getByText("Entwurf lokal gespeichert.",{exact:true}).waitFor();
       assert.equal(await designer.getByRole("button",{name:"Entwurf speichern",exact:true}).isDisabled(),true);
       assert.deepEqual(await page.evaluate(()=>window.designCalls.map(p=>p.op)),["scene_draft_create","scene_draft_review","library_save"]);
@@ -1860,6 +1877,55 @@ try {
       assert.equal(await page.evaluate(()=>window.designCalls.length),3);
       await page.close();
     }
+  });
+
+  await test("primary cached catalog freshness, connection loss and recovery never dispatch commands",async()=>{
+    const page=await browser.newPage({viewport:{width:390,height:844}});
+    await page.goto(origin);
+    await page.evaluate(async()=>{
+      await customElements.whenDefined("lightcadence-ha-panel");
+      document.querySelector("lightcadence-panel")?.remove();
+      const p=document.createElement("lightcadence-ha-panel");
+      const f=window.fresh={calls:[],offline:false,stall:false,release:null,lamps:[{id:"a",name:"Lampe A",entity_id:"light.a",available:true,area_id:null,observation:{source:"ha_cache",status:"cached_rgb",power:true,color_mode:"rgb",rgb:[255,0,0],brightness:100}}],sessions:[{id:"session",zone_id:"zone",phase:"running",revision:1,devices:["a"],effect:{kind:"static"},scene_origin:{scene_id:"saved-scene",scene_revision:1,scene_name:"Abendshow"}}]};
+      const callWS=async msg=>{
+        f.calls.push(structuredClone(msg));
+        if(msg.payload)throw new Error("Unexpected command");
+        if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["primary"],physical_output_enabled:true,lights:structuredClone(f.lamps)};
+        if(f.offline)throw new Error("State unavailable");
+        if(f.stall)await new Promise(resolve=>f.release=resolve);
+        return {schema_version:1,instance_id:"fresh-instance",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a"],sessions:structuredClone(f.sessions),targets:{},library:{revision:1,zones:[],scenes:[],persistent:true,fault:false}};
+      };
+      f.change=()=>p.hass={callWS,states:{"light.a":{state:f.lamps[0].available?"on":"unavailable"}}};
+      f.change();document.body.append(p);
+    });
+    const main=page.locator("lightcadence-ha-panel");
+    await main.getByText("Verbunden",{exact:true}).waitFor();
+    await main.getByRole("button",{name:/Alle Leuchten/}).click();
+    await main.getByText("Lampe A",{exact:true}).waitFor();
+    await page.evaluate(()=>{window.fresh.lamps[0].name="Aktualisierte Lampe";window.fresh.lamps[0].available=false;window.fresh.change();});
+    await main.getByText("Aktualisierte Lampe",{exact:true}).waitFor({timeout:8000});
+    await main.getByText("HA meldet nicht verfügbar",{exact:true}).waitFor();
+    await page.evaluate(()=>window.fresh.offline=true);
+    await main.getByText("Nicht verbunden",{exact:true}).waitFor();
+    await main.getByText("Aktueller Wiedergabestatus unbekannt",{exact:true}).waitFor();
+    await main.getByText(/Zuletzt gemeldet: 1 aktive Wiedergaben/).waitFor();
+    await main.getByText("Zuletzt bekannt: HA meldet nicht verfügbar",{exact:true}).waitFor();
+    assert.equal(await main.getByRole("button",{name:"Beenden: Abendshow",exact:true}).isDisabled(),true);
+    await main.getByText("Alternativer Stoppweg für gespeicherte Lichtstimmungen",{exact:true}).click();
+    await main.getByText("lightcadence.stop_scene",{exact:true}).waitFor();
+    await page.evaluate(()=>{window.fresh.offline=false;window.fresh.sessions=[];});
+    await main.getByText("Verbunden",{exact:true}).waitFor();
+    await main.getByText("0 aktive Wiedergaben",{exact:true}).waitFor();
+    await page.evaluate(()=>window.fresh.stall=true);
+    await page.waitForFunction(()=>typeof window.fresh.release==="function");
+    await main.getByText("Nicht verbunden",{exact:true}).waitFor({timeout:8000});
+    const count=await page.evaluate(()=>window.fresh.calls.filter(x=>x.type==="lightcadence/state").length);
+    await page.waitForTimeout(1100);
+    assert.equal(await page.evaluate(()=>window.fresh.calls.filter(x=>x.type==="lightcadence/state").length),count);
+    await page.evaluate(()=>{window.fresh.stall=false;window.fresh.release();});
+    await main.getByText("Verbunden",{exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>window.fresh.calls.filter(x=>x.payload).length),0);
+    await page.close();
   });
 
   await test("native workspaces have immutable separate catalogs and no fallback",async()=>{

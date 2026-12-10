@@ -108,7 +108,12 @@ export const workspaceStyles=css`
     border:1px solid var(--divider-color,#657080);background:var(--secondary-background-color,#303948);
     color:inherit;border-radius:8px;cursor:pointer;font:inherit;white-space:normal;
   }
-  button.primary{margin-top:12px;background:var(--primary-color,#237db8);color:var(--text-primary-color,white)}
+  /* Darken the HA accent as a pair with white foreground. Even a white
+     accent yields #666 (5.74:1); don't combine arbitrary independent theme
+     foreground/background variables for the primary action. */
+  button.primary{margin-top:12px;background:#17486b;background:color-mix(in srgb,var(--primary-color,#237db8) 40%,#000);color:#fff}
+  summary{min-block-size:44px;align-content:center;cursor:pointer}
+  .freshness{flex:1 1 100%;margin:0;min-inline-size:0;overflow-wrap:anywhere}
   button:disabled{opacity:.5;cursor:not-allowed}
   button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--primary-color,#48a9e8);outline-offset:2px}
   .timeline-controls{display:flex;flex-wrap:wrap;align-items:end;gap:8px;margin-block:8px}

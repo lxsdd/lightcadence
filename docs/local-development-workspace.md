@@ -170,3 +170,40 @@ explicitly excludes OFF and unchanged targets; it is not a full scene launch.
 Browser regressions at desktop and mobile widths check four distinct target
 semantics, undo/redo, reviewed exact values, inactive save and stale revision
 fence; no physical operation or visual owner acceptance is implied.
+
+
+### Independent Review II: P0 participant and partial-comparison fences
+
+Review pin CHAT 1c5246403ae212681fceb23137479e0648f2ad06; separate
+AGENT 31632e68cdb6c42c94de6227749ab94c16d4e4b8. R2-001/002/003
+are addressed in the existing primary and shared editor paths. Pending manual
+writes (including an unconfirmed readback response) remain attached to their
+request and instance. New editor starts that intersect that device are refused;
+other existing conservative start gates remain. No replay across an instance
+change. Explicit same-request retry, stop and recovery remain available where
+the authoritative current instance and operation permit; manual discard is
+an explicit visual-check decision in the primary panel. No persistence of
+browser pending request state across a new browser instance is asserted.
+Ordered intended participants are retained through catalog updates. Missing
+or rebound IDs invalidate preparation until the user expressly confirms the
+current selection; unavailable lamps block start, never silently shrink it.
+Engine instance changes also invalidate a prepared editor selection. Saved
+scene starts retain their existing library and server membership fences.
+The guided pair assistant uses the original session reference and union of
+owned and detached participants. Partial takeover prevents further pair
+apply/record and guided active-profile changes; local stop uses the remaining
+session ID and current revision, including STOPPING retry. Recovery and
+instance fences remain; no changes to the raw expert/API profile exception.
+R2-008: an empty default new guided profile cannot activate; meaningful partial
+anchors, explicit non-default minimum/exclusions, and loaded profiles remain
+possible. R2-009: guided author selection uses the existing primary light
+filter; full catalog remains for imported binding review. Stale choices can
+be cleared explicitly. No guessed identities, transport changes, new store,
+automatic starts or real hardware access. Browser and native synthetic engine
+regression additions cover retained participants, missing/rebound identity,
+uncertain manual state, engine restart, both partial pair takeovers, pending
+stop, restore only retained ownership, and alias exclusion. These are source
+changes and proposed regressions; exact recipient CI and independent review
+of this new delta must be evaluated separately. Actual physical and visual
+acceptance remains open. R2-004/005/006 and the remaining product/operations
+findings are not addressed by this block.

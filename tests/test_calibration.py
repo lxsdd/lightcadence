@@ -299,6 +299,44 @@ class WhiteSceneTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ComparisonTransportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_partial_pair_keeps_original_identity_and_restores_only_owned_lamp(self):
+        for detached in ("a", "b"):
+            with self.subTest(detached=detached):
+                auth=Authority()
+                profiles=[ChromaProfile(d,d,"synthetic","test","127.0.0.1",0,port)
+                          for d,port in (("a",10001),("b",10002))]
+                runtime=PhysicalRuntime(profiles,auth,enabled=True,transport_factory=lambda p,c:Adapter(p))
+                try:
+                    raw={"rgb":[255,100,0],"brightness":.5}
+                    first=(await runtime.command(dict(op="calibration_start",request_id="pair",
+                        devices=["a","b"],reference="a",targets={"a":raw,"b":raw})))["sessions"][0]
+                    await runtime.physical.output.drain()
+                    auth.simulate_changed_output("a","b")
+                    result=await runtime.command(dict(op="manual_off",request_id="takeover",device_id=detached))
+                    self.assertEqual(result["manual_result"],"confirmed")
+                    remaining="b" if detached=="a" else "a"
+                    current=next(s for s in result["sessions"] if s["id"]==first["id"])
+                    self.assertEqual(current["phase"],"running")
+                    self.assertEqual(tuple(current["devices"]),(remaining,))
+                    self.assertEqual(tuple(current["detached"]),(detached,))
+                    self.assertEqual(current["comparison"]["reference"],"a")
+                    self.assertEqual(set(current["comparison"]["targets"]),{remaining})
+                    self.assertIsNone(runtime.manager.owner(detached))
+                    manual=auth.states[detached]
+                    self.assertFalse(manual.power)
+                    with self.assertRaises(ValueError):
+                        await runtime.command(dict(op="calibration_adjust",session_id=first["id"],
+                            revision=current["revision"],targets={"a":raw,"b":raw}))
+                    auth.writes.clear()
+                    result=await runtime.command(dict(op="stop",session_id=first["id"],revision=current["revision"]))
+                    stopped=next(s for s in result["sessions"] if s["id"]==first["id"])
+                    self.assertEqual(stopped["phase"],"stopped")
+                    self.assertEqual(auth.states[detached],manual)
+                    self.assertEqual(auth.states[remaining],ORIGINAL)
+                    self.assertEqual(auth.writes,[(remaining,ORIGINAL)])
+                finally:
+                    await runtime.close()
+
     async def test_comparison_generation_status_never_claims_optical_confirmation(self):
         class SwitchableAdapter(Adapter):
             def __init__(self,p):

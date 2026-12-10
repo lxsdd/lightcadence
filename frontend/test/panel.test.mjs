@@ -1528,12 +1528,13 @@ try {
         const other={...lamp,id:"b",name:"Reference B",entity_id:"light.b",area_id:"bedroom",area_name:"Schlafzimmer",observation:{source:"ha_cache",status:"cached_rgb",power:true,rgb:[32,64,128],brightness:102}};
         const missing={id:"t",name:"Tresen",entity_id:"light.tresen",available:true,area_id:"living",area_name:"Wohnzimmer",platform:"tuya_local"};
         const s={schema_version:1,instance_id:"focused",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a","b"],sessions:[],targets:{},library:{revision:1,zones:[{id:"zone",name:"Wohnzimmer",revision:1,devices:["a"]}],scenes:[{id:"scene",name:"Sofalicht",revision:1,zone_id:"zone",effect:{kind:"static",period_seconds:4,brightness:.5,color:[1,.5,0],width:.25},stop_policy:"restore"}],floorplans:[],calibrations:[],persistent:true,fault:false},calibration_bindings:{a:{model:"color4",firmware:"synthetic",transport:"chroma_v2"},b:{model:"color4",firmware:"synthetic",transport:"chroma_v2"}}};
-        window.focusState=s;window.focusStartUncertain=false;window.focusStopPending=false;window.focusManualResult="confirmed";
+        window.focusState=s;window.focusStartUncertain=false;window.focusStopPending=false;window.focusManualResult="confirmed";window.focusCatalogMode="normal";
         el.hass={callWS:async msg=>{
           window.focusCalls.push(structuredClone(msg));
           if(msg.workspace==="simulation")throw new Error("No simulation configured");
-          if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["primary"],physical_output_enabled:true,lights:[lamp,other],spatial_lights:[lamp,other,missing]};
-          if(msg.payload?.op==="manual_set"){if(window.focusManualResult==="uncertain")throw {code:"engine_error"};return {...s,manual_result:window.focusManualResult};}
+          if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["primary"],physical_output_enabled:true,lights:window.focusCatalogMode==="missing"?[lamp]:window.focusCatalogMode==="rebound"?[lamp,{...other,entity_id:"light.b_rebound"}]:[lamp,other],spatial_lights:[lamp,other,missing]};
+          if(msg.payload?.op==="manual_set"||msg.payload?.op==="manual_off"){if(window.focusManualResult==="uncertain")throw {code:"engine_error"};return {...s,manual_result:window.focusManualResult};}
+          if(msg.payload?.op==="start"){const p=msg.payload;s.sessions=[{id:"editor-show",zone_id:p.zone_id,phase:"running",revision:1,generation:1,devices:p.devices,effect:p.effect}];}
           if(msg.payload?.op==="calibration_start"){const p=msg.payload;const toLinear=v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;};s.sessions=[{id:"comparison",zone_id:"Calibration comparison",phase:"running",revision:1,generation:1,devices:p.devices,effect:{kind:"static"},comparison:{reference:p.reference,targets:Object.fromEntries(Object.entries(p.targets).map(([id,t])=>[id,{red:toLinear(t.rgb[0]),green:toLinear(t.rgb[1]),blue:toLinear(t.rgb[2]),brightness:t.brightness}]))}}];s.transport_status=Object.fromEntries(p.devices.map(id=>[id,{session_id:"comparison",generation:1,outcome:"submitted_unverified"}]));}
           if(msg.payload?.op==="scene_start"){const p=msg.payload;if(window.focusStartUncertain)throw {code:"engine_error"};const scene=s.library.scenes.find(r=>r.id===p.scene_id);s.sessions=[{id:"played",zone_id:scene.zone_id,phase:"running",revision:1,generation:1,devices:p.devices,effect:scene.effect,scene_origin:{scene_id:scene.id,scene_revision:scene.revision,scene_name:scene.name}}];}
           if(msg.payload?.op==="stop")s.sessions=s.sessions.map(row=>row.id===msg.payload.session_id?{...row,revision:row.revision+1,phase:window.focusStopPending?"stopping":"stopped"}:row);
@@ -1610,7 +1611,33 @@ try {
       await page.evaluate(()=>window.focusManualResult="unconfirmed");
       await main.getByRole("button",{name:"Weißlicht anwenden"}).click();
       await main.getByRole("status").filter({hasText:"Gerätezustand nicht bestätigt. Prüfe die Leuchte vor einer neuen Änderung."}).waitFor();
-      await page.evaluate(()=>window.focusManualResult="uncertain");
+      // Even a delivered but unconfirmed write must not permit an overlapping show.
+      const editor=main.locator("section[aria-labelledby=setup]");
+      await nav.getByRole("button",{name:"Effekte und Shows",exact:false}).click();
+      await editor.getByLabel("Gruppenname",{exact:true}).fill("Geplante Show");
+      await editor.locator("label.lamp").filter({hasText:"Reference A"}).getByRole("checkbox").check();
+      await editor.locator("label.lamp").filter({hasText:"Reference B"}).getByRole("checkbox").check();
+      assert.equal(await editor.getByRole("button",{name:"Lichtshow starten",exact:true}).isDisabled(),true);
+      await editor.getByText("Offene Lichtänderung zuerst prüfen.",{exact:true}).waitFor();
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="start").length),0);
+      await page.evaluate(()=>window.focusCatalogMode="missing");
+      await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
+      await editor.getByText("Teilnehmer fehlen oder ihre Zuordnung hat sich geändert. Auswahl ausdrücklich prüfen und bestätigen.",{exact:true}).waitFor();
+      assert.equal(await editor.getByRole("button",{name:"Lichtshow starten",exact:true}).isDisabled(),true);
+      await editor.getByRole("button",{name:"Aus Auswahl entfernen: b",exact:true}).click();
+      await editor.getByRole("button",{name:"Aktuelle Teilnehmer ausdrücklich bestätigen",exact:true}).click();
+      assert.equal(await editor.getByRole("button",{name:"Lichtshow starten",exact:true}).isDisabled(),true);
+      await main.getByRole("button",{name:"Offene Lichtänderung prüfen",exact:true}).click();
+      await main.getByText("Offene Anfrage verwerfen",{exact:true}).click();
+      await main.getByLabel("Ich habe die betroffene Leuchte geprüft.",{exact:true}).check();
+      await main.getByRole("button",{name:"Anfrage bewusst verwerfen",exact:true}).click();
+      await nav.getByRole("button",{name:"Effekte und Shows",exact:false}).click();
+      await editor.getByRole("button",{name:"Lichtshow starten",exact:true}).click();
+      await main.getByRole("button",{name:"Beenden: Geplante Show",exact:true}).click();
+      assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="start").map(x=>x.payload.devices)),[["a"]]);
+      await page.evaluate(()=>{window.focusCatalogMode="normal";window.focusManualResult="uncertain";});
+      await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
+      await nav.getByRole("button",{name:"Licht steuern",exact:false}).click();
       await main.getByRole("button",{name:"Weißlicht anwenden"}).click();
       await main.getByRole("button",{name:"Gleiche Lichtänderung prüfen",exact:true}).waitFor();
       await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
@@ -1630,20 +1657,32 @@ try {
       await main.getByText("Wähle zwei Leuchten aus.",{exact:true}).waitFor();
       const cal=main.locator("lightcadence-calibration");
       await cal.getByLabel("Vergleichsleuchte",{exact:true}).selectOption("b");
+      assert.equal(await cal.getByRole("button",{name:"Kalibrierungsprofil speichern / aktivieren"}).isDisabled(),true);
       await cal.getByRole("button",{name:"Warmes Licht",exact:true}).click();
       await cal.getByText("Vorbereitet: Warmes Licht.",{exact:false}).waitFor();
-      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),8);
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),10);
       assert.equal(await cal.getByRole("button",{name:"Farbpunkt festhalten"}).isDisabled(),true);
       await cal.getByRole("button",{name:"Vergleich starten",exact:true}).click();
       await cal.getByText("Ausgabe gesendet – beide Leuchten visuell prüfen, erst dann Messpunkt festhalten.",{exact:true}).waitFor();
       assert.equal(await cal.getByRole("button",{name:"Helligkeitspunkt festhalten"}).isDisabled(),true);
       await cal.getByRole("button",{name:"Farbpunkt festhalten"}).click();
       assert.equal(await cal.getByRole("button",{name:"Kalibrierungsprofil speichern / aktivieren"}).isDisabled(),true);
+      // Simulate the original snapshot after a cooperating manual takeover.
+      await page.evaluate(()=>{const row=window.focusState.sessions.find(s=>s.id==="comparison");const detached=window.innerWidth<500?"a":"b";row.devices=row.devices.filter(d=>d!==detached);row.detached=[detached];row.revision++;delete row.comparison.targets[detached];});
+      await cal.getByText("Eine Leuchte wurde manuell übernommen.",{exact:false}).waitFor();
+      assert.equal(await cal.getByRole("button",{name:"Vergleich starten",exact:true}).isDisabled(),true);
+      assert.equal(await cal.getByRole("button",{name:"Farbpunkt festhalten"}).isDisabled(),true);
+      assert.equal(await cal.getByRole("button",{name:"Kalibrierungsprofil speichern / aktivieren"}).isDisabled(),true);
+      await page.evaluate(()=>window.focusStopPending=true);
       await cal.getByRole("button",{name:"Vergleich beenden und Licht wiederherstellen"}).click();
+      await cal.getByRole("button",{name:"Wiederherstellung erneut prüfen"}).waitFor();
+      assert.equal(await cal.getByRole("button",{name:"Kalibrierungsprofil speichern / aktivieren"}).isDisabled(),true);
+      await page.evaluate(()=>window.focusStopPending=false);
+      await cal.getByRole("button",{name:"Wiederherstellung erneut prüfen"}).click();
       await cal.getByRole("button",{name:"Vergleich starten",exact:true}).waitFor();
       assert.equal(await cal.getByLabel("Vergleichsleuchte",{exact:true}).isDisabled(),true);
       assert.equal(await cal.getByRole("button",{name:"Kalibrierungsprofil speichern / aktivieren"}).isDisabled(),false);
-      assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-2).map(x=>x.payload.op)),["calibration_start","stop"]);
+      assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-2).map(x=>x.payload.op)),["stop","stop"]);
       assert.equal(await main.locator("section[aria-labelledby=manual]").isVisible(),false);
       await nav.getByRole("button",{name:"Grundriss",exact:false}).click();
       assert.equal(await page.evaluate(()=>window.focusCalls.some(x=>x.workspace==="simulation")),false);
@@ -1652,7 +1691,41 @@ try {
       assert.equal(await main.locator("section[aria-labelledby=manual]").isVisible(),false);
       await main.getByRole("button",{name:"Zurück zum Grundriss"}).click();
       assert.equal(await main.locator("#simulation").isVisible(),false);
-      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),10);
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),13);
+      await nav.getByRole("button",{name:"Effekte und Shows",exact:false}).click();
+      await editor.getByLabel("Gruppenname",{exact:true}).fill("Identitätsprüfung");
+      await editor.locator("label.lamp").filter({hasText:"Reference A"}).getByRole("checkbox").check();
+      await editor.locator("label.lamp").filter({hasText:"Reference B"}).getByRole("checkbox").check();
+      await page.evaluate(()=>window.focusCatalogMode="rebound");
+      await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
+      await editor.getByText("Teilnehmer fehlen oder ihre Zuordnung hat sich geändert. Auswahl ausdrücklich prüfen und bestätigen.",{exact:true}).waitFor();
+      assert.equal(await editor.getByRole("button",{name:"Lichtshow starten",exact:true}).isDisabled(),true);
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="start").length),1);
+      await page.evaluate(()=>window.focusCatalogMode="normal");
+      await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
+      await editor.getByText("light.b · Available",{exact:false}).waitFor();
+      await editor.getByRole("button",{name:"Aktuelle Teilnehmer ausdrücklich bestätigen",exact:true}).click();
+      await nav.getByRole("button",{name:"Licht steuern",exact:false}).click();
+      await page.evaluate(()=>window.focusManualResult="uncertain");
+      await main.getByRole("button",{name:"Ausschalten",exact:true}).click();
+      await main.getByRole("button",{name:"Gleiche Lichtänderung prüfen",exact:true}).waitFor();
+      await page.evaluate(()=>{window.focusState.instance_id="new-engine";window.focusState.sessions=[];window.focusState.recovery_required=[];});
+      await main.getByText("Die Anfrage gehört zu einer früheren Engine.",{exact:false}).waitFor();
+      assert.equal(await main.getByRole("button",{name:"Gleiche Lichtänderung prüfen",exact:true}).isDisabled(),true);
+      await nav.getByRole("button",{name:"Effekte und Shows",exact:false}).click();
+      assert.equal(await editor.getByRole("button",{name:"Lichtshow starten",exact:true}).isDisabled(),true);
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="start").length),1);
+      await main.getByRole("button",{name:"Offene Lichtänderung prüfen",exact:true}).click();
+      await main.getByText("Offene Anfrage verwerfen",{exact:true}).click();
+      await main.getByLabel("Ich habe die betroffene Leuchte geprüft.",{exact:true}).check();
+      await main.getByRole("button",{name:"Anfrage bewusst verwerfen",exact:true}).click();
+      await nav.getByRole("button",{name:"Effekte und Shows",exact:false}).click();
+      assert.equal(await editor.getByRole("button",{name:"Lichtshow starten",exact:true}).isDisabled(),true);
+      await editor.getByRole("button",{name:"Aktuelle Teilnehmer ausdrücklich bestätigen",exact:true}).click();
+      await editor.getByRole("button",{name:"Lichtshow starten",exact:true}).click();
+      await main.getByRole("button",{name:"Beenden: Identitätsprüfung",exact:true}).click();
+      assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="start").map(x=>x.payload.devices)),[["a"],["a","b"]]);
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="manual_off").length),1);
       await page.close();
     }
   });
@@ -1665,9 +1738,9 @@ try {
         document.querySelector("lightcadence-panel")?.remove();
         window.designCalls=[];
         const panel=document.createElement("lightcadence-ha-panel");
-        const lights=["a","b","c","d"].map(id=>({id,entity_id:"light."+id,name:"Lamp "+id,available:true,area_id:null}));
+        const lights=["a","b","c","d","alias"].map(id=>({id,entity_id:"light."+id,name:"Lamp "+id,available:true,area_id:null}));
         const state={schema_version:1,instance_id:"designer",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a","b","c"],sessions:[],targets:{},
-          library:{revision:1,zones:[],scenes:[],scene_drafts:[],floorplans:[],persistent:true,fault:false}};
+          library:{revision:1,zones:[],scenes:[],scene_drafts:[],floorplans:[{id:"floor",name:"Synthetic floor",revision:1,width:10,height:8,features:[{id:"lamp-a",kind:"lamp",name:"Placed A",points:[[2,2]],device_id:"a",zone_id:null,related_device_ids:["alias"]}]}],persistent:true,fault:false}};
         window.designState=state;
         panel.hass={callWS:async msg=>{
           if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["primary"],physical_output_enabled:true,lights:lights.slice(0,3),spatial_lights:lights};
@@ -1694,6 +1767,7 @@ try {
       await main.getByRole("button",{name:"Lichtstimmung gestalten",exact:true}).click();
       const designer=main.locator("lightcadence-scene-drafts").getByRole("region",{name:"Lichtstimmung gestalten"});
       await designer.getByLabel("Name der neuen Lichtstimmung",{exact:true}).fill("Abendlicht");
+      assert.equal(await designer.getByLabel("Leuchte auswählen: Lamp alias",{exact:true}).count(),0);
       for(const id of ["a","b","c","d"])await designer.getByLabel("Leuchte auswählen: Lamp "+id,{exact:true}).check();
       await designer.getByText("· noch nicht eingerichtet",{exact:true}).waitFor();
       assert.equal(await page.evaluate(()=>window.designCalls.length),0);

@@ -69,10 +69,10 @@ export class LightCadenceSceneDrafts extends LitElement{
     .designer-options label{border:1px solid var(--divider-color,#596273);border-radius:8px;padding:10px;overflow-wrap:anywhere}
     .designer-options label input{margin-inline-end:6px}
   `];
-  static properties={library:{attribute:false},lights:{attribute:false},enrolled:{attribute:false},instanceId:{type:String},physical:{type:Boolean},privateReference:{type:Boolean},disabled:{type:Boolean},guided:{type:Boolean},
+  static properties={library:{attribute:false},lights:{attribute:false},authorLights:{attribute:false},enrolled:{attribute:false},instanceId:{type:String},physical:{type:Boolean},privateReference:{type:Boolean},disabled:{type:Boolean},guided:{type:Boolean},
     draft:{state:true},selectedId:{state:true},sceneKey:{state:true},baseRevision:{state:true},baseInstance:{state:true},
     dirty:{state:true},importName:{state:true},sourceText:{state:true},message:{state:true},review:{state:true},deviceFilter:{state:true},authorName:{state:true},authorSelection:{state:true},bulkSelection:{state:true},bulkSource:{state:true}};
-  declare library?:Library;declare lights:Light[];declare enrolled:string[];declare instanceId:string;declare physical:boolean;declare privateReference:boolean;declare disabled:boolean;declare guided:boolean;
+  declare library?:Library;declare lights:Light[];declare authorLights?:Light[];declare enrolled:string[];declare instanceId:string;declare physical:boolean;declare privateReference:boolean;declare disabled:boolean;declare guided:boolean;
   declare draft?:DraftValue;declare selectedId:string;declare sceneKey:string;declare baseRevision:number;declare baseInstance:string;
   declare dirty:boolean;declare importName:string;declare sourceText:string;declare message:string;declare review?:DraftReview;
   declare deviceFilter:string;
@@ -112,12 +112,13 @@ export class LightCadenceSceneDrafts extends LitElement{
     catch{if(seq===this.fileGeneration)this.message="Cannot read local source file.";}
   }
   private emit(command:SceneDraftCommand){this.dispatchEvent(new CustomEvent("scene-draft-command",{detail:command,bubbles:true,composed:true}));}
+  private get authorCandidates(){return this.guided?(this.authorLights??[]):this.lights;}
   private get authorValid(){
     return !this.disabled&&!this.dirty&&!!this.library&&!this.library.fault&&!!this.authorName.trim()&&
-      !!this.authorSelection.length&&this.authorSelection.every(b=>this.lights.some(l=>l.id===b.id&&l.entity_id===b.entity_id));
+      !!this.authorSelection.length&&this.authorSelection.every(b=>this.authorCandidates.some(l=>l.id===b.id&&l.entity_id===b.entity_id));
   }
   private selectAuthor(light:Light,checked:boolean){
-    if(this.disabled||this.dirty)return;
+    if(this.disabled||this.dirty||checked&&!this.authorCandidates.some(l=>l.id===light.id&&l.entity_id===light.entity_id))return;
     this.authorSelection=this.authorSelection.filter(b=>b.id!==light.id);
     if(checked)this.authorSelection=[...this.authorSelection,{id:light.id,entity_id:light.entity_id}];
   }
@@ -322,8 +323,8 @@ export class LightCadenceSceneDrafts extends LitElement{
       <label>Gespeicherter Entwurf<select aria-label="Gespeicherter Entwurf" .value=${this.selectedId} ?disabled=${this.disabled||this.dirty} @change=${(e:Event)=>this.load((e.target as HTMLSelectElement).value)}><option value="">Neuer Entwurf</option>${(this.library?.scene_drafts??[]).map(x=>html`<option value=${x.id}>${x.name}</option>`)}</select></label>
       ${!d?html`<h4>1. Namen und Leuchten wählen</h4>
         <label>Name der neuen Lichtstimmung<input aria-label="Name der neuen Lichtstimmung" .value=${this.authorName} ?disabled=${this.disabled} @input=${(e:Event)=>this.authorName=(e.target as HTMLInputElement).value}></label>
-        <div class="designer-options">${this.lights.map(l=>html`<label><input type="checkbox" aria-label=${"Leuchte auswählen: "+(this.lights.filter(x=>x.name===l.name).length>1?l.name+" ("+l.entity_id+")":l.name)} .checked=${this.authorSelection.some(b=>b.id===l.id&&b.entity_id===l.entity_id)} ?disabled=${this.disabled} @change=${(e:Event)=>this.selectAuthor(l,(e.target as HTMLInputElement).checked)}>${this.lights.filter(x=>x.name===l.name).length>1?l.name+" ("+l.entity_id+")":l.name}${this.physical&&!this.enrolled.includes(l.id)?html` <small>· noch nicht eingerichtet</small>`:nothing}</label>`)}</div>
-        <p>${this.authorSelection.length} Leuchten ausgewählt.</p><button class="primary designer-main" ?disabled=${!this.authorValid} @click=${()=>this.createDraft()}>Entwurf gestalten</button>`:nothing}
+        <div class="designer-options">${this.authorCandidates.map(l=>html`<label><input type="checkbox" aria-label=${"Leuchte auswählen: "+(this.lights.filter(x=>x.name===l.name).length>1?l.name+" ("+l.entity_id+")":l.name)} .checked=${this.authorSelection.some(b=>b.id===l.id&&b.entity_id===l.entity_id)} ?disabled=${this.disabled} @change=${(e:Event)=>this.selectAuthor(l,(e.target as HTMLInputElement).checked)}>${this.lights.filter(x=>x.name===l.name).length>1?l.name+" ("+l.entity_id+")":l.name}${this.physical&&!this.enrolled.includes(l.id)?html` <small>· noch nicht eingerichtet</small>`:nothing}</label>`)}</div>
+        <p>${this.authorSelection.length} Leuchten ausgewählt.</p>${this.authorSelection.some(b=>!this.authorCandidates.some(l=>l.id===b.id&&l.entity_id===b.entity_id))?html`<p role="alert">Eine Auswahl ist nicht mehr eindeutig. Leuchten erneut auswählen.</p>`:nothing}<button ?disabled=${this.disabled||!this.authorSelection.length} @click=${()=>this.authorSelection=[]}>Auswahl zurücksetzen</button><button class="primary designer-main" ?disabled=${!this.authorValid} @click=${()=>this.createDraft()}>Entwurf gestalten</button>`:nothing}
       ${d?html`<h4>2. Licht einstellen</h4>
         <label>Stimmung<select aria-label="Stimmung im Entwurf" .value=${this.sceneKey} ?disabled=${locked} @change=${(e:Event)=>{this.sceneKey=(e.target as HTMLSelectElement).value;this.bulkSelection=[];this.bulkSource="";this.clearReview();}}>${d.scenes.map(x=>html`<option value=${x.key}>${x.name}</option>`)}</select></label>
         ${!this.current?html`<p role="alert">Die Bibliothek oder Verbindung hat sich geändert. Lade den Entwurf erneut, bevor du weiterarbeitest.</p>`:nothing}
@@ -351,7 +352,7 @@ export class LightCadenceSceneDrafts extends LitElement{
       ${!this.privateReference?html`<details><summary>Create a new static scene</summary>
         <p>Choose exact registry lights. No current state is captured or assumed; all goals begin unchanged.</p>
         <label>New static scene name<input aria-label="New static scene name" .value=${this.authorName} ?disabled=${this.disabled||this.dirty} @input=${(e:Event)=>this.authorName=(e.target as HTMLInputElement).value}></label>
-        ${this.lights.map(l=>html`<label class="identity"><input type="checkbox" aria-label=${"Add "+l.entity_id+" to new scene"} .checked=${this.authorSelection.some(b=>b.id===l.id&&b.entity_id===l.entity_id)} ?disabled=${this.disabled||this.dirty} @change=${(e:Event)=>this.selectAuthor(l,(e.target as HTMLInputElement).checked)}> ${l.name} · ${l.entity_id}</label>`)}
+        ${this.authorCandidates.map(l=>html`<label class="identity"><input type="checkbox" aria-label=${"Add "+l.entity_id+" to new scene"} .checked=${this.authorSelection.some(b=>b.id===l.id&&b.entity_id===l.entity_id)} ?disabled=${this.disabled||this.dirty} @change=${(e:Event)=>this.selectAuthor(l,(e.target as HTMLInputElement).checked)}> ${l.name} · ${l.entity_id}</label>`)}
         <p>${this.authorSelection.length} selected. Stale selections must be cleared or selected again.</p>
         <button ?disabled=${this.disabled||!this.authorSelection.length} @click=${()=>this.authorSelection=[]}>Clear new scene selection</button>
         <button ?disabled=${!this.authorValid} @click=${()=>this.createDraft()}>Prepare new static scene</button>

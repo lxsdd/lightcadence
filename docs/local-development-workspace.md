@@ -366,3 +366,17 @@ membership allocates a new zone without altering any previous group or floor
 references. Old scenes without provenance remain playable and are not guessed
 or migrated. Deleted drafts do not invalidate existing saved scenes. Timed
 fingerprint checks continue to cover the actual effect and participants.
+
+
+### Guided multi-light editing
+
+The primary scene designer exposes the existing batch edit and history paths
+without requiring expert mode. Selection names and counts are explicit, and
+select-all applies only to the current draft. Copying an existing nominal goal
+preserves its complete mode/colour/brightness or explicit OFF/unchanged intent.
+A separate brightness-only action accepts only valid ON targets for every
+selected row; it never silently changes power or fills missing goals. Each
+actual batch change is one undo transaction, invalidates the previous review,
+and sends no commands. Browser regressions exercise desktop and mobile,
+selection boundaries, exact RGB transfer, brightness-only changes, OFF,
+undo restoration, unselected CT and zero implicit commands.

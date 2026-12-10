@@ -71,21 +71,26 @@ export class LightCadenceSceneDrafts extends LitElement{
     .designer-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));gap:8px}
     .designer-options label{border:1px solid var(--divider-color,#596273);border-radius:8px;padding:10px;overflow-wrap:anywhere}
     .designer-options label input{margin-inline-end:6px}
+    .designer-batch{margin-block:12px;border:1px solid var(--divider-color,#596273);border-radius:12px;padding:8px 12px;min-inline-size:0}
+    .designer-batch .batch-options label{min-block-size:44px;box-sizing:border-box;display:flex;align-items:center;flex-wrap:wrap;gap:4px;margin:0}
+    .designer-batch .batch-options small{color:var(--secondary-text-color);overflow-wrap:anywhere}
+    .designer-batch p{overflow-wrap:anywhere}
+    .designer-batch input[type=range]{inline-size:100%}
   `];
   static properties={library:{attribute:false},lights:{attribute:false},authorLights:{attribute:false},enrolled:{attribute:false},instanceId:{type:String},physical:{type:Boolean},privateReference:{type:Boolean},disabled:{type:Boolean},guided:{type:Boolean},
     draft:{state:true},selectedId:{state:true},sceneKey:{state:true},baseRevision:{state:true},baseInstance:{state:true},
-    dirty:{state:true},importName:{state:true},sourceText:{state:true},message:{state:true},review:{state:true},deviceFilter:{state:true},authorName:{state:true},authorSelection:{state:true},bulkSelection:{state:true},bulkSource:{state:true}};
+    dirty:{state:true},importName:{state:true},sourceText:{state:true},message:{state:true},review:{state:true},deviceFilter:{state:true},authorName:{state:true},authorSelection:{state:true},bulkSelection:{state:true},bulkSource:{state:true},bulkLevel:{state:true}};
   declare library?:Library;declare lights:Light[];declare authorLights?:Light[];declare enrolled:string[];declare instanceId:string;declare physical:boolean;declare privateReference:boolean;declare disabled:boolean;declare guided:boolean;
   declare draft?:DraftValue;declare selectedId:string;declare sceneKey:string;declare baseRevision:number;declare baseInstance:string;
   declare dirty:boolean;declare importName:string;declare sourceText:string;declare message:string;declare review?:DraftReview;
   declare deviceFilter:string;
-  declare authorName:string;declare authorSelection:Binding[];declare bulkSelection:string[];declare bulkSource:string;
+  declare authorName:string;declare authorSelection:Binding[];declare bulkSelection:string[];declare bulkSource:string;declare bulkLevel:number;
   private fileGeneration=0;
   private undoStack:HistoryEntry[]=[];
   private redoStack:HistoryEntry[]=[];
   private cleanValue?:DraftValue;
   constructor(){super();this.lights=[];this.enrolled=[];this.instanceId="";this.physical=false;this.privateReference=false;this.disabled=true;this.guided=false;this.selectedId="";this.sceneKey="";
-    this.baseRevision=-1;this.baseInstance="";this.dirty=false;this.importName="Imported scene matrix";this.sourceText="";this.message="";this.deviceFilter="all";this.authorName="";this.authorSelection=[];this.bulkSelection=[];this.bulkSource="";}
+    this.baseRevision=-1;this.baseInstance="";this.dirty=false;this.importName="Imported scene matrix";this.sourceText="";this.message="";this.deviceFilter="all";this.authorName="";this.authorSelection=[];this.bulkSelection=[];this.bulkSource="";this.bulkLevel=50;}
   private get current(){return !!this.draft&&this.baseInstance===this.instanceId&&this.baseRevision===this.library?.revision&&!this.library?.fault;}
   private get scene(){return this.draft?.scenes.find(s=>s.key===this.sceneKey);}
   private get currentReview(){const r=this.review;return this.current&&r&&r.instance_id===this.instanceId&&r.revision===this.library?.revision&&r.scene_key===this.sceneKey&&this.draft?.devices.every(d=>this.bindingValid(d))?r:undefined;}
@@ -144,11 +149,27 @@ export class LightCadenceSceneDrafts extends LitElement{
     if(checked)this.bulkSelection=[...this.bulkSelection,key];
   }
   private get bulkCopyValid(){const s=this.scene;return !!(s&&this.bulkSource&&Object.hasOwn(s.targets,this.bulkSource)&&validTarget(s.targets[this.bulkSource]));}
-  private bulkApply(action:"copy"|"off"|"unchanged"){
-    if(this.disabled||!this.current||!this.scene||!this.bulkSelection.length||action==="copy"&&!this.bulkCopyValid)return;
+  private get bulkTargets(){
+    const scene=this.scene;
+    return scene&&this.bulkSelection.length&&new Set(this.bulkSelection).size===this.bulkSelection.length&&
+      this.bulkSelection.every(k=>Object.hasOwn(scene.targets,k)&&this.draft?.devices.some(d=>d.key===k))
+      ?this.bulkSelection.map(k=>({key:k,target:scene.targets[k]})):[];
+  }
+  private get bulkBrightnessValid(){
+    return number(this.bulkLevel,1,100,true)&&!!this.bulkTargets.length&&
+      this.bulkTargets.every(({target})=>target?.state==="on"&&validTarget(target));
+  }
+  private bulkApply(action:"copy"|"off"|"unchanged"|"brightness"){
+    const rows=this.bulkTargets;
+    if(this.disabled||!this.current||!this.scene||!rows.length||
+      action==="copy"&&!this.bulkCopyValid||action==="brightness"&&!this.bulkBrightnessValid)return;
     const value=action==="copy"?clone(this.scene.targets[this.bulkSource]):action==="off"?{state:"off"}:null;
-    const keys=new Set(this.bulkSelection);
-    this.edit(d=>{const s=d.scenes.find(x=>x.key===this.sceneKey);if(s)for(const key of Object.keys(s.targets))if(keys.has(key))s.targets[key]=clone(value);});
+    const keys=new Set(rows.map(r=>r.key));
+    const level=Math.max(1,Math.round(this.bulkLevel*255/100));
+    this.edit(d=>{
+      const s=d.scenes.find(x=>x.key===this.sceneKey);if(!s)return;
+      for(const key of keys)s.targets[key]=action==="brightness"?{...s.targets[key]!,brightness:level}:clone(value);
+    });
     this.message="Selected goals edited — review and save explicitly.";
   }
   private prepare(){
@@ -341,6 +362,23 @@ export class LightCadenceSceneDrafts extends LitElement{
       ${this.changed(s,device.key)?html`<button ?disabled=${locked} @click=${()=>this.setTarget(device.key,clone(s.original[device.key]))}>Ursprünglichen Entwurfswert übernehmen</button>`:nothing}
     </article>`;
   }
+  private renderGuidedBatch(d:DraftValue,s:Scene,locked:boolean){
+    const selected=this.bulkTargets;
+    return html`<details class="designer-batch"><summary>Mehrere Leuchten gemeinsam bearbeiten · ${selected.length} ausgewählt</summary>
+      <p>Nur markierte Leuchten im Entwurf ändern. Gleiche Zielwerte bedeuten nicht automatisch gleiches sichtbares Licht; Korrekturprofile werden bei der späteren Prüfung berücksichtigt.</p>
+      <div class="actions"><button ?disabled=${locked||selected.length===d.devices.length} @click=${()=>{if(!locked)this.bulkSelection=d.devices.map(x=>x.key);}}>Alle im Entwurf auswählen</button>
+      <button ?disabled=${locked||!selected.length} @click=${()=>this.bulkSelection=[]}>Auswahl aufheben</button></div>
+      <div class="designer-options batch-options">${d.devices.map(device=>html`<label><input type="checkbox" aria-label=${"Gemeinsam bearbeiten: "+this.draftName(device)} .checked=${this.bulkSelection.includes(device.key)} ?disabled=${locked} @change=${(e:Event)=>this.selectBulk(device.key,(e.target as HTMLInputElement).checked)}>${this.draftName(device)} <small>· ${({rgb:"Farbe",color_temp:"Weißlicht",hs:"Farbton",off:"Aus",unchanged:"Unverändert"} as Record<string,string>)[mode(s.targets[device.key])]??"Ziel prüfen"}</small></label>`)}</div>
+      <p role="status">${selected.length?selected.length+" ausgewählt: "+selected.map(row=>this.draftName(d.devices.find(x=>x.key===row.key)!)).join(", "):"Keine Leuchten ausgewählt."}</p>
+      <label>Zielwerte übernehmen von<select aria-label="Zielwerte übernehmen von" .value=${this.bulkSource} ?disabled=${locked} @change=${(e:Event)=>this.bulkSource=(e.target as HTMLSelectElement).value}><option value="">Leuchte auswählen</option>${d.devices.filter(x=>validTarget(s.targets[x.key])).map(x=>html`<option value=${x.key}>${this.draftName(x)} · ${s.targets[x.key]===null?"Unverändert":s.targets[x.key]?.state==="off"?"Aus":format(s.targets[x.key])}</option>`)}</select></label>
+      <button ?disabled=${locked||!selected.length||!this.bulkCopyValid} @click=${()=>this.bulkApply("copy")}>Zielwerte auf Auswahl übertragen</button>
+      <label>Gemeinsame Helligkeit <output>${Number.isFinite(this.bulkLevel)?this.bulkLevel+" %":"Nicht festgelegt"}</output><input aria-label="Gemeinsame Helligkeit (%)" type="range" min="1" max="100" step="1" .value=${String(this.bulkLevel)} ?disabled=${locked} @input=${(e:Event)=>this.bulkLevel=(e.target as HTMLInputElement).valueAsNumber}></label>
+      <button ?disabled=${locked||!this.bulkBrightnessValid} @click=${()=>this.bulkApply("brightness")}>Helligkeit auf Auswahl übertragen</button>
+      ${selected.length&&!this.bulkBrightnessValid?html`<p>Für die gemeinsame Helligkeit müssen alle ausgewählten Leuchten gültige eingeschaltete Zielwerte haben. Ausgeschaltete oder unveränderte Leuchten werden nicht automatisch eingeschaltet.</p>`:nothing}
+      <div class="actions"><button ?disabled=${locked||!selected.length} @click=${()=>this.bulkApply("off")}>Auswahl ausschalten (Entwurf)</button>
+      <button ?disabled=${locked||!selected.length} @click=${()=>this.bulkApply("unchanged")}>Auswahl unverändert lassen</button></div>
+      <p>Jede gemeinsame Änderung lässt sich mit einem Schritt rückgängig machen. Keine Lichtbefehle beim Bearbeiten.</p></details>`;
+  }
   private renderGuided(){
     const d=this.draft,s=this.scene,r=this.currentReview,locked=this.disabled||!this.current;
     return html`<section aria-label="Lichtstimmung gestalten">
@@ -356,6 +394,7 @@ export class LightCadenceSceneDrafts extends LitElement{
         ${s?html`<label>Name der Stimmung<input aria-label="Name der Stimmung" .value=${s.name} ?disabled=${locked} @input=${(e:Event)=>this.edit(x=>x.scenes.find(y=>y.key===this.sceneKey)!.name=(e.target as HTMLInputElement).value)}></label>
           <div class="designer-summary"><span>${d.devices.filter(x=>s.targets[x.key]?.state==="on").length} mit Licht</span><span>${d.devices.filter(x=>s.targets[x.key]?.state==="off").length} aus</span><span>${d.devices.filter(x=>s.targets[x.key]===null).length} unverändert</span></div>
           <p>Bei einem neuen Farb- oder Weißlichtmodus beginnen die Zielwerte mit Weiß bzw. 2700 K und 50 %, sofern keine Helligkeit übernommen werden kann. Farbfelder sind keine Messung des realen Lichts.</p>
+          ${this.renderGuidedBatch(d,s,locked)}
           <div class="designer-grid">${d.devices.map(device=>this.renderGuidedCard(device,s,locked))}</div>
           <div class="actions"><button ?disabled=${locked||!this.undoStack.length} @click=${()=>this.history(false)}>Rückgängig</button><button ?disabled=${locked||!this.redoStack.length} @click=${()=>this.history(true)}>Wiederholen</button></div>
           <h4>3. Prüfen und speichern</h4><p>Speichern legt nur einen lokalen Entwurf an. Die vorhandenen HA-Szenen und Lampen bleiben unverändert.</p>
@@ -367,7 +406,7 @@ export class LightCadenceSceneDrafts extends LitElement{
           ${r?html`<p role="status">${r.complete?"Vollständiger berechneter Vorschlag.":"Vorschlag nicht vollständig – Details prüfen."} Keine Geräteabnahme.</p><button ?disabled=${locked||!this.seedTargets} @click=${()=>this.stage("layered")}>Nur eingeschaltete Leuchten im Effekteditor vorbereiten</button><p>Ausgeschaltete und unveränderte Leuchten bleiben im Entwurf. Sie werden bei dieser Übernahme nicht gesteuert.</p>`:nothing}
         `:nothing}
         <details><summary>Entwurf verlassen oder neu laden</summary><p>Nicht gespeicherte Änderungen gehen dabei verloren.</p><button ?disabled=${this.disabled} @click=${()=>this.load(this.selectedId)}>Änderungen verwerfen / neu laden</button><button ?disabled=${this.disabled||this.dirty} @click=${()=>this.load("")}>Neuen Entwurf beginnen</button></details>`:nothing}
-      ${this.message?html`<p role="status">${({"New inactive scene prepared — all goals unchanged; save explicitly.":"Entwurf vorbereitet. Alle Leuchten zunächst unverändert.","Inactive draft saved.":"Entwurf lokal gespeichert.","Draft reviewed — no lamp or scene changed.":"Entwurf geprüft. Keine Leuchte oder HA-Szene verändert.","Inactive draft prepared — originals retained; save explicitly.":"Entwurf vorbereitet. Originalwerte bleiben erhalten."} as Record<string,string>)[this.message]??this.message}</p>`:nothing}
+      ${this.message?html`<p role="status">${({"New inactive scene prepared — all goals unchanged; save explicitly.":"Entwurf vorbereitet. Alle Leuchten zunächst unverändert.","Inactive draft saved.":"Entwurf lokal gespeichert.","Draft reviewed — no lamp or scene changed.":"Entwurf geprüft. Keine Leuchte oder HA-Szene verändert.","Inactive draft prepared — originals retained; save explicitly.":"Entwurf vorbereitet. Originalwerte bleiben erhalten.","Selected goals edited — review and save explicitly.":"Ausgewählte Zielwerte geändert. Prüfe und speichere den Entwurf."} as Record<string,string>)[this.message]??this.message}</p>`:nothing}
       <details><summary>Erweiterte Szenenwerkzeuge, Import und Zuordnung</summary>${this.renderExpert()}</details>
     </section>`;
   }

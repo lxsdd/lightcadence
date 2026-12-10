@@ -1948,7 +1948,7 @@ try {
     await main.locator("#play").getByText("Lamp d: Unverändert",{exact:true}).waitFor();
     assert.equal(await page.evaluate(()=>window.fixedCalls.length),2);
     await main.locator("#play").getByRole("button",{name:"Bearbeiten",exact:true}).click();
-    await designer.getByText("Zugehöriger Entwurf geöffnet.",{exact:false}).waitFor();
+    await designer.locator("p[role=status]:visible").filter({hasText:"Zugehöriger Entwurf geöffnet."}).waitFor();
     assert.equal(await designer.getByLabel("Gespeicherter Entwurf",{exact:true}).inputValue(),"draft-id");
     const update=designer.getByRole("button",{name:"Bereitgestellte Lichtstimmung aktualisieren",exact:true});
     assert.equal(await update.isDisabled(),true);

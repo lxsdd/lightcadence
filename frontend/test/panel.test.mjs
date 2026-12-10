@@ -1616,7 +1616,7 @@ try {
       await main.getByRole("button",{name:"Weißlicht",exact:true}).click();
       await main.getByLabel("Farbtemperatur (K)").fill("2700");
       assert.equal(await main.locator("section[aria-labelledby=library]").isVisible(),false);
-      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),4);
+      assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).map(x=>x.payload.op)),["scene_start","scene_start","scene_start","scene_start","stop","stop"]);
       await main.getByRole("button",{name:"Weißlicht anwenden"}).click();
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       assert.deepEqual(await page.evaluate(()=>window.focusCalls.find(x=>x.payload?.op==="manual_set").payload.state),{power:true,kelvin:2700,brightness_pct:50});
@@ -1672,7 +1672,7 @@ try {
       assert.equal(await cal.getByRole("button",{name:"Kalibrierungsprofil speichern / aktivieren"}).isDisabled(),true);
       await cal.getByRole("button",{name:"Warmes Licht",exact:true}).click();
       await cal.getByText("Vorbereitet: Warmes Licht.",{exact:false}).waitFor();
-      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),10);
+      assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).map(x=>x.payload.op)),["scene_start","scene_start","scene_start","scene_start","stop","stop","manual_set","manual_set","start","stop","manual_set","manual_set"]);
       assert.equal(await cal.getByRole("button",{name:"Farbpunkt festhalten"}).isDisabled(),true);
       await cal.getByRole("button",{name:"Vergleich starten",exact:true}).click();
       await cal.getByText("Ausgabe gesendet – beide Leuchten visuell prüfen, erst dann Messpunkt festhalten.",{exact:true}).waitFor();
@@ -1703,7 +1703,7 @@ try {
       assert.equal(await main.locator("section[aria-labelledby=manual]").isVisible(),false);
       await main.getByRole("button",{name:"Zurück zum Grundriss"}).click();
       assert.equal(await main.locator("#simulation").isVisible(),false);
-      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),13);
+      assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).map(x=>x.payload.op)),["scene_start","scene_start","scene_start","scene_start","stop","stop","manual_set","manual_set","start","stop","manual_set","manual_set","calibration_start","stop","stop"]);
       await nav.getByRole("button",{name:"Effekte und Shows",exact:false}).click();
       await editor.getByLabel("Gruppenname",{exact:true}).fill("Identitätsprüfung");
       await editor.locator("label.lamp").filter({hasText:"Reference A"}).getByRole("checkbox").check();

@@ -376,7 +376,7 @@ class SessionManager:
 
     def mix_control(self, session_id, revision, action, value, index=None):
         session = self._revision(session_id, revision)
-        if session.phase is not Phase.RUNNING or session.comparison is not None:
+        if session.phase is not Phase.RUNNING or session.comparison is not None or session.effect.kind is EffectKind.MIXED_STATIC:
             raise SessionError("session not controllable")
         if action in ("master", "gain"):
             if type(value) not in (int, float) or not isfinite(value) or not 0 <= value <= 1:

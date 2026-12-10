@@ -1879,6 +1879,69 @@ try {
     }
   });
 
+  await test("reviewed saved mixed draft is published inactive and quick play uses explicit participants",async()=>{
+    const page=await browser.newPage({viewport:{width:390,height:844}});
+    await page.goto(origin);
+    await page.evaluate(async()=>{
+      await customElements.whenDefined("lightcadence-ha-panel");
+      document.querySelector("lightcadence-panel")?.remove();
+      const p=document.createElement("lightcadence-ha-panel");
+      const lights=["a","b","c","d"].map(id=>({id,entity_id:"light."+id,name:"Lamp "+id,available:true,area_id:null}));
+      const devices=lights.map((l,i)=>({key:"light-"+(i+1),entity_id:l.entity_id,related_entity_ids:[],source_registry_id:l.id,binding:{id:l.id,entity_id:l.entity_id}}));
+      const original=Object.fromEntries(devices.map(d=>[d.key,null]));
+      const goals={"light-1":{state:"on",color_mode:"rgb",rgb_color:[255,0,0],brightness:128},"light-2":{state:"on",color_mode:"color_temp",color_temp_kelvin:3000,brightness:128},"light-3":{state:"off"},"light-4":null};
+      const draft={name:"Abendlicht",source_schema:"lightcadence-authored-scene.v1",devices,scenes:[{key:"scene",name:"Abendlicht",original,targets:goals}],id:"draft-id",revision:1};
+      const state={schema_version:1,instance_id:"mixed-engine",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a","b","c"],sessions:[],targets:{},
+                   library:{revision:1,zones:[],scenes:[],scene_drafts:[draft],floorplans:[],persistent:true,fault:false}};
+      window.fixedCalls=[];
+      p.hass={callWS:async msg=>{
+        if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["primary"],physical_output_enabled:true,lights};
+        const payload=msg.payload;
+        if(payload){
+          window.fixedCalls.push(structuredClone(payload));
+          if(payload.op==="scene_draft_review"){
+            const targets=Object.fromEntries(devices.map(d=>[d.key,{original:null,goal:goals[d.key],device_id:d.binding.id,status:goals[d.key]===null?"unchanged":goals[d.key].state==="off"?"off_preserved":"projected",ab_status:"blocked"}]));
+            return {...structuredClone(state),scene_draft_review:{instance_id:state.instance_id,revision:state.library.revision,scene_key:"scene",name:"Abendlicht",complete:true,publish_ready:true,fingerprint:"b".repeat(64),targets,hardware_qualified:false}};
+          }
+          if(payload.op==="scene_draft_publish"){
+            state.library.revision++;
+            state.library.zones=[{id:"zone-fixed",name:"Abendlicht",revision:1,devices:["a","b","c"]}];
+            state.library.scenes=[{id:"fixed-id",name:"Abendlicht",revision:1,zone_id:"zone-fixed",stop_policy:"restore",effect:{kind:"mixed_static",period_seconds:4,brightness:1,color:[1,0,0],width:.25,mixed_targets:{a:{red:1,green:0,blue:0,brightness:.5},b:{red:1,green:1,blue:1,brightness:.5,kelvin:3000},c:{red:0,green:0,blue:0,brightness:0,power_off:true},d:null}}}];
+            return {...structuredClone(state),published_scene_id:"fixed-id"};
+          }
+          if(payload.op==="scene_start"){
+            state.sessions=[{id:"active",zone_id:"zone-fixed",revision:1,phase:"running",devices:payload.devices,effect:{kind:"mixed_static"},scene_origin:{scene_id:"fixed-id",scene_revision:1,scene_name:"Abendlicht"}}];
+          }
+        }
+        return structuredClone(state);
+      }};
+      document.body.append(p);
+    });
+    const main=page.locator("lightcadence-ha-panel");
+    await main.getByText("Verbunden",{exact:true}).waitFor();
+    await main.getByRole("button",{name:"Lichtstimmung gestalten",exact:true}).click();
+    const designer=main.locator("lightcadence-scene-drafts").getByRole("region",{name:"Lichtstimmung gestalten"});
+    await designer.getByLabel("Gespeicherter Entwurf",{exact:true}).selectOption("draft-id");
+    const publish=designer.getByRole("button",{name:"Lichtstimmung bereitstellen",exact:true});
+    assert.equal(await publish.isDisabled(),true);
+    await designer.getByRole("button",{name:"Lichtstimmung prüfen",exact:true}).click();
+    await publish.click();
+    await designer.getByText("Lichtstimmung bereitgestellt. Auf der Übersicht auswählen und ausdrücklich einschalten. Kein Licht geändert.",{exact:true}).waitFor();
+    const calls=await page.evaluate(()=>window.fixedCalls);
+    assert.deepEqual(calls.map(p=>p.op),["scene_draft_review","scene_draft_publish"]);
+    assert.equal(calls[1].draft_id,"draft-id");assert.equal(calls[1].draft_revision,1);assert.equal(calls[1].fingerprint,"b".repeat(64));
+    await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
+    await main.locator(".home-summary .scene-card").getByRole("button",{name:"Auswählen",exact:true}).click();
+    await main.locator("#play").getByText("Lamp c: Aus",{exact:true}).waitFor();
+    await main.locator("#play").getByText("Lamp d: Unverändert",{exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>window.fixedCalls.length),2);
+    await main.locator("#play").getByRole("button",{name:"Lichtstimmung einschalten",exact:true}).click();
+    await main.getByRole("button",{name:"Beenden: Abendlicht",exact:true}).waitFor();
+    const start=await page.evaluate(()=>window.fixedCalls.at(-1));
+    assert.equal(start.op,"scene_start");assert.deepEqual(start.devices,["a","b","c"]);
+    await page.close();
+  });
+
   await test("primary cached catalog freshness, connection loss and recovery never dispatch commands",async()=>{
     const page=await browser.newPage({viewport:{width:390,height:844}});
     await page.goto(origin);

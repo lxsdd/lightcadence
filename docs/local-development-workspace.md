@@ -276,3 +276,20 @@ fallback for browsers without color-mix. Important native summary targets use
 the existing 44px minimum. Browser assertions measure the actual enabled save
 button under the two reviewed blue accents and a white accent. Full theme,
 zoom, contrast and owner visual acceptance remain separate.
+
+
+### Review II: fixed mixed scenes from reviewed drafts
+
+R2-004: explicit publication of an already saved and re-reviewed draft revision
+creates a fixed scene and its active zone in one existing local library transaction.
+Nominal ON targets (RGB/white) and explicit OFF are separate from unchanged rows;
+unchanged identities remain in the saved effect but never become lease participants.
+Publication requires matching draft content, revision and review fingerprint plus
+native target preflight for a physical candidate. It performs no device or HA
+scene writes. A later ordinary scene_start uses the same scene UUID, fingerprint,
+lease, recovery journal, output correction, explicit power-only path and restore
+as existing scenes; fixed scenes require restore and have no mixer, spatial path
+or timed timeline. Generic effect editing cannot overwrite a fixed scene: edit
+its draft and publish a new copy. No automatic start, live hardware acceptance or
+claim of measured NAS performance. The previous ON-only staging and A/B paths
+remain independent. Native HA action uses existing scene_start and stop_scene.

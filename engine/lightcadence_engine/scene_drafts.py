@@ -1,5 +1,7 @@
 """Inactive owner-local scene matrices. No effect admission or device writes."""
 from copy import deepcopy
+from dataclasses import asdict
+from .effects import PowerOffTarget, decode_effect, encode_preset
 from re import fullmatch
 
 from .calibration import scene_raw_target
@@ -211,3 +213,26 @@ def create_authored_draft(bindings,title):
     return decode_scene_draft({"name":title,"source_schema":AUTHORED_SCHEMA,
         "devices":devices,"scenes":[{"key":"scene","name":title,"original":cells,
                                    "targets":deepcopy(cells)}]})
+
+
+def mixed_scene_preset(draft, scene_key):
+    """Compile nominal intent only; unchanged rows are stored but never leased."""
+    decode_scene_draft(draft)
+    scene=next((s for s in draft["scenes"] if s["key"]==scene_key),None)
+    if scene is None:
+        raise ValueError("unknown draft scene")
+    targets={}
+    devices=[]
+    for row in draft["devices"]:
+        binding=row["binding"]
+        if binding is None:
+            raise ValueError("explicit registry binding required for fixed scene")
+        raw=raw_state(scene["targets"][row["key"]])
+        target=None if raw is None else PowerOffTarget() if raw=={"state":"off"} else scene_raw_target(raw)
+        targets[binding["id"]]=None if target is None else asdict(target)
+        if target is not None:
+            devices.append(binding["id"])
+    effect=decode_effect({"kind":"mixed_static","period_seconds":4.,"brightness":1.,
+                          "color":[1.,0.,0.],"width":.25,"mixed_targets":targets},template=True)
+    effect.validate_targets(devices)
+    return scene["name"],devices,encode_preset(effect)

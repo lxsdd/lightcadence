@@ -1,5 +1,5 @@
 """Deterministic linear-light effect targets; transport conversion is separate."""
-from dataclasses import dataclass
+from dataclasses import dataclass, asdict
 from enum import StrEnum
 from math import cos, isfinite, pi, nextafter, inf
 import colorsys
@@ -20,6 +20,7 @@ class EffectKind(StrEnum):
     PULSE = "pulse"
     AUDIO_SPECTRUM = "audio_spectrum"
     STATIC = "static"
+    MIXED_STATIC = "mixed_static"
     WHITE = "white"
     LAYERED = "layered"
     TIMELINE = "timeline"
@@ -85,6 +86,8 @@ class Effect:
     def __post_init__(self):
         if not isinstance(self.kind, EffectKind):
             raise ValueError("unknown effect")
+        if self.kind is EffectKind.MIXED_STATIC and not isinstance(self, MixedStaticEffect):
+            raise ValueError("fixed scene requires explicit targets")
         if (not isinstance(self.period_seconds, (int, float))
                 or isinstance(self.period_seconds, bool)
                 or not isfinite(self.period_seconds) or self.period_seconds <= 0):
@@ -294,6 +297,92 @@ class Effect:
         return LightTarget(*self.color, self.brightness * level)
 
 
+@dataclass(frozen=True, slots=True)
+class MixedStaticEffect(Effect):
+    """Fixed nominal intent; unchanged (None) never becomes a lease member."""
+    mixed_targets: tuple[tuple[str, LightTarget | None], ...] = ()
+
+    def __post_init__(self):
+        Effect.__post_init__(self)
+        if (self.kind is not EffectKind.MIXED_STATIC or self.brightness != 1
+                or self.color != (1.,0.,0.) or self.period_seconds != 4.
+                or self.width != .25 or not isinstance(self.mixed_targets,tuple)
+                or not self.mixed_targets):
+            raise ValueError("invalid fixed scene")
+        ids = []
+        active = False
+        for row in self.mixed_targets:
+            if (not isinstance(row,tuple) or len(row)!=2 or not isinstance(row[0],str)
+                    or not row[0].strip()):
+                raise ValueError("invalid fixed scene identity")
+            device,target = row
+            ids.append(device)
+            if target is None:
+                continue
+            active = True
+            if (not isinstance(target,LightTarget) or
+                    (not isinstance(target,PowerOffTarget) and
+                     (target.brightness<=0 or max(target.red,target.green,target.blue)<=0))):
+                raise ValueError("fixed scene ON target must be positive and nonblack")
+        if not active or len(set(ids))!=len(ids):
+            raise ValueError("fixed scene requires unique identities and explicit output")
+
+    def validate_targets(self, devices):
+        if set(devices)!={d for d,t in self.mixed_targets if t is not None}:
+            raise ValueError("fixed scene membership must exactly match explicit output")
+
+    def white_goals(self, devices):
+        selected=set(devices)
+        return tuple((d,t.kelvin) for d,t in self.mixed_targets
+                     if d in selected and isinstance(t,KelvinTarget))
+
+    def power_off_devices(self):
+        return {d for d,t in self.mixed_targets if isinstance(t,PowerOffTarget)}
+
+    def render(self,elapsed,position,audio=None,device_id=None,group_gains=None):
+        if not isfinite(elapsed) or elapsed<0 or not isfinite(position) or not 0<=position<=1:
+            raise ValueError("invalid elapsed time or position")
+        for d,target in self.mixed_targets:
+            if d==device_id and target is not None:
+                return target
+        raise ValueError("unchanged or unknown fixed scene participant")
+
+    def output_envelopes(self,device):
+        target=self.render(0.,0.,device_id=device)
+        if isinstance(target,PowerOffTarget):
+            return ()
+        return ({"mode":"kelvin" if isinstance(target,KelvinTarget) else "rgb",
+                 **({"kelvin":target.kelvin} if isinstance(target,KelvinTarget) else {}),
+                 "upper":target.brightness,"start":None,"end":None},)
+
+
+def decode_mixed_static(value):
+    expected={"kind","period_seconds","brightness","color","width","mixed_targets"}
+    if (set(value)!=expected or value["period_seconds"]!=4.
+            or value["brightness"]!=1. or value["color"]!=[1.,0.,0.]
+            or value["width"]!=.25
+            or any(type(value[k]) not in (int,float) for k in ("period_seconds","brightness","width"))
+            or not isinstance(value["mixed_targets"],dict)):
+        raise ValueError("invalid fixed scene preset")
+    targets=[]
+    base={"red","green","blue","brightness"}
+    for device,raw in sorted(value["mixed_targets"].items(),key=lambda row:str(row[0])):
+        if raw is None:
+            target=None
+        elif not isinstance(raw,dict):
+            raise ValueError("invalid fixed scene target")
+        elif set(raw)==base:
+            target=LightTarget(**raw)
+        elif set(raw)==base|{"kelvin"}:
+            target=KelvinTarget(**raw)
+        elif set(raw)==base|{"power_off"}:
+            target=PowerOffTarget(**raw)
+        else:
+            raise ValueError("invalid fixed scene target fields")
+        targets.append((device,target))
+    return MixedStaticEffect(EffectKind.MIXED_STATIC,mixed_targets=tuple(targets))
+
+
 def upper_product(*values):
     # All factors are in [0,1]. Outward rounding also covers underflow of a
     # positive authored value before the positive calibration floor is applied.
@@ -320,7 +409,7 @@ class Layer:
 
     def __post_init__(self):
         validate_mask(self.devices)
-        if not isinstance(self.effect, Effect) or self.effect.kind in (EffectKind.LAYERED, EffectKind.TIMELINE):
+        if not isinstance(self.effect, Effect) or self.effect.kind in (EffectKind.LAYERED, EffectKind.TIMELINE, EffectKind.MIXED_STATIC):
             raise ValueError("invalid layer effect")
         if type(self.opacity) not in (int, float) or not isfinite(self.opacity) or not 0 <= self.opacity <= 1:
             raise ValueError("invalid layer opacity")
@@ -445,6 +534,8 @@ def blend_linear(base, target, opacity, blend):
 
 def decode_effect(value, *, template=False):
     """Shared API/preset parser. Persisted presets never contain live source IDs."""
+    if isinstance(value,dict) and value.get("kind") == "mixed_static":
+        return decode_mixed_static(value)
     base = {"kind", "period_seconds", "brightness", "color", "width"}
     if not isinstance(value, dict) or "kind" not in value or not value.keys() <= base | {"kelvin", "layers", "tracks", "loop", "auto_end", "tempo_map", "markers"} | (set() if template else {"audio_source"}):
         raise ValueError("invalid effect fields")
@@ -484,7 +575,7 @@ def decode_effect(value, *, template=False):
                 if not isinstance(layer, dict) or set(layer) != {"effect", "opacity", "blend"}:
                     raise ValueError("invalid clip layer")
                 child = layer["effect"]
-                if not isinstance(child, dict) or not base <= child.keys() or not child.keys() <= base | {"kelvin"} or child["kind"] in ("layered", "timeline"):
+                if not isinstance(child, dict) or not base <= child.keys() or not child.keys() <= base | {"kelvin"} or child["kind"] in ("layered", "timeline", "mixed_static"):
                     raise ValueError("invalid clip effect")
                 if child["kind"] == "audio_spectrum":
                     if template:
@@ -510,7 +601,7 @@ def decode_effect(value, *, template=False):
             if not isinstance(raw, dict) or not {"effect", "opacity", "blend"} <= raw.keys() or not raw.keys() <= {"effect", "opacity", "blend", "devices"}:
                 raise ValueError("invalid layer fields")
             child = raw["effect"]
-            if not isinstance(child, dict) or not base <= child.keys() or not child.keys() <= base | {"kelvin"} or child["kind"] in ("layered", "timeline"):
+            if not isinstance(child, dict) or not base <= child.keys() or not child.keys() <= base | {"kelvin"} or child["kind"] in ("layered", "timeline", "mixed_static"):
                 raise ValueError("invalid nested effect")
             if child["kind"] == "audio_spectrum":
                 if template:
@@ -528,6 +619,8 @@ def decode_effect(value, *, template=False):
 def encode_preset(spec):
     result = {"kind": spec.kind.value, "period_seconds": spec.period_seconds,
               "brightness": spec.brightness, "color": list(spec.color), "width": spec.width}
+    if isinstance(spec,MixedStaticEffect):
+        result["mixed_targets"]={d:None if t is None else asdict(t) for d,t in spec.mixed_targets}
     if spec.kind is EffectKind.WHITE:
         result["kelvin"] = spec.kelvin
     if spec.kind is EffectKind.LAYERED:

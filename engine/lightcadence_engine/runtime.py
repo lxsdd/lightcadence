@@ -14,7 +14,7 @@ from .enrollment import PhysicalSessions
 from .audio import AudioHub
 from .library import ProjectLibrary
 from .scene_launch import SceneLaunches
-from .scene_drafts import AUTHORED_SCHEMA, create_authored_draft, decode_scene_draft, prepare_scene_draft, raw_state
+from .scene_drafts import AUTHORED_SCHEMA, create_authored_draft, decode_scene_draft, prepare_scene_draft, raw_state, mixed_scene_preset
 
 
 def fields(value, required, optional=()):
@@ -116,6 +116,8 @@ class PreviewRuntime:
                 self.ct_allowed(device, (state.kelvin, round(state.target.brightness * 100))))
 
     def calibrate(self, device, target, *, allow_dim=False):
+        if isinstance(target,PowerOffTarget):
+            return target
         transport = getattr(self, "device_transports", {}).get(device, {})
         correction = self.correction(device)
         if isinstance(target, KelvinTarget):
@@ -278,7 +280,7 @@ class PreviewRuntime:
             result["comparison"] = {"reference": comparison["reference"], "targets": {d:asdict(t) for d,t in comparison["targets"].items()}}
             if "variant" in comparison:
                 result["comparison"]["variant"] = comparison["variant"]
-        elif session.phase is Phase.RUNNING:
+        elif session.phase is Phase.RUNNING and session.effect.kind is not EffectKind.MIXED_STATIC:
             result["mix"] = self.manager.mix_state(session.id)
         timeline = self.manager.timeline_state(session.id)
         if timeline is not None:
@@ -327,6 +329,18 @@ class PreviewRuntime:
     def scene_draft_operation(self, body):
         """Shared inactive prepare and review, including unsaved edits."""
         op=body["op"]
+        if op=="scene_draft_publish":
+            fields(body,("op","revision","value","scene_key","draft_id","draft_revision","fingerprint"))
+            review=self.scene_draft_operation({"op":"scene_draft_review","revision":body["revision"],
+                       "value":body["value"],"scene_key":body["scene_key"]})["scene_draft_review"]
+            from .sessions import StaleRevision
+            if body["fingerprint"]!=review["fingerprint"]:
+                raise StaleRevision("review changed before fixed scene publication")
+            if not review["publish_ready"]:
+                raise ValueError("complete compatible fixed scene required")
+            scene_id=self.library.publish_scene_draft(body["revision"],body["draft_id"],
+                          body["draft_revision"],body["value"],body["scene_key"])
+            return {**self.state(),"published_scene_id":scene_id}
         fields(body,("op","revision","document","name") if op=="scene_draft_prepare" else
                ("op","revision","bindings","name") if op=="scene_draft_create" else
                ("op","revision","value","scene_key"))
@@ -391,12 +405,21 @@ class PreviewRuntime:
             nominal_entities={d["binding"]["entity_id"]:row["goal"] for d,row in active}
             if physical and all(row["status"] in ("off_preserved","projected") for _,row in active):
                 native_entities={d["binding"]["entity_id"]:row["ha"] for d,row in active}
+        publish_ready=False
+        publish_reason=None
+        try:
+            _name,devices,preset=mixed_scene_preset(draft,scene["key"])
+            if physical:
+                self.require_effect_compatibility(decode_effect(preset),devices)
+            publish_ready=True
+        except ValueError as exc:
+            publish_reason=str(exc)
         fingerprint=hashlib.sha256(json.dumps([self.instance_id,body["revision"],draft,scene["key"]],
                                             sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
         return {**self.state(),"scene_draft_review":{"instance_id":self.instance_id,"revision":body["revision"],
                 "scene_key":scene["key"],"name":scene["name"],"targets":rows,"fingerprint":fingerprint,
                 "complete":physical and all(row["status"] in ("unchanged","off_preserved","projected") for row in rows.values()),
-                "comparison_ready":comparison_ready,"nominal_entities":nominal_entities,
+                "comparison_ready":comparison_ready,"publish_ready":publish_ready,"publish_reason":publish_reason,"nominal_entities":nominal_entities,
                 "native_entities":native_entities,"hardware_qualified":False}}
 
     def review_effect_template(self, body):
@@ -448,7 +471,7 @@ class PreviewRuntime:
     def command(self, body):
         if isinstance(body,dict) and body.get("op")=="effect_template_review":
             return self.review_effect_template(body)
-        if isinstance(body, dict) and body.get("op") in ("scene_draft_prepare","scene_draft_create","scene_draft_review"):
+        if isinstance(body, dict) and body.get("op") in ("scene_draft_prepare","scene_draft_create","scene_draft_review","scene_draft_publish"):
             return self.scene_draft_operation(body)
         if isinstance(body, dict) and body.get("op") == "scene_start":
             replay, launch = self.scene_launches.prepare(body, self.library, bindings=self.device_bindings,
@@ -746,6 +769,15 @@ class PhysicalRuntime(PreviewRuntime):
             if device not in self.device_bindings:
                 row.update(status="incompatible",reasons=["Device not enrolled"])
                 continue
+            if effect.kind is EffectKind.MIXED_STATIC:
+                try:
+                    nominal=effect.render(0.,0.,device_id=device)
+                    if not isinstance(nominal,PowerOffTarget):
+                        self.project_target(device,nominal)
+                    self.validate_scene_comparison({device:self.calibrate(device,nominal,allow_dim=True)})
+                except ValueError as exc:
+                    row.update(status="incompatible",reasons=[str(exc)])
+                continue
             transport = self.device_transports[device]
             correction = self.correction(device)
             for span in effect.output_envelopes(device):
@@ -783,7 +815,7 @@ class PhysicalRuntime(PreviewRuntime):
                     row["status"]="potential_overlap"
             if row["status"]=="potential_overlap":
                 row["reasons"].append("Whole-effect envelope intersects excluded native CT range")
-        return {"scope":"declared_native_ct_exclusions","covers_live_mixer":True,
+        return {"scope":"declared_native_ct_exclusions","covers_live_mixer":effect.kind is not EffectKind.MIXED_STATIC,
                 "covers_all_elapsed":True,"hardware_qualified":False,
                 "clear":all(row["status"]=="clear_declared_limits" for row in rows.values()),
                 "devices":rows}
@@ -824,8 +856,11 @@ class PhysicalRuntime(PreviewRuntime):
                 continue
             row.update(profile=self.projection_profile(d),transport=self.device_transports[d])
             try:
-                self.validate_white_goals(effect,[d])
+                if effect.kind is not EffectKind.MIXED_STATIC:
+                    self.validate_white_goals(effect,[d])
                 corrected=self.calibrate(d,nominal,allow_dim=True)
+                if effect.kind is EffectKind.MIXED_STATIC:
+                    self.validate_scene_comparison({d:corrected})
                 row["corrected"]=asdict(corrected)
                 if not self.output_allowed(d,corrected):
                     raise ValueError("Sample target in excluded native CT range")
@@ -1035,7 +1070,7 @@ class PhysicalRuntime(PreviewRuntime):
             return self.state()
         if isinstance(body,dict) and body.get("op")=="effect_template_review":
             return self.review_effect_template(body)
-        if isinstance(body,dict) and body.get("op") in ("scene_draft_prepare","scene_draft_create","scene_draft_review"):
+        if isinstance(body,dict) and body.get("op") in ("scene_draft_prepare","scene_draft_create","scene_draft_review","scene_draft_publish"):
             return self.scene_draft_operation(body)
         if isinstance(body, dict) and body.get("op") == "calibration_project":
             fields(body, ("op", "revision", "devices", "targets"))

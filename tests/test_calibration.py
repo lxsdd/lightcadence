@@ -1049,3 +1049,78 @@ class AuthoredNativeProposalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(runtime.library.data["scene_drafts"],[])
         finally:
             await runtime.close()
+
+
+class PublishedMixedSceneTests(unittest.IsolatedAsyncioTestCase):
+    async def test_published_fixed_scene_ordinary_lease_off_restore_and_unchanged(self):
+        from dataclasses import replace
+        from engine.lightcadence_engine.scene_drafts import raw_state
+        from engine.lightcadence_engine.calibration import scene_raw_target
+        class CountAuthority(Authority):
+            def __init__(self):
+                super().__init__();self.reads=[];self.off_calls=[]
+            async def read(self,p):
+                self.reads.append(p.device_id)
+                return await super().read(p)
+            async def power_off(self,p,original):
+                self.off_calls.append(p.device_id)
+                self.states[p.device_id]=replace(original,power=False)
+                return True
+        authority=CountAuthority()
+        profiles=[ChromaProfile(d,d,"synthetic","test","127.0.0.1",0,10001+i,
+                  **({"ct_min_kelvin":1700,"ct_max_kelvin":6500} if d=="b" else {}))
+                  for i,d in enumerate(("a","b","c","d"))]
+        runtime=PhysicalRuntime(profiles,authority,enabled=True,transport_factory=lambda p,c:Adapter(p))
+        try:
+            await runtime.command(dict(op="library_save",kind="calibrations",id=None,revision=0,value=VALUE))
+            draft=(await runtime.command(dict(op="scene_draft_create",revision=1,name="Fixed",bindings=[
+                {"id":d,"entity_id":"light."+d} for d in ("a","b","c","d")])) )["prepared_scene_draft"]
+            goals=draft["scenes"][0]["targets"]
+            goals["light-1"]={"state":"on","color_mode":"rgb","rgb_color":[255,100,0],"brightness":128}
+            goals["light-2"]={"state":"on","color_mode":"color_temp","color_temp_kelvin":3000,"brightness":128}
+            goals["light-3"]={"state":"off"}
+            await runtime.command(dict(op="library_save",kind="scene_drafts",id=None,revision=1,value=draft))
+            saved=runtime.library.data["scene_drafts"][0]
+            review_body=dict(op="scene_draft_review",revision=2,value=draft,scene_key="scene")
+            review=(await runtime.command(review_body))["scene_draft_review"]
+            self.assertTrue(review["publish_ready"],review["publish_reason"])
+            pub={**review_body,"op":"scene_draft_publish","draft_id":saved["id"],
+                 "draft_revision":saved["revision"],"fingerprint":review["fingerprint"]}
+            with self.assertRaises(StaleRevision):
+                await runtime.command({**pub,"draft_revision":99})
+            out=await runtime.command(pub)
+            sid=out["published_scene_id"]
+            self.assertEqual(authority.reads,[])
+            self.assertEqual(runtime.manager.snapshots(),())
+            self.assertEqual(runtime.library.data["zones"][0]["devices"],["a","b","c"])
+            scene=runtime.library.data["scenes"][0]
+            self.assertIsNone(scene["effect"]["mixed_targets"]["d"])
+            with self.assertRaises(StaleRevision):
+                await runtime.command(pub)
+            start=dict(op="scene_start",request_id="fixed-play",scene_id=sid,library_revision=3,devices=["a","b","c"])
+            with self.assertRaises(StaleRevision):
+                await runtime.command({**start,"devices":["a","b","c","d"]})
+            self.assertEqual(authority.reads,[])
+            first=(await runtime.command(start))["sessions"][0]
+            await runtime.physical.output.drain()
+            self.assertEqual(first["scene_origin"]["scene_id"],sid)
+            self.assertNotIn("comparison",first)
+            self.assertNotIn("mix",first)
+            self.assertEqual(authority.off_calls,["c"])
+            self.assertNotIn("d",authority.reads)
+            self.assertIsNone(runtime.manager.owner("d"))
+            self.assertEqual(runtime.physical._adapters["c"].transport.frames,[])
+            self.assertEqual(runtime.physical._adapters["a"].transport.frames[-1].target,
+                             runtime.calibrate("a",scene_raw_target(raw_state(goals["light-1"])),allow_dim=True))
+            self.assertIsInstance(runtime.physical._adapters["b"].transport.frames[-1].target,KelvinTarget)
+            again=(await runtime.command(start))["sessions"][0]
+            self.assertEqual(again["id"],first["id"])
+            await runtime.physical.output.drain()
+            self.assertEqual(authority.off_calls,["c"])
+            runtime_authority=runtime.manager.snapshot(first["id"])
+            await runtime.command(dict(op="stop",session_id=first["id"],revision=runtime_authority.revision))
+            self.assertEqual(authority.states["c"],ORIGINAL)
+            self.assertNotIn("d",authority.reads)
+            self.assertEqual(runtime.manager.snapshots()[0].phase.value,"stopped")
+        finally:
+            await runtime.close()

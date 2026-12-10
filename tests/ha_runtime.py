@@ -961,6 +961,39 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             result=report["result"]["scene_draft_review"]
             assert result["native_entities"]=={b.entity_id:{"state":"off"}} and not result["comparison_ready"],result
             assert len(authority.writes)==before_new and authority.states==originals
+            # Saved mixed scenes go through the ordinary HA action, not the A/B path.
+            create_fixed={**create,"revision":runtime.library.data["revision"],"name":"Synthetic fixed",
+                          "bindings":[{"id":a.id,"entity_id":a.entity_id},{"id":b.id,"entity_id":b.entity_id}]}
+            async with await auth(session,admin) as fixed_ws:
+                fixed_draft=await command(fixed_ws,1,"lightcadence/physical",entry_id=entry_id,payload=create_fixed)
+                assert fixed_draft["success"],fixed_draft
+                value=fixed_draft["result"]["prepared_scene_draft"]
+                value["scenes"][0]["targets"]["light-1"]={"state":"off"}
+                saved=await command(fixed_ws,2,"lightcadence/physical",entry_id=entry_id,payload={
+                    "op":"library_save","kind":"scene_drafts","id":None,"revision":create_fixed["revision"],
+                    "instance_id":runtime.instance_id,"value":value})
+                assert saved["success"],saved
+                row=saved["result"]["library"]["scene_drafts"][-1]
+                review_payload={"op":"scene_draft_review","instance_id":runtime.instance_id,
+                                "revision":saved["result"]["library"]["revision"],"value":value,"scene_key":"scene"}
+                review=await command(fixed_ws,3,"lightcadence/physical",entry_id=entry_id,payload=review_payload)
+                assert review["success"] and review["result"]["scene_draft_review"]["publish_ready"],review
+                publish={**review_payload,"op":"scene_draft_publish","draft_id":row["id"],
+                         "draft_revision":row["revision"],"fingerprint":review["result"]["scene_draft_review"]["fingerprint"]}
+                fixed=await command(fixed_ws,4,"lightcadence/physical",entry_id=entry_id,payload=publish)
+                assert fixed["success"],fixed
+                fixed_id=fixed["result"]["published_scene_id"]
+                assert len(authority.writes)==before_new and authority.states==originals
+                started=await command(fixed_ws,5,"call_service",domain="lightcadence",service="start_scene",
+                                      service_data={"scene_id":fixed_id})
+                assert started["success"],started
+                assert runtime.manager.owner(a.id) is not None and runtime.manager.owner(b.id) is None
+                await runtime.physical.output.drain()
+                assert authority.states[a.id].power is False and authority.states[b.id]==originals[b.id]
+                stopped_fixed=await command(fixed_ws,6,"call_service",domain="lightcadence",service="stop_scene",
+                                            service_data={"scene_id":fixed_id})
+                assert stopped_fixed["success"] and authority.states==originals,stopped_fixed
+            print("HA_RUNTIME_FIXED_SCENE_PUBLISH_START_RESTORE=PASS")
             # Explicit timed start is exercised through the real HA action registry.
             # Fixed synthetic wall time avoids a real date or clock dependency.
             stamp="2030-01-02T03:00:00+00:00"

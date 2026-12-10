@@ -77,7 +77,7 @@ def create_app(token, runtime=None, *, maintenance_authority_token=None, mainten
             return error("invalid_content_type", 415)
         try:
             payload = await request.json()
-            if candidate or (isinstance(payload, dict) and payload.get("op") in ("library_save", "library_delete", "library_import", "timeline_control", "mix_control", "scene_start", "scene_draft_prepare", "scene_draft_create", "scene_draft_review", "effect_template_review")):
+            if candidate or (isinstance(payload, dict) and payload.get("op") in ("library_save", "library_delete", "library_import", "timeline_control", "mix_control", "scene_start", "scene_draft_prepare", "scene_draft_create", "scene_draft_review", "scene_draft_publish", "effect_template_review")):
                 if not isinstance(payload, dict) or payload.get("instance_id") != runtime.instance_id:
                     return error("stale_instance", 409)
                 payload = {k: v for k, v in payload.items() if k != "instance_id"}

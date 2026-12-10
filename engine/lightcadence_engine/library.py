@@ -11,11 +11,11 @@ import tempfile
 from uuid import UUID, uuid4
 
 from .chroma import _unique_pairs
-from .effects import decode_effect, encode_preset
+from .effects import decode_effect, encode_preset, EffectKind
 from .sessions import StaleRevision, StopPolicy
 from .spatial import geometry, spatial_paths, related_lights
 from .calibration import Correction, compile_profiles, PROFILE_FIELDS, OPTIONAL_PROFILE_FIELDS, DRAFT_FIELDS, decode_draft
-from .scene_drafts import DRAFT_FIELDS as SCENE_DRAFT_FIELDS, decode_scene_draft, source_identity
+from .scene_drafts import DRAFT_FIELDS as SCENE_DRAFT_FIELDS, decode_scene_draft, source_identity, mixed_scene_preset
 
 
 def exact(obj, keys):
@@ -107,8 +107,11 @@ class ProjectLibrary:
                 elif kind == "scenes":
                     if obj["zone_id"] not in zones:
                         raise ValueError("unknown zone reference")
-                    decode_effect(obj["effect"], template=True).validate_targets(zone_members[obj["zone_id"]])
-                    StopPolicy(obj["stop_policy"])
+                    spec=decode_effect(obj["effect"],template=True)
+                    spec.validate_targets(zone_members[obj["zone_id"]])
+                    policy=StopPolicy(obj["stop_policy"])
+                    if spec.kind is EffectKind.MIXED_STATIC and (policy is not StopPolicy.RESTORE or "spatial_path" in obj):
+                        raise ValueError("fixed scene requires restore policy and no spatial path")
                     if "spatial_path" in obj:
                         path = obj["spatial_path"]
                         exact(path, ("floorplan_id", "path_id", "geometry_fingerprint"))
@@ -165,6 +168,10 @@ class ProjectLibrary:
                 exact(value, ("name", "devices"))
                 item = {"name": name(value["name"]), "devices": members(value["devices"])}
             elif kind == "scenes":
+                if old is not None and old["effect"]["kind"]=="mixed_static":
+                    raise ValueError("publish a revised draft instead of overwriting fixed scene")
+                if isinstance(value,dict) and isinstance(value.get("effect"),dict) and value["effect"].get("kind")=="mixed_static":
+                    raise ValueError("publish fixed scenes from an explicitly reviewed draft")
                 exact(value, ("name", "zone_id", "effect", "stop_policy") + (("spatial_path",) if isinstance(value, dict) and "spatial_path" in value else ()))
                 item = {"name": name(value["name"]), "zone_id": value["zone_id"],
                         "effect": effect(value["effect"]), "stop_policy": StopPolicy(value["stop_policy"]).value}
@@ -236,6 +243,31 @@ class ProjectLibrary:
         if self.directory is not None:
             self._save(doc)
         self.data = doc
+
+    def publish_scene_draft(self,revision,draft_id,draft_revision,value,scene_key):
+        """One local library transaction for the fixed scene and its active zone."""
+        if self.fault or (self.directory is not None and self.lock is None):
+            raise OSError("library unavailable")
+        if type(revision) is not int or revision!=self.data["revision"]:
+            raise StaleRevision("refresh scene draft library")
+        saved=next((r for r in self.data["scene_drafts"] if r["id"]==draft_id),None)
+        if (saved is None or type(draft_revision) is not int or saved["revision"]!=draft_revision
+                or {k:saved[k] for k in SCENE_DRAFT_FIELDS}!=value):
+            raise StaleRevision("save and review the exact draft revision")
+        title,devices,spec=mixed_scene_preset(value,scene_key)
+        doc=deepcopy(self.data)
+        stamp=datetime.now(timezone.utc).isoformat()
+        zone_id,scene_id=str(uuid4()),str(uuid4())
+        doc["zones"].append({"schema_version":1,"id":zone_id,"revision":1,"updated_at":stamp,
+                             "name":name(title)+" · Lichtstimmung","devices":devices})
+        doc["scenes"].append({"schema_version":1,"id":scene_id,"revision":1,"updated_at":stamp,
+                              "name":name(title),"zone_id":zone_id,"effect":spec,"stop_policy":"restore"})
+        doc["revision"]+=1
+        self.validate(doc)
+        if self.directory is not None:
+            self._save(doc)
+        self.data=doc
+        return scene_id
 
     def import_scene(self, body):
         """Atomic new zone + scene, never edit originals or an existing preset."""

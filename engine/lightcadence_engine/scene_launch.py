@@ -67,6 +67,8 @@ class SceneLaunches:
                 raise StaleRevision("saved spatial geometry changed; explicitly review and save again")
             positions = path["positions"]
         params = deepcopy(scene["effect"])
+        if params["kind"] == "mixed_static" and ("path_id" in body or saved_path is not None):
+            raise ValueError("fixed scene does not accept a spatial effect path")
         template = decode_effect(params, template=True)
         if template.audio_source is not None:
             source = body.get("audio_source")

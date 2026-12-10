@@ -16,15 +16,16 @@ type Library={revision:number;fault:boolean;scene_drafts?:DraftRow[]};
 type Nominal={red:number;green:number;blue:number;brightness:number;kelvin?:number};
 export type DraftSeed={instance:string;revision:number;name:string;mode:"layered"|"timeline";targets:{id:string;entity_id:string;nominal:Nominal}[]};
 type ReviewRow={nominal?:Nominal|null;original:Target;goal:Target;device_id:string|null;status:string;reason?:string;ha?:Record<string,unknown>;profile?:{name:string;scope:string;revision:number}|null;comparison_blocked?:string|null;ab_status?:string;ab_reason?:string};
-export type DraftReview={instance_id:string;revision:number;scene_key:string;name:string;targets:Record<string,ReviewRow>;complete:boolean;comparison_ready?:boolean;fingerprint?:string;nominal_entities?:Record<string,Record<string,unknown>>|null;native_entities?:Record<string,Record<string,unknown>>|null;hardware_qualified:false};
+export type DraftReview={instance_id:string;revision:number;scene_key:string;name:string;targets:Record<string,ReviewRow>;complete:boolean;comparison_ready?:boolean;publish_ready?:boolean;publish_reason?:string;fingerprint?:string;nominal_entities?:Record<string,Record<string,unknown>>|null;native_entities?:Record<string,Record<string,unknown>>|null;hardware_qualified:false};
 type Fence={instance_id:string;revision:number};
 export type SceneDraftCommand=Fence&(
  {op:"scene_draft_prepare";document:Record<string,unknown>;name:string}|
  {op:"scene_draft_create";bindings:Binding[];name:string}|
  {op:"scene_draft_review";value:DraftValue;scene_key:string}|
+ {op:"scene_draft_publish";value:DraftValue;scene_key:string;draft_id:string;draft_revision:number;fingerprint:string}|
  {op:"scene_draft_ab_start";value:DraftValue;scene_key:string;fingerprint:string;request_id:string;include_off:boolean}|
  {op:"library_save"|"library_delete";kind:"scene_drafts";id:string|null;value:DraftValue|null});
-type Result={instance_id:string;library?:Library;prepared_scene_draft?:DraftValue;scene_draft_review?:DraftReview};
+type Result={instance_id:string;library?:Library;prepared_scene_draft?:DraftValue;scene_draft_review?:DraftReview;published_scene_id?:string};
 type HistoryEntry={value:DraftValue;sceneKey:string};
 // Bound browser-local edit history, not the number of devices, scenes or sessions.
 const HISTORY_LIMIT=40;
@@ -226,6 +227,16 @@ export class LightCadenceSceneDrafts extends LitElement{
     this.emit({op:remove?"library_delete":"library_save",kind:"scene_drafts",id:this.selectedId||null,revision:this.baseRevision,
       instance_id:this.instanceId,value:remove?null:asValue(this.draft)});
   }
+  private get publishReady(){
+    const saved=this.library?.scene_drafts?.find(d=>d.id===this.selectedId),r=this.currentReview;
+    return !!(this.current&&!this.dirty&&this.valid&&saved&&this.draft&&this.scene&&r?.publish_ready&&r.fingerprint);
+  }
+  private publish(){
+    const saved=this.library?.scene_drafts?.find(d=>d.id===this.selectedId),r=this.currentReview;
+    if(this.disabled||!this.publishReady||!saved||!r?.fingerprint||!this.draft)return;
+    this.emit({op:"scene_draft_publish",instance_id:this.instanceId,revision:this.baseRevision,
+      draft_id:saved.id,draft_revision:saved.revision,value:asValue(this.draft),scene_key:this.sceneKey,fingerprint:r.fingerprint});
+  }
   private requestReview(){
     if(this.disabled||!this.current||!this.valid||!this.scene||!this.draft)return;
     this.clearReview();this.emit({op:"scene_draft_review",instance_id:this.instanceId,revision:this.baseRevision,value:asValue(this.draft),scene_key:this.sceneKey});
@@ -245,6 +256,8 @@ export class LightCadenceSceneDrafts extends LitElement{
           status:x.status,reason:x.reason,comparisonBlocked:x.ab_reason}]))};
       this.dispatchEvent(new CustomEvent("scene-draft-spatial",{detail:spatial,bubbles:true,composed:true}));
       this.message="Draft reviewed — no lamp or scene changed.";
+    }else if(command.op==="scene_draft_publish"&&state.published_scene_id){
+      this.baseRevision=state.library.revision;this.clearReview();this.message="Lichtstimmung bereitgestellt. Auf der Übersicht auswählen und ausdrücklich einschalten. Kein Licht geändert.";
     }else if(command.op==="library_save"){
       const row=command.id?state.library.scene_drafts?.find(d=>d.id===command.id):state.library.scene_drafts?.at(-1);
       if(!row)return;
@@ -336,6 +349,8 @@ export class LightCadenceSceneDrafts extends LitElement{
           <h4>3. Prüfen und speichern</h4><p>Speichern legt nur einen lokalen Entwurf an. Die vorhandenen HA-Szenen und Lampen bleiben unverändert.</p>
           <button class="designer-main" ?disabled=${locked||!this.valid} @click=${()=>this.requestReview()}>Lichtstimmung prüfen</button>
           <button class="primary designer-main" ?disabled=${locked||!this.valid||!this.dirty} @click=${()=>this.save()}>Entwurf speichern</button>
+          <h4>4. Zur Wiedergabe bereitstellen</h4><p>Speichere zuerst den Entwurf und prüfe ihn erneut. Bereitstellen erzeugt eine eigenständige Lichtstimmung. Aus bleibt Aus; unveränderte Leuchten erhalten keinen Befehl. Beim Beenden wird das ursprüngliche Licht wiederhergestellt.</p>
+          <button class="primary designer-main" ?disabled=${locked||!this.publishReady} @click=${()=>this.publish()}>Lichtstimmung bereitstellen</button>${r&&!r.publish_ready?html`<p>Bereitstellen noch nicht möglich: Prüfe die Zielwerte, Zuordnungen und eingerichteten Leuchten.</p>`:nothing}
           ${r?html`<p role="status">${r.complete?"Vollständiger berechneter Vorschlag.":"Vorschlag nicht vollständig – Details prüfen."} Keine Geräteabnahme.</p><button ?disabled=${locked||!this.seedTargets} @click=${()=>this.stage("layered")}>Nur eingeschaltete Leuchten im Effekteditor vorbereiten</button><p>Ausgeschaltete und unveränderte Leuchten bleiben im Entwurf. Sie werden bei dieser Übernahme nicht gesteuert.</p>`:nothing}
         `:nothing}
         <details><summary>Entwurf verlassen oder neu laden</summary><p>Nicht gespeicherte Änderungen gehen dabei verloren.</p><button ?disabled=${this.disabled} @click=${()=>this.load(this.selectedId)}>Änderungen verwerfen / neu laden</button><button ?disabled=${this.disabled||this.dirty} @click=${()=>this.load("")}>Neuen Entwurf beginnen</button></details>`:nothing}

@@ -171,3 +171,36 @@ class SceneLaunchHTTPTests(unittest.IsolatedAsyncioTestCase):
             status, replay = await post(body, headers)
             self.assertEqual(status, 200)
             self.assertEqual(replay["sessions"], result["sessions"])
+
+
+class PublishedMixedScenePersistenceTests(unittest.TestCase):
+    def test_persisted_nominal_scene_keeps_unchanged_out_of_preview_lease(self):
+        from engine.lightcadence_engine.effects import decode_effect, PowerOffTarget
+        with tempfile.TemporaryDirectory() as root:
+            runtime=PreviewRuntime(lambda:0.)
+            runtime.library=ProjectLibrary(root)
+            value=runtime.command(dict(op="scene_draft_create",revision=0,name="Fixed",bindings=[
+                {"id":d,"entity_id":"light."+d} for d in ("a","b","c")]))["prepared_scene_draft"]
+            value["scenes"][0]["targets"]["light-1"]={"state":"on","color_mode":"rgb","rgb_color":[255,0,0],"brightness":128}
+            value["scenes"][0]["targets"]["light-2"]={"state":"off"}
+            saved=save(runtime,"scene_drafts",value)
+            body=dict(op="scene_draft_review",revision=1,value=value,scene_key="scene")
+            review=runtime.command(body)["scene_draft_review"]
+            self.assertTrue(review["publish_ready"])
+            scene_id=runtime.command({**body,"op":"scene_draft_publish","draft_id":saved["id"],
+                                     "draft_revision":saved["revision"],"fingerprint":review["fingerprint"]})["published_scene_id"]
+            runtime.library.close()
+            reopened=PreviewRuntime(lambda:0.)
+            reopened.library=ProjectLibrary(root)
+            try:
+                scene=reopened.library.data["scenes"][0]
+                self.assertEqual(scene["id"],scene_id)
+                spec=decode_effect(scene["effect"],template=True)
+                self.assertIsInstance(spec.render(0.,0.,device_id="b"),PowerOffTarget)
+                with self.assertRaises(ValueError):
+                    spec.render(0.,0.,device_id="c")
+                out=reopened.command(dict(op="scene_start",request_id="reopen",scene_id=scene_id,library_revision=2,devices=["a","b"]))
+                self.assertEqual(tuple(out["sessions"][0]["devices"]),("a","b"))
+                self.assertIsNone(reopened.manager.owner("c"))
+            finally:
+                reopened.library.close()

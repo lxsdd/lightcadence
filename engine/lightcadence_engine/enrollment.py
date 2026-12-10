@@ -485,9 +485,14 @@ class PhysicalSessions:
         if comparison is not None and (set(comparison) != set(selected) or (comparison_alt is None and (reference not in selected or len(selected) < 2)) or policy is not StopPolicy.RESTORE):
             raise SessionError("invalid comparison selection")
         off = {d for d,t in (comparison or {}).items() if isinstance(t,PowerOffTarget)}
-        if off != {d for d,t in (comparison_alt or {}).items() if isinstance(t,PowerOffTarget)} or any(
-                not callable(getattr(self._adapters[d].state_port,"power_off",None)) for d in off):
+        if effect.kind is EffectKind.MIXED_STATIC:
+            if comparison is not None or policy is not StopPolicy.RESTORE or self.effect_preflight is None:
+                raise SessionError("fixed scene requires ordinary restore lease and native preflight")
+            off = effect.power_off_devices()
+        elif off != {d for d,t in (comparison_alt or {}).items() if isinstance(t,PowerOffTarget)}:
             raise SessionError("explicit power-only path required for both variants")
+        if any(not callable(getattr(self._adapters[d].state_port,"power_off",None)) for d in off):
+            raise SessionError("explicit power-only path unavailable")
         if timeline_start is not None and (not isinstance(timeline_start, TimelineStart) or comparison is not None):
             raise SessionError("invalid timed launch")
         fingerprint = (zone_id, selected, effect, policy, timeline_start, trial_fps,
@@ -507,7 +512,7 @@ class PhysicalSessions:
         self._check_recovery(selected)
         if timeline_start is not None:
             timeline_start.validate(effect, self.output.clock())
-        if comparison is None and effect.white_goals(selected):
+        if comparison is None and effect.kind is not EffectKind.MIXED_STATIC and effect.white_goals(selected):
             if self.white_preflight is None:
                 raise SessionError("explicit white goals require capability and calibration preflight")
             self.white_preflight(effect, selected)

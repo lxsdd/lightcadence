@@ -194,6 +194,39 @@ class EnrollmentTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["hardware_qualified"])
         self.assertFalse(result["trace_invalid"])
 
+    async def test_manual_handover_finalizes_last_trial_without_history_scan(self):
+        at=[100.]
+        profile=replace(self.p,model="color4",interval=.1)
+        self.runtime=PhysicalSessions([profile],self.state,enabled=True,clock=lambda:at[0])
+        self.addCleanup(self.runtime._adapters["lamp"].transport.close)
+        effect=Effect(EffectKind.TIMELINE,tracks=(Track("trial",(Clip(0,24,Layer(EFFECT)),)),),
+                      loop=False,auto_end=True)
+        base=self.runtime.output.devices["lamp"]
+        pending=asyncio.create_task(self.runtime.start("trial-detach","zone",["lamp"],effect,trial_fps=20))
+        msg,addr=await self.receive()
+        self.assertEqual(msg["method"],"udp_sess_new")
+        self.peer.sendto(json.dumps({"id":msg["id"],"method":"udp_sess_token",
+            "params":{"token":"a"*32}}).encode(),addr)
+        session=await pending
+        self.runtime.tick()
+        await self.runtime.output.drain()
+        self.assertEqual((await self.receive())[0]["method"],"set_scene")
+        at[0]+=1.
+        async with self.runtime.manual_handover("lamp"):
+            self.assertIsNone(self.runtime.manager.owner("lamp"))
+        self.assertEqual(self.runtime.manager.running_ids(),())
+        self.runtime.tick()
+        result=self.runtime.trial_result(session.id)
+        self.assertEqual(result["stop_reason"],"detached")
+        self.assertFalse(result["restore_confirmed_by_engine"])
+        self.assertFalse(result["measurement_complete"])
+        self.assertFalse(result["hardware_qualified"])
+        self.assertIs(self.runtime.output.devices["lamp"],base)
+        self.assertEqual(self.runtime._trial_traces,{})
+        self.assertEqual(self.state.writes,[])
+        self.runtime.tick()
+        self.assertEqual(self.runtime.trial_result(session.id),result)
+
     async def test_rate_trial_invalid_or_failed_admission_never_changes_cadence(self):
         effect = Effect(EffectKind.TIMELINE, tracks=(Track("trial", (Clip(0,24,Layer(EFFECT)),)),),
                         loop=False, auto_end=True)

@@ -293,3 +293,17 @@ or timed timeline. Generic effect editing cannot overwrite a fixed scene: edit
 its draft and publish a new copy. No automatic start, live hardware acceptance or
 claim of measured NAS performance. The previous ON-only staging and A/B paths
 remain independent. Native HA action uses existing scene_start and stop_scene.
+
+
+### Review II: render work follows current leases, not stopped history
+
+R2-013: the existing owner map is the authoritative live render index. Preview
+and physical runtime tick paths no longer copy historical or STOPPING session
+snapshots. Physical admission/stop/restore, idempotency, retained history and
+explicit full state responses keep the existing contracts. Pending trial traces
+are checked separately so a last-lamp manual handover still finalizes evidence
+without falsely claiming restore. Regression fixtures count original snapshot
+construction at 0/32/128/512 historical sessions with a live lease and a fenced
+STOPPING lease. This is a deterministic work-count regression, not NAS CPU,
+network jitter, wall-time or memory-use evidence; full state JSON still retains
+history and is not bounded by this change.

@@ -1165,3 +1165,62 @@ class PublishedMixedSceneTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(runtime.manager.snapshots(),())
         finally:
             await runtime.close()
+
+
+
+class RenderHistoryScalingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_native_preview_and_physical_ticks_ignore_stopped_history(self):
+        from unittest.mock import patch
+        from engine.lightcadence_engine.sessions import _Session, Phase, StopPolicy
+        profile=ChromaProfile("live","live","synthetic","test","127.0.0.1",0,10001)
+        original_snapshot=_Session.snapshot
+        for physical in (False,True):
+            for count in (0,32,128,512):
+                runtime=(PhysicalRuntime([profile],Authority(),enabled=True,clock=lambda:100.,
+                                         transport_factory=lambda p,c:Adapter(p))
+                         if physical else PreviewRuntime(lambda:100.))
+                with self.subTest(runtime=type(runtime).__name__,history=count):
+                    try:
+                        manager=runtime.manager
+                        effect=Effect(EffectKind.STATIC)
+                        archive=[]
+                        for n in range(count):
+                            session=manager.start(f"history-{n}","history",{"live":ORIGINAL},
+                                                  effect,StopPolicy.HOLD)
+                            manager.begin_stop(session.id,session.revision)
+                            archive.append(manager.finish_stop(session.id,manager.snapshot(session.id).revision))
+                        live=(await runtime.physical.start("live","live",["live"],effect,StopPolicy.HOLD)
+                              if physical else manager.start("live","live",{"live":ORIGINAL},effect,StopPolicy.HOLD))
+                        visits=[]
+                        def counted(session):
+                            visits.append((session.id,session.phase))
+                            return original_snapshot(session)
+                        with patch.object(_Session,"snapshot",new=counted):
+                            runtime.tick()
+                        if physical:
+                            await runtime.physical.output.drain()
+                        self.assertEqual(visits,[(live.id,Phase.RUNNING)])
+                        self.assertEqual(runtime.targets["live"]["session_id"],live.id)
+                        manager.begin_stop(live.id,live.revision)
+                        self.assertEqual(manager.running_ids(),())
+                        # STOPPING owns the lamp until completed, never renders.
+                        self.assertEqual(manager.owner("live"),live.id)
+                        visits.clear()
+                        with patch.object(_Session,"snapshot",new=counted):
+                            runtime.tick()
+                        self.assertEqual(visits,[])
+                        self.assertEqual(runtime.targets,{})
+                        revision=manager.snapshot(live.id).revision
+                        stopped=(await runtime.physical.stop(live.id,revision) if physical
+                                 else manager.finish_stop(live.id,revision))
+                        self.assertEqual(stopped.phase,Phase.STOPPED)
+                        self.assertIsNone(manager.owner("live"))
+                        if archive:
+                            replay=manager.start("history-0","history",{"live":ORIGINAL},
+                                                 effect,StopPolicy.HOLD)
+                            self.assertEqual(replay,archive[0])
+                            self.assertEqual(manager.snapshot(archive[-1].id),archive[-1])
+                        self.assertEqual(len(runtime.state()["sessions"]),count+1)
+                        print(f"RENDER_HISTORY {type(runtime).__name__} archived={count} live_snapshots=1 idle_snapshots=0")
+                    finally:
+                        await runtime.close()

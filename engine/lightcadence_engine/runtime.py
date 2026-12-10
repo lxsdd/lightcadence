@@ -244,9 +244,7 @@ class PreviewRuntime:
     def tick(self):
         at = self.clock()
         active = {}
-        for session in self.manager.snapshots():
-            if session.phase is not Phase.RUNNING:
-                continue
+        for session in self.manager.running_snapshots():
             if self.manager.auto_end_due(session.id, at):
                 self.manager.begin_stop(session.id, session.revision)
                 self.manager.finish_stop(session.id, self.manager.snapshot(session.id).revision)
@@ -611,15 +609,16 @@ class PhysicalRuntime(PreviewRuntime):
 
     def _fence_auto_end(self):
         at = self.clock()
-        for session in self.manager.snapshots():
-            if self.manager.auto_end_due(session.id, at):
+        for sid in self.manager.running_ids():
+            if self.manager.auto_end_due(sid, at):
                 # Fence output synchronously, before scheduling one stop transaction.
-                self.manager.begin_stop(session.id, session.revision)
-                self.physical.note_trial_stop(session.id, at, "auto_end")
-                revision = self.manager.snapshot(session.id).revision
-                task = asyncio.create_task(self.physical.stop(session.id, revision))
-                self._ending[session.id] = task
-                task.add_done_callback(lambda done, sid=session.id: self._end_done(sid, done))
+                session = self.manager.snapshot(sid)
+                self.manager.begin_stop(sid, session.revision)
+                self.physical.note_trial_stop(sid, at, "auto_end")
+                revision = self.manager.snapshot(sid).revision
+                task = asyncio.create_task(self.physical.stop(sid, revision))
+                self._ending[sid] = task
+                task.add_done_callback(lambda done, sid=sid: self._end_done(sid, done))
 
     async def run(self):
         # Keep the 60 Hz render grid. A pending Chroma mailbox can wake the
@@ -654,9 +653,7 @@ class PhysicalRuntime(PreviewRuntime):
         self._fence_auto_end()
         self.physical.tick()
         active = {}
-        for session in self.manager.snapshots():
-            if session.phase is not Phase.RUNNING:
-                continue
+        for session in self.manager.running_snapshots():
             for device in session.devices:
                 frame = self.manager.peek_latest(device)
                 if frame is not None and self.manager.frame_is_current(frame):

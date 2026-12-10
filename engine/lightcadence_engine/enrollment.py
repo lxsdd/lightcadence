@@ -695,9 +695,13 @@ class PhysicalSessions:
                     self.journal.close()
 
     def tick(self):
-        for session in self.manager.snapshots():
-            self._finish_trial(session)
-            self.manager.render(session.id)
+        # A manual handover may finish a trial outside the normal stop/detach
+        # wrapper. Retain its evidence, but visit pending traces only.
+        for sid in tuple(self._trial_traces):
+            if self.manager.phase(sid) is Phase.STOPPED:
+                self._finish_trial(self.manager.snapshot(sid))
+        for sid in self.manager.running_ids():
+            self.manager.render(sid)
         self.output.pump()
 
     async def detach(self, session_id, revision, device_id):

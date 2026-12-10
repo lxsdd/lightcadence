@@ -193,6 +193,21 @@ class SessionManager:
     def snapshots(self) -> tuple[SessionSnapshot, ...]:
         return tuple(s.snapshot() for s in self._sessions.values())
 
+    def running_ids(self) -> tuple[str, ...]:
+        """Only current owners can render; history and STOPPING stay fenced.
+
+        Derive from the authoritative lease map, not a second mutable index.
+        Return a stable iteration snapshot of IDs, never copy historical state.
+        """
+        return tuple(sid for sid in dict.fromkeys(self._owners.values())
+                     if self._sessions[sid].phase is Phase.RUNNING)
+
+    def running_snapshots(self) -> tuple[SessionSnapshot, ...]:
+        return tuple(self._sessions[sid].snapshot() for sid in self.running_ids())
+
+    def phase(self, session_id: str) -> Phase:
+        return self._get(session_id).phase
+
     def owner(self, device_id: str) -> str | None:
         return self._owners.get(device_id)
 

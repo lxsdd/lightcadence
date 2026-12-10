@@ -1926,7 +1926,7 @@ try {
     assert.equal(await publish.isDisabled(),true);
     await designer.getByRole("button",{name:"Lichtstimmung prüfen",exact:true}).click();
     await publish.click();
-    await designer.getByText("Lichtstimmung bereitgestellt. Auf der Übersicht auswählen und ausdrücklich einschalten. Kein Licht geändert.",{exact:true}).waitFor();
+    await designer.locator("p[role=status]:visible").filter({hasText:"Lichtstimmung bereitgestellt. Auf der Übersicht auswählen und ausdrücklich einschalten. Kein Licht geändert."}).waitFor();
     const calls=await page.evaluate(()=>window.fixedCalls);
     assert.deepEqual(calls.map(p=>p.op),["scene_draft_review","scene_draft_publish"]);
     assert.equal(calls[1].draft_id,"draft-id");assert.equal(calls[1].draft_revision,1);assert.equal(calls[1].fingerprint,"b".repeat(64));

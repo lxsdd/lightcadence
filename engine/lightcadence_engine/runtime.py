@@ -1236,7 +1236,7 @@ class PhysicalRuntime(PreviewRuntime):
             self.tick()
             return self.state()
         if isinstance(body,dict) and body.get("op")=="live_static":
-            fields(body,("op","session_id","revision","color","brightness"))
+            fields(body,("op","session_id","revision","color","brightness"),("kelvin",))
             sid=identity(body["session_id"])
             if sid in self.physical.trial_rates or sid in self._ending:
                 raise ValueError("fixed trial or ending session")
@@ -1244,8 +1244,20 @@ class PhysicalRuntime(PreviewRuntime):
             self.validate_primary_devices(session.devices)
             if any(self.physical._adapters[d].terminal_failure() for d in session.devices):
                 raise ValueError("uncertain output; stop and restore first")
+            kelvin = body.get("kelvin")
+            if session.effect.kind is EffectKind.WHITE:
+                if type(kelvin) is not int or any(
+                        not (tr := self.device_transports[d]).get("dual_mode")
+                        or not tr["ct_min_kelvin"] <= kelvin <= tr["ct_max_kelvin"]
+                        for d in session.devices):
+                    raise ValueError("live white requires a common native variable CT range")
+            elif "kelvin" in body:
+                raise ValueError("Kelvin requires a running white effect")
+            def validate(effect, devices):
+                self.validate_white_goals(effect, devices)
+                self.require_effect_compatibility(effect, devices)
             self.manager.live_static(sid,body["revision"],body["color"],body["brightness"],
-                                     self.require_effect_compatibility)
+                                     validate,kelvin=kelvin)
             self.tick()
             return self.state()
         if isinstance(body, dict) and body.get("op") == "mix_control":

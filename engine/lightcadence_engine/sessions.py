@@ -383,17 +383,22 @@ class SessionManager:
             session.latest.pop(device, None)
         return session.snapshot()
 
-    def live_static(self,session_id,revision,color,brightness,validate):
+    def live_static(self,session_id,revision,color,brightness,validate,*,kelvin=None):
         """Revisioned update of the current target; never reacquire or resnapshot."""
         session=self._revision(session_id,revision)
-        if session.phase is not Phase.RUNNING or session.comparison is not None or session.effect.kind is not EffectKind.STATIC:
+        if session.phase is not Phase.RUNNING or session.comparison is not None or session.effect.kind not in (EffectKind.STATIC, EffectKind.WHITE):
             raise SessionError("session is not a running static effect")
+        if (session.effect.kind is EffectKind.WHITE and (type(kelvin) is not int or not 1700<=kelvin<=6500)
+                or session.effect.kind is EffectKind.STATIC and kelvin is not None):
+            raise SessionError("invalid static white target")
         if (not isinstance(color,list) or len(color)!=3 or
                 any(type(v) not in (int,float) or not isfinite(v) or not 0<=v<=1 for v in color)
                 or not any(color) or type(brightness) not in (int,float)
                 or not isfinite(brightness) or not .01<=brightness<=1):
             raise SessionError("invalid positive static target")
-        effect=replace(session.effect,color=tuple(color),brightness=float(brightness))
+        if session.effect.kind is EffectKind.WHITE and tuple(color)!=(1,1,1):
+            raise SessionError("native white requires neutral RGB")
+        effect=replace(session.effect,color=tuple(color),brightness=float(brightness),kelvin=kelvin)
         validate(effect,tuple(session.positions))
         if effect==session.effect:
             return session.snapshot()

@@ -274,6 +274,36 @@ class WhiteSceneTests(unittest.IsolatedAsyncioTestCase):
             self.assertCountEqual(auth.writes,[("a",ORIGINAL),("b",ORIGINAL)])
         finally: await runtime.close()
 
+    async def test_live_native_white_updates_keep_lease_and_restore(self):
+        auth=Authority()
+        profiles=[ChromaProfile("a","a","white","test","127.0.0.1",1,10001,"yeelight_tcp",None,2700,6500),
+                  ChromaProfile("b","b","white","test","127.0.0.1",1,10002,"yeelight_tcp",None,3000,5000)]
+        runtime=PhysicalRuntime(profiles,auth,enabled=True,transport_factory=lambda p,c:Adapter(p))
+        try:
+            state=await runtime.command(dict(op="start",request_id="white",zone_id="white",devices=["a","b"],effect=WHITE,stop_policy="restore"))
+            s=state["sessions"][0]
+            cmd=dict(op="live_static",session_id=s["id"],revision=s["revision"],color=[1,1,1],brightness=.6,kelvin=4500)
+            for bad in ({**cmd,"kelvin":5200},{**cmd,"kelvin":True},{**cmd,"color":[1,0,0]}, {k:v for k,v in cmd.items() if k!="kelvin"}):
+                with self.assertRaises((ValueError,RuntimeError)): await runtime.command(bad)
+                self.assertEqual(runtime.manager.snapshot(s["id"]).revision,s["revision"])
+            result=await runtime.command(cmd)
+            current=result["sessions"][0]
+            self.assertEqual(current["revision"],s["revision"]+1)
+            self.assertEqual(current["generation"],s["generation"]+1)
+            for d in ("a","b"):
+                self.assertEqual(runtime.manager.owner(d),s["id"])
+                self.assertEqual(result["targets"][d]["target"]["kelvin"],4500)
+                self.assertEqual(result["targets"][d]["target"]["brightness"],.6)
+            with self.assertRaises(StaleRevision): await runtime.command(cmd)
+            unchanged=await runtime.command({**cmd,"revision":current["revision"]})
+            self.assertEqual(unchanged["sessions"][0]["revision"],current["revision"])
+            self.assertEqual(auth.writes,[])
+            auth.simulate_changed_output("a","b")
+            await runtime.command(dict(op="stop",session_id=s["id"],revision=current["revision"]))
+            self.assertEqual(auth.states,{"a":ORIGINAL,"b":ORIGINAL})
+            self.assertCountEqual(auth.writes,[("a",ORIGINAL),("b",ORIGINAL)])
+        finally: await runtime.close()
+
     async def test_related_light_commands_reject_before_any_hardware_read(self):
         class NoIO(Authority):
             async def read(self,p):

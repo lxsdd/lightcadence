@@ -1999,6 +1999,62 @@ try {
       }finally{await page.close();}
     }
   });
+  await test("native common white uses visual presets and revisioned live input",async()=>{
+    for(const viewport of [{width:1280,height:850},{width:390,height:844}]){
+      const page=await browser.newPage({viewport});
+      try{
+        await page.goto(origin);
+        await page.evaluate(async()=>{
+          await customElements.whenDefined("lightcadence-ha-panel");
+          document.querySelector("lightcadence-panel")?.remove();
+          const el=document.createElement("lightcadence-ha-panel");
+          const lamps=["a","b"].map((id,i)=>({id,name:"Fixture "+id,entity_id:"light."+id,available:true,area_id:"room",area_name:"Wohnzimmer",transport:{kind:"yeelight_tcp",interval_seconds:.1,ct_min_kelvin:i?2700:1700,ct_max_kelvin:i?5000:6500}}));
+          const state={schema_version:1,instance_id:"white",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a","b"],sessions:[],targets:{},library:{revision:1,zones:[],scenes:[],persistent:true,fault:false}};
+          const ctx=window.nativeWhite={state,lamps,calls:[]};
+          el.hass={callWS:async msg=>{
+            if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["primary"],physical_output_enabled:true,lights:structuredClone(lamps)};
+            if(msg.payload){const p=msg.payload;ctx.calls.push(structuredClone(p));
+              if(p.op==="start")state.sessions=[{id:"white-group",zone_id:p.zone_id,phase:"running",revision:1,generation:1,devices:p.devices,effect:p.effect}];
+              if(p.op==="live_static"){if(ctx.hold)await new Promise(resolve=>ctx.release=resolve);if(ctx.uncertain)throw {code:"engine_error"};const s=state.sessions[0];s.revision++;s.generation++;s.effect={...s.effect,color:p.color,brightness:p.brightness,kelvin:p.kelvin};}
+              if(p.op==="stop")state.sessions=[];
+            }
+            return structuredClone(state);
+          }};
+          document.body.append(el);
+        });
+        const main=page.locator("lightcadence-ha-panel"),group=main.getByRole("region",{name:"Leuchten gemeinsam steuern"});
+        await main.getByText("Verbunden",{exact:true}).waitFor();
+        await group.getByRole("button",{name:"Alle freien Leuchten (2)",exact:true}).click();
+        await group.getByRole("button",{name:"Weißlicht",exact:true}).click();
+        assert.equal(await group.getByRole("button",{name:"Gruppe: Kerzenlicht",exact:true}).count(),0);
+        assert.equal(await group.getByRole("button",{name:"Gruppe: Kühlweiß",exact:true}).count(),0);
+        assert.deepEqual(await page.evaluate(()=>window.nativeWhite.calls),[]);
+        await group.getByRole("button",{name:"Gruppe: Warmweiß",exact:true}).click();
+        const live=main.getByRole("region",{name:"Live-Lichtregie"});
+        await live.waitFor();
+        assert.deepEqual(await page.evaluate(()=>window.nativeWhite.calls.map(p=>[p.op,p.effect?.kind,p.effect?.kelvin,p.stop_policy])),[["start","white",2700,"restore"]]);
+        assert.equal(await live.getByLabel("Live-Farbe").count(),0);
+        const slider=live.getByLabel("Live-Weißlichtregler");
+        await page.evaluate(()=>window.nativeWhite.hold=true);
+        await slider.evaluate(el=>{el.value="3400";el.dispatchEvent(new Event("input",{bubbles:true}));});
+        await page.waitForFunction(()=>window.nativeWhite.calls.length===2);
+        assert.equal(await slider.isDisabled(),false);
+        await slider.evaluate(el=>{for(const n of ["3600","4000","4500"]){el.value=n;el.dispatchEvent(new Event("input",{bubbles:true}));}el.dispatchEvent(new Event("change",{bubbles:true}));});
+        assert.equal(await page.evaluate(()=>window.nativeWhite.calls.length),2);
+        await page.evaluate(()=>{window.nativeWhite.hold=false;window.nativeWhite.release();});
+        await page.waitForFunction(()=>window.nativeWhite.calls.length===3);
+        await page.waitForFunction(()=>{const el=document.querySelector("lightcadence-ha-panel");return !el.busy&&!el.liveStream;});
+        assert.deepEqual(await page.evaluate(()=>window.nativeWhite.calls.slice(1).map(p=>[p.revision,p.kelvin,p.brightness,p.color])),[[1,3400,.5,[1,1,1]],[2,4500,.5,[1,1,1]]]);
+        await live.getByLabel("Live-Helligkeit").evaluate(el=>{el.value=".65";el.dispatchEvent(new Event("input",{bubbles:true}));});
+        await page.waitForFunction(()=>window.nativeWhite.calls.length===4);
+        await page.waitForFunction(()=>{const el=document.querySelector("lightcadence-ha-panel");return !el.busy&&!el.liveStream;});
+        assert.deepEqual(await page.evaluate(()=>{const p=window.nativeWhite.calls[3];return [p.revision,p.kelvin,p.brightness]}),[3,4500,.65]);
+        await main.getByRole("button",{name:"Beenden: Gemeinsames Licht",exact:true}).click();
+        await main.getByRole("heading",{name:"Aktive Wiedergaben · 0",exact:true}).waitFor();
+        assert.deepEqual(await page.evaluate(()=>window.nativeWhite.calls.map(p=>p.op)),["start","live_static","live_static","live_static","stop"]);
+      }finally{await page.close();}
+    }
+  });
   await test("primary saved show retains path and reviewed content across explicit playback",async()=>{
     for(const viewport of [{width:1280,height:850},{width:390,height:844}]){
       const page=await browser.newPage({viewport});

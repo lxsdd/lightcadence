@@ -2076,6 +2076,7 @@ try {
         });
         const main=page.locator("lightcadence-ha-panel"),nav=main.getByRole("navigation",{name:"Funktionsbereiche"});
         await main.getByText("Verbunden",{exact:true}).waitFor();
+        if(!await nav.locator("details.expert-nav").evaluate(el=>el.open))await nav.getByText("Weitere Werkzeuge",{exact:true}).click();
         await nav.getByRole("button",{name:"Musik",exact:true}).click();
         await main.getByText("Noch keine Musikquelle verbunden.",{exact:true}).waitFor();
         await page.evaluate(()=>window.musicEntry.state.audio_sources=[{id:"digital",name:"Digital",status:"live",kind:"pulse_monitor",beat_count:4,bpm:120,bands:[.3,.4,.2]},{id:"lost",name:"Disconnected",status:"lost",beat_count:0,bpm:null,bands:null}]);

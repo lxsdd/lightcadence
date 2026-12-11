@@ -5,6 +5,7 @@ import "./floorplan";
 import "./timeline";
 import "./calibration";
 import "./scene-drafts";
+import "./local-audio";
 import type {DraftValue,DraftRow,DraftReview,DraftSeed,DraftSource,SceneDraftCommand,LightCadenceSceneDrafts} from "./scene-drafts";
 import type {CalibrationCommand, CalibrationRow, CalibrationDraft, Projection, Coverage, CalibrationSelection} from "./calibration";
 import {validCalibrationGoal} from "./calibration";
@@ -1015,12 +1016,13 @@ class LightCadencePanel extends LitElement {
     const locked=!this.online||this.busy||!!this.pendingStart||!!this.pendingManual||!!this.snapshot?.recovery_journal_fault;
     return html`<section ?hidden=${!this.visible("audio")} aria-labelledby="audio"><h2 id="audio" tabindex="-1">Musik und Audioquellen</h2>
       <p>Wähle eine bereits verbundene Musikquelle, um eine musikreaktive Lichtshow zu gestalten. Die Auswahl verändert kein Licht.</p>
+      <lightcadence-local-audio .instance=${this.snapshot?.instance_id??""} .entry=${this.entry??""} .available=${this.online&&!!this.entry&&!!this.hass&&!this.catalog?.simulation_only} .sender=${this.hass&&this.entry?((hass,entry)=>(payload:Record<string,unknown>)=>hass.callWS<Record<string,unknown>>({type:"lightcadence/browser_audio",entry_id:entry,payload}))(this.hass,this.entry):undefined} @audio-source-changed=${()=>this.refresh()}></lightcadence-local-audio>
       ${!this.online?html`<p role="status">Verbindung zur Engine fehlt. Die angezeigten Quellen sind zuletzt bekannte Werte.</p>`:nothing}
-      ${sources.length?sources.map(s=>html`<article><h3>${s.name}</h3><p role="status">${this.audioStatus(s)} · ${s.kind==="pulse_monitor"?"Digitales Audiosignal":s.kind==="pulse_microphone"?"Mikrofon":"Lokales Audiosignal"}</p>
+      ${sources.length?sources.map(s=>html`<article><h3>${s.name}</h3><p role="status">${this.audioStatus(s)} · ${s.kind==="browser_file"?"Digitale Musikdatei":s.kind==="pulse_monitor"?"Digitales Audiosignal":s.kind==="pulse_microphone"?"Mikrofon":"Lokales Audiosignal"}</p>
         ${s.status==="live"?html`<p>Tempo: ${s.bpm??"Wird ermittelt"} ${s.bpm?"BPM":""}</p>${s.bands?.map((v,i)=>html`<label>${["Bass","Mitten","Höhen"][i]} <meter min="0" max="1" .value=${v}>${Math.round(v*100)}%</meter></label>`)}`:html`<p>Prüfe, ob die ausgewählte Audioquelle Musik überträgt. Bei Signalverlust laufen bestehende Shows mit dem vorgesehenen Ersatzlicht weiter.</p>`}
         <button class="primary" ?disabled=${locked||s.status!=="live"} @click=${()=>this.chooseMusicSource(s.id)}>Musikshow gestalten: ${s.name}</button>
         <details><summary>Technische Signaldetails</summary><p>${s.clock_mapping==="local_read_monotonic"?"Lokaler Lesezeitpunkt":"Ankunftszeit an der Engine"} · ${s.beat_count} erkannte Impulse${s.read_to_engine_seconds!=null?` · Eingangslatenz ${Math.round(s.read_to_engine_seconds*1000)} ms`:""}${s.transport_jitter_seconds!=null?` · Transport-Jitter ${Math.round(s.transport_jitter_seconds*1000)} ms`:""}</p></details></article>`):html`<p role="status">Noch keine Musikquelle verbunden.</p><p>Starte einen bereits freigegebenen lokalen Audioadapter für den gewünschten digitalen Wiedergabeausgang. Home Assistant und Cast-Geräte liefern nicht automatisch ein Audiosignal an LightCadence.</p><button ?disabled=${this.busy} @click=${()=>this.refresh(true)}>Audioquellen aktualisieren</button>`}
-      <small>Keine Aufnahme oder Wiedergabesteuerung durch dieses Panel. Die Übereinstimmung mit der tatsächlichen Musikwiedergabe ist noch nicht bestätigt.</small>
+      <small>Externe Quellen werden nicht durch dieses Panel aufgenommen oder gesteuert. Optische Synchronisation ist noch nicht bestätigt.</small>
     </section>`;
   }
   private needsAudio(){return this.effect==="audio_spectrum"||(this.effect==="layered"&&this.layers.some(l=>l.effect.kind==="audio_spectrum"))||(this.effect==="timeline"&&this.tracks.some(t=>t.clips.some(c=>c.layer.effect.kind==="audio_spectrum")));}

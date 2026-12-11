@@ -19,6 +19,7 @@ async def async_setup(hass, config):
     if not await register_panel(hass):
         return False
     websocket_api.async_register_command(hass, ws_state)
+    websocket_api.async_register_command(hass, ws_browser_audio)
     websocket_api.async_register_command(hass, ws_quota_maintenance)
     websocket_api.async_register_command(hass, ws_preview)
     websocket_api.async_register_command(hass, ws_catalog)
@@ -165,6 +166,23 @@ async def _bridge(hass, connection, msg, mutate=False, physical=False, simulatio
         connection.send_error(msg["id"], exc.code,
                               exc.diagnostic if exc.code == "admission_refused" and exc.diagnostic
                               else "LightCadence engine request failed")
+    else:
+        connection.send_result(msg["id"], result)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({"type":"lightcadence/browser_audio",vol.Required("entry_id"):str,
+                                  vol.Required("payload"):dict})
+@websocket_api.async_response
+async def ws_browser_audio(hass, connection, msg):
+    client = active_clients(hass).get(msg["entry_id"])
+    if client is None or client.simulation:
+        connection.send_error(msg["id"], "audio_unavailable", "Primary audio workspace unavailable")
+        return
+    try:
+        result = await client.browser_audio_command(connection, msg["payload"])
+    except (ValueError, EngineError):
+        connection.send_error(msg["id"], "audio_unavailable", "Local audio source unavailable")
     else:
         connection.send_result(msg["id"], result)
 

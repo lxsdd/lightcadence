@@ -2115,6 +2115,51 @@ try {
       }finally{await page.close();}
     }
   });
+  await test("native local music file sends bounded PCM and closes without lamp commands",async()=>{
+    for(const viewport of [{width:1280,height:850},{width:390,height:844}]){
+      const page=await browser.newPage({viewport});
+      try{
+        await page.goto(origin);
+        await page.evaluate(async()=>{
+          await customElements.whenDefined("lightcadence-ha-panel");
+          document.querySelector("lightcadence-panel")?.remove();
+          const panel=document.createElement("lightcadence-ha-panel");
+          const state={schema_version:1,instance_id:"pcm",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:[],sessions:[],targets:{},audio_sources:[],library:{revision:1,zones:[],scenes:[],persistent:true,fault:false}};
+          const f=window.nativeFileAudio={calls:[],state,frames:0};
+          panel.hass={callWS:async msg=>{
+            if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["primary"],physical_output_enabled:true,lights:[]};
+            if(msg.type==="lightcadence/browser_audio"){
+              const p=msg.payload;f.calls.push({op:p.op,sequence:p.sequence});
+              if(p.op==="open"){state.audio_sources=[{id:"file",name:"Lokale Musikdatei",kind:"browser_file",status:"waiting",bands:null,bpm:null,beat_count:0}];return {source_id:"file"};}
+              if(p.op==="frame"){if(atob(p.pcm).length!==4096)throw Error("frame");f.frames++;state.audio_sources[0].status="live";state.audio_sources[0].bands=[.3,0,0];return {accepted:true};}
+              if(p.op==="close"){state.audio_sources=[];return {closed:true};}
+            }
+            if(msg.payload)throw Error("unexpected light command");
+            return structuredClone(state);
+          }};
+          document.body.append(panel);
+        });
+        const main=page.locator("lightcadence-ha-panel");
+        await main.getByText("Verbunden",{exact:true}).waitFor();
+        const nav=main.getByRole("navigation",{name:"Funktionsbereiche"});
+        if(!await nav.locator("details.expert-nav").evaluate(el=>el.open))await nav.getByText("Weitere Werkzeuge",{exact:true}).click();
+        await nav.getByRole("button",{name:"Musik",exact:true}).click();
+        const player=main.locator("lightcadence-local-audio");
+        const wav=Buffer.alloc(44+48000*2*3);
+        wav.write("RIFF",0);wav.writeUInt32LE(wav.length-8,4);wav.write("WAVEfmt ",8);wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);wav.writeUInt32LE(48000,24);wav.writeUInt32LE(96000,28);wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);wav.write("data",36);wav.writeUInt32LE(wav.length-44,40);
+        for(let i=0;i<48000*3;i++)wav.writeInt16LE(Math.round(10000*Math.sin(i*2*Math.PI*94/48000)),44+i*2);
+        await player.getByLabel("Musikdatei",{exact:true}).setInputFiles({name:"synthetic.wav",mimeType:"audio/wav",buffer:wav});
+        assert.deepEqual(await page.evaluate(()=>window.nativeFileAudio.calls),[]);
+        await player.getByRole("button",{name:"Musik abspielen",exact:true}).click();
+        await page.waitForFunction(()=>window.nativeFileAudio.frames>=2);
+        await player.getByRole("button",{name:"Musik beenden",exact:true}).click();
+        await player.getByText("Musik beendet. Lichtshow bei Bedarf separat beenden.",{exact:true}).waitFor();
+        const calls=await page.evaluate(()=>window.nativeFileAudio.calls);
+        assert.equal(calls[0].op,"open");assert.equal(calls.at(-1).op,"close");
+        const seq=calls.filter(c=>c.op==="frame").map(c=>c.sequence);assert.ok(seq.every((v,i)=>i===0||v>seq[i-1]));
+      }finally{await page.close();}
+    }
+  });
   await test("primary saved music and reviewed one-shot timing use existing scene contracts",async()=>{
     for(const viewport of [{width:1280,height:850},{width:390,height:844}]){
       const page=await browser.newPage({viewport});

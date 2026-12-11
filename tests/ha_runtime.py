@@ -964,6 +964,37 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             print("HA_RUNTIME_REPORTED_LIGHT_CONTRACT=PASS")
             await ha_service_authority_regression(hass,registry,entry_id)
 
+        import base64
+        frame=base64.b64encode(bytes(4096)).decode("ascii")
+        opened={"op":"open","instance_id":runtime.instance_id}
+        before_audio_writes=len(authority.writes)
+        async with await auth(session,ordinary) as forbidden_audio:
+            denied=await command(forbidden_audio,1,"lightcadence/browser_audio",entry_id=entry_id,payload=opened)
+            assert not denied["success"] and denied["error"]["code"]=="unauthorized",denied
+        async with await auth(session,admin) as audio_ws:
+            denied=await command(audio_ws,1,"lightcadence/browser_audio",entry_id=entry_id,payload={**opened,"instance_id":"old"})
+            assert not denied["success"],denied
+            result=await command(audio_ws,2,"lightcadence/browser_audio",entry_id=entry_id,payload=opened)
+            assert result["success"],result
+            sid=result["result"]["source_id"]
+            packet={"op":"frame","instance_id":runtime.instance_id,"source_id":sid,"sequence":0,"pcm":frame}
+            async with await auth(session,admin) as other_audio:
+                denied=await command(other_audio,1,"lightcadence/browser_audio",entry_id=entry_id,payload=packet)
+                assert not denied["success"],denied
+                denied=await command(other_audio,2,"lightcadence/browser_audio",entry_id=entry_id,payload=opened)
+                assert not denied["success"],denied
+            denied=await command(audio_ws,3,"lightcadence/browser_audio",entry_id=entry_id,payload={**packet,"pcm":"bad"})
+            assert not denied["success"],denied
+            accepted=await command(audio_ws,4,"lightcadence/browser_audio",entry_id=entry_id,payload=packet)
+            assert accepted["success"] and accepted["result"]=={"accepted":True},accepted
+            assert runtime.audio.sources[sid].sequence==0
+            denied=await command(audio_ws,5,"lightcadence/browser_audio",entry_id=entry_id,payload=packet)
+            assert not denied["success"],denied
+            closed=await command(audio_ws,6,"lightcadence/browser_audio",entry_id=entry_id,payload={"op":"close","instance_id":runtime.instance_id,"source_id":sid})
+            assert closed["success"] and sid not in runtime.audio.sources,closed
+        assert len(authority.writes)==before_audio_writes
+        print("HA_RUNTIME_BROWSER_PCM_SOURCE_OWNERSHIP=PASS")
+
         async with await auth(session, admin) as review_ws:
             review = await command(review_ws,1,"lightcadence/quota_maintenance",entry_id=entry_id)
             assert review["success"] and review["result"]["provider_status"]=="provider_not_loaded",review

@@ -11,6 +11,7 @@ FRAME_SAMPLES = 2048
 FRAME_BYTES = FRAME_SAMPLES * 2
 FRESH_SECONDS = .25
 FADE_SECONDS = .5
+BROWSER_SOURCE_IDLE_SECONDS = 5.
 AMBIENT = (.06, .06, .06)
 
 
@@ -86,6 +87,7 @@ class _Source:
     arrival: float | None = None
     features: Features | None = None
     beats: int = 0
+    opened: float | None = None
 
 
 class AudioHub:
@@ -98,14 +100,23 @@ class AudioHub:
         self.clock = clock
         self.sources = {}
 
+    def _expire_browser(self, now):
+        for sid, source in list(self.sources.items()):
+            if source.kind == "browser_file" and now - (source.arrival if source.arrival is not None else source.opened) >= BROWSER_SOURCE_IDLE_SECONDS:
+                del self.sources[sid]
+
     def open(self, name, kind="stdin", clock_mapping="arrival_only"):
         if not isinstance(name, str) or not name.strip() or len(name) > 128:
             raise ValueError("invalid audio source name")
         if (kind, clock_mapping) not in (("stdin", "arrival_only"), ("pulse_monitor", "local_read_monotonic"),
-                                         ("pulse_microphone", "local_read_monotonic")):
+                                         ("pulse_microphone", "local_read_monotonic"), ("browser_file", "arrival_only")):
             raise ValueError("unsupported source clock or kind")
+        now = self.clock()
+        self._expire_browser(now)
+        if kind == "browser_file" and any(s.kind == kind for s in self.sources.values()):
+            raise ValueError("browser source already active")
         source = str(uuid4())
-        self.sources[source] = _Source(name.strip(), Analyzer(), kind, clock_mapping)
+        self.sources[source] = _Source(name.strip(), Analyzer(), kind, clock_mapping, opened=now)
         return source
 
     def close(self, source):
@@ -114,12 +125,15 @@ class AudioHub:
         del self.sources[source]
 
     def push(self, source, sequence, pcm, read_time=None):
+        now = self.clock()
+        self._expire_browser(now)
         s = self.sources.get(source)
         if s is None or type(sequence) is not int or sequence < 0 or sequence <= s.sequence:
             raise ValueError("unknown source or stale audio sequence")
         if not isinstance(pcm, bytes) or len(pcm) != FRAME_BYTES:
             raise ValueError("invalid PCM frame length")
-        now = self.clock()
+        if s.kind == "browser_file" and s.arrival is not None and now - s.arrival < .01:
+            raise ValueError("browser PCM frame rate exceeded")
         if s.arrival is not None and now < s.arrival:
             raise ValueError("nonmonotonic arrival")
         if s.clock_mapping == "local_read_monotonic":
@@ -160,6 +174,7 @@ class AudioHub:
 
     def snapshot(self):
         now = self.clock()
+        self._expire_browser(now)
         result = []
         for source, s in self.sources.items():
             timestamp = s.read_time if s.read_time is not None else s.arrival

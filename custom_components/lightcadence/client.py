@@ -1,7 +1,11 @@
 """Loopback-only engine client. Credentials remain on the HA backend."""
 import asyncio
+import base64
+import binascii
 import json
 import re
+from time import monotonic
+from uuid import UUID
 
 from aiohttp import ClientError, ClientTimeout
 
@@ -79,6 +83,8 @@ class EngineClient:
         self.session = session
         self.base = f"http://127.0.0.1:{port}/v1"
         self._token = token
+        self.browser_audio = None
+        self.browser_audio_busy = False
 
     async def _request(self, method, path, payload=None):
         try:
@@ -134,6 +140,81 @@ class EngineClient:
                 or not primary or set(body["enrolled_devices"])!={r["id"] for r in primary}
                 or any(r not in spatial for r in primary)):
             raise EngineError("incompatible_engine")
+
+    async def _audio_request(self, path, *, payload=None, data=None, params=None):
+        try:
+            headers = {"Authorization": "Bearer " + self._token}
+            if data is not None:
+                headers["Content-Type"] = "application/octet-stream"
+            async with self.session.request("POST", self.base + path, headers=headers,
+                    json=payload, data=data, params=params, allow_redirects=False,
+                    timeout=ClientTimeout(total=2)) as response:
+                if response.status != 200:
+                    raise EngineError("stale_instance" if response.status == 409 else "audio_unavailable")
+                result = await response.json()
+                if not isinstance(result, dict):
+                    raise EngineError("audio_unavailable")
+                return result
+        except (ClientError, asyncio.TimeoutError, ValueError):
+            raise EngineError("audio_unavailable") from None
+
+    async def browser_audio_command(self, owner, body):
+        """One explicit connection-owned stream. No token, filename or raw PCM retained."""
+        if self.simulation or not self.workspace_ready or self.browser_audio_busy:
+            raise EngineError("audio_unavailable")
+        if not isinstance(body, dict):
+            raise ValueError("invalid audio command")
+        op = body.get("op")
+        instance = body.get("instance_id")
+        if not isinstance(instance, str) or not 1 <= len(instance) <= 128:
+            raise ValueError("invalid instance")
+        if self.browser_audio is not None and monotonic() - self.browser_audio[3] >= 5:
+            self.browser_audio = None
+        active = self.browser_audio
+        if op == "open":
+            if set(body) != {"op", "instance_id"} or active is not None:
+                raise ValueError("browser source already active or invalid open")
+        else:
+            if active is None or active[0] is not owner or active[1] != instance or active[2] != body.get("source_id"):
+                raise ValueError("unknown browser source ownership")
+            if op == "frame":
+                if set(body) != {"op", "instance_id", "source_id", "sequence", "pcm"}:
+                    raise ValueError("invalid frame fields")
+                seq, encoded = body["sequence"], body["pcm"]
+                if type(seq) is not int or not 0 <= seq <= 2**53-1 or not isinstance(encoded, str) or len(encoded) != 5464:
+                    raise ValueError("invalid frame")
+                try:
+                    pcm = base64.b64decode(encoded, validate=True)
+                except (ValueError, binascii.Error):
+                    raise ValueError("invalid frame") from None
+                if len(pcm) != 4096:
+                    raise ValueError("invalid frame length")
+            elif op != "close" or set(body) != {"op", "instance_id", "source_id"}:
+                raise ValueError("invalid audio command")
+        self.browser_audio_busy = True
+        try:
+            if op == "open":
+                result = await self._audio_request("/audio/source", payload={"op":"open", "instance_id":instance,
+                    "name":"Lokale Musikdatei", "kind":"browser_file", "clock_mapping":"arrival_only"})
+                sid = result.get("source_id")
+                if not isinstance(sid,str) or str(UUID(sid)) != sid or result.get("sample_rate") != 48000 or result.get("frame_samples") != 2048 or result.get("format") != "s16le_mono":
+                    raise EngineError("audio_unavailable")
+                self.browser_audio = (owner, instance, sid, monotonic())
+                return {"source_id":sid}
+            if op == "close":
+                result = await self._audio_request("/audio/source", payload={"op":"close","instance_id":instance,"source_id":active[2]})
+                if result.get("closed") is not True:
+                    raise EngineError("audio_unavailable")
+                self.browser_audio = None
+                return {"closed":True}
+            result = await self._audio_request("/audio/frame/"+active[2],data=pcm,
+                params={"instance_id":instance,"sequence":str(seq)})
+            if result.get("accepted") is not True:
+                raise EngineError("audio_unavailable")
+            self.browser_audio = (owner, instance, active[2], monotonic())
+            return {"accepted":True}
+        finally:
+            self.browser_audio_busy = False
 
     async def state(self):
         return await self._request("GET", "/state")

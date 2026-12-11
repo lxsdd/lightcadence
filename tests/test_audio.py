@@ -45,6 +45,29 @@ class DspTests(unittest.TestCase):
         self.assertFalse(f.beat)
         self.assertIsNone(f.bpm)
 
+    def test_browser_file_expiry_and_existing_sources(self):
+        now=[0.]
+        hub=AudioHub(lambda:now[0])
+        external=hub.open("External")
+        sid=hub.open("Browser","browser_file")
+        with self.assertRaises(ValueError):
+            hub.open("Duplicate","browser_file")
+        hub.push(sid,0,tone(94))
+        with self.assertRaises(ValueError):
+            hub.push(sid,1,tone(94))
+        now[0]=.05
+        hub.push(sid,1,tone(94))
+        self.assertEqual(hub.snapshot()[1]["status"],"live")
+        now[0]=6.
+        self.assertEqual(hub.levels(sid,now[0]),(.06,.06,.06))
+        self.assertEqual([s["id"] for s in hub.snapshot()],[external])
+        with self.assertRaises(ValueError):
+            hub.push(sid,2,tone(94))
+        replacement=hub.open("Replacement","browser_file")
+        self.assertNotEqual(replacement,sid)
+        now[0]=12.
+        self.assertEqual([s["id"] for s in hub.snapshot()],[external])
+
     def test_sequence_gap_and_loss_reset_analysis(self):
         now = [0.]
         h = AudioHub(lambda: now[0])

@@ -1770,6 +1770,26 @@ try {
       const last=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload);
       assert.deepEqual(last.state,{power:true,rgb:wheelTarget,brightness_pct:60});
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),before+4);
+      await page.evaluate(()=>window.focusManualResult="confirmed");
+      await main.getByRole("button",{name:"Gleiche Lichtänderung prüfen",exact:true}).click();
+      await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
+      await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
+      await main.getByRole("button",{name:"Ausschalten: Reference B",exact:true}).click();
+      await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload.op),"manual_off");
+      await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
+      await main.getByRole("button",{name:"Einschalten: Reference B",exact:true}).click();
+      await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
+      assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload.state),{power:true,rgb:wheelTarget,brightness_pct:60});
+      await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
+      const scenesBefore=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="scene_start").length);
+      await main.getByRole("button",{name:"Einschalten: Sofalicht",exact:true}).click();
+      await main.getByRole("heading",{name:"Aktive Wiedergaben · 1",exact:true}).waitFor();
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="scene_start").length),scenesBefore+1);
+      await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
+      await main.getByRole("button",{name:"Einschalten: Sofalicht",exact:true}).click();
+      await main.getByText("Mindestens eine Leuchte gehört bereits zu einer aktiven Wiedergabe. Beende diese zuerst.",{exact:true}).waitFor();
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="scene_start").length),scenesBefore+1);
       await page.close();
     }
   });
@@ -2367,7 +2387,7 @@ try {
         const live=main.getByRole("region",{name:"Live-Lichtregie"});
         await live.getByRole("button",{name:"Blau",exact:true}).click();
         await live.getByRole("button",{name:"Blau",exact:true}).waitFor();
-        await live.getByLabel("Live-Helligkeit").fill(".6");
+        await live.getByLabel("Live-Helligkeit").fill("0.6");
         await live.getByLabel("Live-Helligkeit").dispatchEvent("change");
         await page.waitForFunction(()=>window.deviceCalls.filter(x=>x.payload?.op==="live_static").length===2);
         await main.getByRole("button",{name:"Wiedergabe beenden",exact:true}).click();

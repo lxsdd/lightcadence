@@ -313,3 +313,24 @@ to the engine transport yet. It requires the existing engine to supply a real
 lease authority and preserve ownership/recovery on uncertain completion.
 Matching HA state is not native physical confirmation; external HA writers
 are not locked and some integrations do not preserve service contexts.
+
+
+## General HA output: first shared-engine dimmer session
+
+A narrow explicitly injected HA-reported dimmer profile now participates in
+the original PhysicalSessions manager, reservations, output worker, cadence
+and durable recovery journal. Only already-on, positive static white
+brightness with RESTORE is admitted; unsupported modes, manual handover,
+detach and recovery commands remain refused. No fake LAN endpoint or
+separate scheduler is used. A second snapshot fences admission; frame and
+restore results require the existing HA service authority's correlated
+reported convergence. Uncertainty retains the lease and durable journal
+without blind replay. A native HA regression composes the actual synthetic
+light service, authority and original engine in one process, verifies
+admission, dispatch, conflicting ownership, stop/restore and uncertain stop.
+
+This is an injected in-process composition, not the deployed two-process
+bridge or automatic enrollment. It does not expose a new API or change the
+startup parser, native transports or existing owner configuration. General
+HA colour modes, off-state fidelity, explicit recovery reconciliation,
+runtime bridge, UI activation and physical acceptance remain open.

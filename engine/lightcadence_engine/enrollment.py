@@ -13,6 +13,7 @@ from time import monotonic
 from typing import Protocol
 
 from .chroma import ChromaV2Adapter
+from .ha_reported import HAReportedDimmer, HAReportedDimmerAdapter
 from .trial_trace import TrialTrace
 from .effects import Effect, EffectKind, LightTarget, PowerOffTarget
 from .output import DeviceOutput, OutputCoordinator
@@ -270,18 +271,27 @@ class PhysicalSessions:
     External clients and process crashes are not covered by these reservations.
     """
     def __init__(self, profiles, state_port: StatePort, *, enabled=False, clock=monotonic, journal=None,
-                 transport_factory=None):
+                 transport_factory=None, ha_authority=None):
         if enabled is not True:
             raise ValueError("physical enrollment requires explicit opt-in")
         profiles = tuple(profiles)
-        if any(not isinstance(p, ChromaProfile) for p in profiles):
+        if any(not isinstance(p, (ChromaProfile,HAReportedDimmer)) for p in profiles):
             raise ValueError("invalid device profile")
-        for key in (lambda p: p.device_id, lambda p: p.ha_registry_id,
-                    lambda p: (p.host, p.port)):
+        for key in (lambda p: p.device_id, lambda p: p.ha_registry_id):
             if len({key(p) for p in profiles}) != len(profiles):
-                raise ValueError("duplicate device identity, HA reference or endpoint")
+                raise ValueError("duplicate device identity or HA reference")
+        native=tuple(p for p in profiles if isinstance(p,ChromaProfile))
+        if len({(p.host,p.port) for p in native})!=len(native):
+            raise ValueError("duplicate endpoint")
+        reported=tuple(p for p in profiles if isinstance(p,HAReportedDimmer))
+        if reported and (journal is None or
+                not all(p.device_id in journal.keys for p in reported)
+                or not all(callable(getattr(ha_authority,name,None)) for name in ("read","apply"))):
+            raise ValueError("HA dimmer requires explicit authority and durable recovery binding")
         self.manager = SessionManager(clock)
-        self._adapters = {p.device_id: ProfiledChroma(p, state_port, clock, transport_factory) for p in profiles}
+        self._adapters = {p.device_id: ProfiledChroma(p, state_port, clock, transport_factory) for p in native}
+        self._adapters.update({p.device_id:HAReportedDimmerAdapter(p,ha_authority,self.ha_lease)
+                               for p in reported})
         self.journal = journal
         self.output = OutputCoordinator(self.manager, {
             d: a.output_profile(lambda d=d: self._release(d)) for d, a in self._adapters.items()}, clock)
@@ -299,6 +309,11 @@ class PhysicalSessions:
         self.white_preflight = None
         self.effect_preflight = None
         self.state_allowed = None
+
+    def ha_lease(self,device):
+        if not isinstance(self._adapters.get(device),HAReportedDimmerAdapter):
+            return None
+        return self.manager.owner(device) or ("admission" if device in self._reserved else None)
 
     def _release(self, device):
         self._adapters[device].release()
@@ -467,6 +482,12 @@ class PhysicalSessions:
         if not isinstance(effect, Effect) or not isinstance(policy, StopPolicy):
             raise SessionError("invalid effect or stop policy")
         effect.validate_targets(selected)
+        if any(isinstance(self._adapters[d],HAReportedDimmerAdapter) for d in selected):
+            if (effect.kind is not EffectKind.STATIC or effect.color!=(1.,1.,1.)
+                    or round(effect.brightness*255)<1 or policy is not StopPolicy.RESTORE
+                    or comparison is not None or comparison_alt is not None or timeline_start is not None
+                    or trial_fps is not None):
+                raise SessionError("HA dimmer currently supports positive static white restore sessions only")
         # An explicit bounded Color4 trial, not a new default or a TCP override.
         # Profiles enrolled at a slower cadence retain that restriction.
         trial_outputs = {}
@@ -615,6 +636,8 @@ class PhysicalSessions:
         """
         if device_id not in self._adapters:
             raise SessionError("device not enrolled")
+        if isinstance(self._adapters[device_id],HAReportedDimmerAdapter):
+            raise SessionError("HA dimmer manual handover not yet supported")
         if device_id in self._reserved:
             raise Conflict({device_id: "operation_pending"})
         self._check_recovery((device_id,))
@@ -674,6 +697,8 @@ class PhysicalSessions:
             raise SessionError("invalid recovery request")
         if device in self._reserved or self.manager.owner(device) is not None:
             raise Conflict({device: "operation_pending"})
+        if isinstance(self._adapters[device],HAReportedDimmerAdapter):
+            raise SessionError("HA dimmer recovery requires separate reconciliation")
         self.journal.require_healthy()
         maintenance = self.journal.maintenance_conflicts((device,))
         if maintenance:
@@ -714,6 +739,8 @@ class PhysicalSessions:
         self.output.pump()
 
     async def detach(self, session_id, revision, device_id):
+        if isinstance(self._adapters.get(device_id),HAReportedDimmerAdapter):
+            raise SessionError("HA dimmer requires restore stop, not detach")
         session = await self.output.detach(session_id, revision, device_id)
         self._finish_trial(session)
         return session

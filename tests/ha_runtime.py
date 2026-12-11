@@ -590,10 +590,76 @@ async def ha_service_authority_regression(hass,registry,entry_id):
         control["owned"]=False
         before=len(calls)
         assert await authority.apply(binding,"fixture-lease",new,old)=="refused"
+        # Compose the HA executor into the original PhysicalSessions,
+        # not a second scheduler or service path. The durable journal uses
+        # a synthetic exact binding; no production profile is installed.
+        from engine.lightcadence_engine.enrollment import PhysicalSessions
+        from engine.lightcadence_engine.ha_reported import HAReportedDimmer,dimmer_state,reported_brightness
+        from engine.lightcadence_engine.recovery import RecoveryJournal
+        from engine.lightcadence_engine.effects import Effect,EffectKind
+        from engine.lightcadence_engine.sessions import StopPolicy,Phase,Conflict,SessionError
+        profile=HAReportedDimmer(row.id,row.id)
+        control["mode"]="normal"
+        state(100)
+        engine=None
+        lease_authority=HAServiceAuthority(hass,
+            lambda b,l: b==binding and engine is not None and engine.ha_lease(profile.device_id)==l,
+            confirmation_timeout=.2)
+        class Bridge:
+            async def read(self,p,lease):
+                assert p==profile
+                return dimmer_state(lease_authority.observe(binding,lease).brightness)
+            async def apply(self,p,lease,expected,target):
+                assert p==profile
+                return await lease_authority.apply(binding,lease,
+                    ReportedLight(True,"brightness",reported_brightness(expected)),
+                    ReportedLight(True,"brightness",reported_brightness(target)))
+        with tempfile.TemporaryDirectory(prefix="ha-dimmer-session-") as directory:
+            journal=RecoveryJournal(directory,{profile.device_id:"synthetic-dimmer-binding"})
+            engine=PhysicalSessions([profile],None,enabled=True,journal=journal,ha_authority=Bridge())
+            effect=Effect(EffectKind.STATIC,brightness=140/255,color=(1.,1.,1.))
+            device_id=profile.device_id
+            try:
+                before=len(calls)
+                try:
+                    await engine.start("bad","zone",[device_id],Effect(EffectKind.RAINBOW))
+                    assert False,"unsupported dynamic effect"
+                except SessionError:
+                    pass
+                assert len(calls)==before and not journal.records
+                session=await engine.start("good","zone",[device_id],effect)
+                assert engine.manager.owner(device_id)==session.id and device_id in journal.records
+                assert len(calls)==before
+                try:
+                    await engine.start("conflict","zone",[device_id],effect)
+                    assert False,"second owner"
+                except Conflict:
+                    pass
+                engine.tick()
+                await engine.output.drain()
+                assert calls[before:]==[140] and light.brightness==140
+                stopped=await engine.stop(session.id,session.revision)
+                assert stopped.phase is Phase.STOPPED
+                assert calls[before:]==[140,100] and light.brightness==100
+                assert not journal.records and engine.manager.owner(device_id) is None
+                second=await engine.start("uncertain","zone",[device_id],effect)
+                control["mode"]="silent"
+                engine.tick()
+                await engine.output.drain()
+                assert len(calls)==before+3
+                stopped=await engine.stop(second.id,second.revision)
+                assert stopped.phase is Phase.STOPPING
+                assert engine.manager.owner(device_id)==second.id and device_id in journal.records
+                assert len(calls)==before+3
+            finally:
+                await engine.close()
+            records=RecoveryJournal.read_records(Path(directory)/"recovery-v1.json")
+            assert device_id in records
+        print("HA_RUNTIME_DIMMER_SHARED_ENGINE_SESSION=PASS")
         control["owned"]=True
         registry.async_update_entity(row.entity_id,disabled_by=er.RegistryEntryDisabler.USER)
         assert await authority.apply(binding,"fixture-lease",new,old)=="refused"
-        assert len(calls)==before
+        assert len(calls)==before+3
     finally:
         release.set()
         await hass.async_block_till_done()

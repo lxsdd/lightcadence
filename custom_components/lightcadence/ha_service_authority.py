@@ -70,6 +70,12 @@ class HAServiceAuthority:
             return False
         return True
 
+    def observe(self,binding,lease):
+        """Identity-bound HA report, not fresh hardware readback."""
+        if not self._identity(binding,lease):
+            raise ValueError("HA light binding or lease unavailable")
+        return capture_reported_light(self.hass.states.get(binding.entity_id),binding.modes)
+
     async def apply(self,binding,lease,expected,target):
         """Refused before dispatch; uncertain after dispatch; never auto-retry.
 

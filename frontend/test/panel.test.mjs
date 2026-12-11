@@ -1777,11 +1777,11 @@ try {
       await main.getByRole("button",{name:"Ausschalten: Reference B",exact:true}).click();
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload.op),"manual_off");
-      await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
+      assert.equal(await main.locator(".home-summary").isVisible(),true);
       await main.getByRole("button",{name:"Einschalten: Reference B",exact:true}).click();
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload.state),{power:true,rgb:wheelTarget,brightness_pct:60});
-      await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
+      assert.equal(await main.locator(".home-summary").isVisible(),true);
       const scenesBefore=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="scene_start").length);
       await main.getByRole("button",{name:"Einschalten: Sofalicht",exact:true}).click();
       await main.getByRole("heading",{name:"Aktive Wiedergaben · 1",exact:true}).waitFor();

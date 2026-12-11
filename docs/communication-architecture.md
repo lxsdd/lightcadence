@@ -305,7 +305,8 @@ External context changes, missing events, timeout and service failure remain
 unconfirmed; no retry or fallback is dispatched. Cancellation settles the
 in-flight service before the reservation is released. Identical reported
 targets produce no command. Tests exercise actual HA service dispatch and
-events against an isolated synthetic entity without a real platform.
+events against an isolated synthetic LightEntity registered with HA's native
+light component. The regular light service is neither replaced nor removed.
 
 This executor is not registered at startup, exposed as a new API or connected
 to the engine transport yet. It requires the existing engine to supply a real

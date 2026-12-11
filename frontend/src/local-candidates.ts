@@ -83,7 +83,7 @@ export function reviewExplicitClock(stamp:unknown,duration:number,markers:Timing
   const offset=match[2],hours=offset==="Z"?0:Number(offset.slice(1,3)),minutes=offset==="Z"?0:Number(offset.slice(4,6));
   if(hours>23||minutes>59)return blocked("Invalid UTC offset");
   const shift=(offset.startsWith("-")?-1:1)*(hours*60+minutes)*60000;
-  const start=Date.parse(stamp);
+  const start=Date.parse(match[0]);
   if(!Number.isFinite(start)||new Date(start+shift).toISOString().slice(0,19)!==match[1])
     return blocked("Invalid calendar date or clock time");
   const format=(elapsed:number)=>{

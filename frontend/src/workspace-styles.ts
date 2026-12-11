@@ -119,6 +119,14 @@ export const workspaceStyles=css`
   .manual-wheel-layout{display:grid;grid-template-columns:minmax(0,220px) minmax(0,1fr);align-items:center;gap:16px;margin-block:12px}
   .manual-wheel{position:relative;inline-size:100%;aspect-ratio:1;border-radius:50%;cursor:crosshair;background:radial-gradient(circle,#fff 0%,transparent 70%),conic-gradient(red,#ff0,#0f0,#0ff,#00f,#f0f,red)}
   .manual-wheel::after{content:"";position:absolute;left:var(--wheel-x);top:var(--wheel-y);transform:translate(-50%,-50%);inline-size:16px;block-size:16px;border:3px solid white;box-shadow:0 0 0 2px #333;border-radius:50%;pointer-events:none}
+  .manual-wheel[data-disabled="true"]{cursor:default;opacity:.65}
+  .home-colour-actions{display:flex;align-items:end;gap:6px;inline-size:100%;flex-wrap:wrap}
+  .home-colour-actions label{flex:1 1 50px;min-inline-size:0;font-size:.875rem}
+  .home-colour-actions input[type=color]{inline-size:100%;min-block-size:44px}
+  .home-colour-actions button{flex:1 1 auto;min-block-size:44px;inline-size:auto;margin:0}
+  .light-card .manual-wheel-layout{inline-size:100%;grid-template-columns:minmax(0,1fr);margin-block:4px;gap:8px}
+  .light-card .manual-wheel{max-inline-size:170px;justify-self:center}
+  .light-card .manual-wheel-controls{font-size:.875rem}
   .manual-wheel-controls{display:grid;gap:8px;min-inline-size:0}
   .manual-wheel-controls input{inline-size:100%}
   .manual-color-chip{min-block-size:24px;border:1px solid var(--divider-color,#888);border-radius:8px}

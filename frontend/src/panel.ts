@@ -129,6 +129,7 @@ class LightCadencePanel extends LitElement {
   private selectionBindings=new Map<string,string>();
   declare homeArea:string|null;
   private homeSearch="";
+  private homeWheel?:{id:string;entity:string;instance:string};
   declare quickScene?:{id:string;instance:string;revision:number;expectedContent?:string};
   declare quickRequest?:string;
   declare quickDiscard?:boolean;
@@ -906,25 +907,31 @@ class LightCadencePanel extends LitElement {
     return JSON.stringify(l?.observation??null);
   }
   // HSL wheel uses the same RGB target as the native picker; no extra transport.
-  private manualHueSat(){
-    const [r,g,b]=[1,3,5].map(i=>parseInt(this.manualColor.slice(i,i+2),16)/255);
+  private hueSat(hex:string){
+    const [r,g,b]=[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)/255);
     const max=Math.max(r,g,b),min=Math.min(r,g,b),delta=max-min;
     const hue=delta===0?0:60*(max===r?((g-b)/delta+6)%6:max===g?(b-r)/delta+2:(r-g)/delta+4);
     return {hue,sat:max===0?0:delta/max};
   }
-  private setWheelColor(hue:number,sat:number){
-    if(!Number.isFinite(hue)||!Number.isFinite(sat)||!this.manualSelectionMatches||this.busy||this.pendingManual)return;
+  private wheelHex(hue:number,sat:number){
     const h=((hue%360)+360)%360/60,s=Math.max(0,Math.min(1,sat)),x=s*(1-Math.abs(h%2-1));
     const parts=[[s,x,0],[x,s,0],[0,s,x],[0,x,s],[x,0,s],[s,0,x]][Math.floor(h)];
-    this.manualColor="#"+parts.map(v=>Math.round((1-s+v)*255).toString(16).padStart(2,"0")).join("");
-    this.directManual("rgb");
+    return "#"+parts.map(v=>Math.round((1-s+v)*255).toString(16).padStart(2,"0")).join("");
   }
-  private chooseWheel(e:MouseEvent){
-    const rect=(e.currentTarget as HTMLElement).getBoundingClientRect();
-    const x=(e.clientX-rect.left-rect.width/2)/(rect.width/2),y=(e.clientY-rect.top-rect.height/2)/(rect.height/2);
-    const sat=Math.hypot(x,y);
-    if(sat>1)return;
-    this.setWheelColor(Math.atan2(x,-y)*180/Math.PI,sat);
+  private renderColourWheel(hex:string,disabled:boolean,apply:(hex:string)=>void,prefix=""){
+    const wheel=this.hueSat(hex);
+    const change=(h:number,s:number)=>{if(!disabled&&Number.isFinite(h)&&Number.isFinite(s))apply(this.wheelHex(h,s));};
+    return html`<div class="manual-wheel-layout">
+      <div class="manual-wheel" aria-hidden="true" data-disabled=${String(disabled)} @click=${(e:MouseEvent)=>{
+        if(disabled)return;
+        const rect=(e.currentTarget as HTMLElement).getBoundingClientRect();
+        const x=(e.clientX-rect.left-rect.width/2)/(rect.width/2),y=(e.clientY-rect.top-rect.height/2)/(rect.height/2);
+        const sat=Math.hypot(x,y);if(sat<=1)change(Math.atan2(x,-y)*180/Math.PI,sat);
+      }} style=${"--wheel-x:"+(50+49*wheel.sat*Math.sin(wheel.hue*Math.PI/180))+"%;--wheel-y:"+(50-49*wheel.sat*Math.cos(wheel.hue*Math.PI/180))+"%"}></div>
+      <div class="manual-wheel-controls"><label>Farbton <input aria-label=${prefix+"Farbton"} type="range" min="0" max="359" step="1" .value=${String(Math.round(wheel.hue)%360)} ?disabled=${disabled} @change=${(e:Event)=>change((e.target as HTMLInputElement).valueAsNumber,wheel.sat||1)}></label>
+      <label>Sättigung <input aria-label=${prefix+"Sättigung"} type="range" min="0" max="100" step="1" .value=${String(Math.round(wheel.sat*100))} ?disabled=${disabled} @change=${(e:Event)=>change(wheel.hue,(e.target as HTMLInputElement).valueAsNumber/100)}></label>
+      <output class="manual-color-chip" style=${"background:"+hex} aria-label=${prefix+"Zielfarbe "+hex}></output></div>
+    </div>`;
   }
   private get manualCanSet(){
     const s=this.snapshot,l=this.controlLights.find(row=>row.id===this.manualDevice);
@@ -1058,6 +1065,7 @@ class LightCadencePanel extends LitElement {
           ${!this.groupColourAllowed?html`<small>Diese Auswahl enthält reine Weißlichtleuchten oder Dimmer. Gemeinsames Weißlicht nutzt die jeweilige native Lichtfarbe; keine gemeinsame Farbtemperatur garantiert.</small>`:nothing}
           <div class="group-actions">${this.groupMode==="rgb"?html`<label>Gemeinsame Farbe <input aria-label="Gruppenfarbe" type="color" .value=${this.groupColour} @input=${(e:Event)=>{this.groupColour=(e.target as HTMLInputElement).value;this.requestUpdate();}}></label>`:nothing}
           <label>Gemeinsame Helligkeit <input aria-label="Gruppenhelligkeit" type="range" min="1" max="100" step="1" .value=${String(this.groupBrightness)} @input=${(e:Event)=>{this.groupBrightness=(e.target as HTMLInputElement).valueAsNumber;this.requestUpdate();}}><output>${this.groupBrightness}%</output></label></div>
+          ${this.groupMode==="rgb"&&this.groupColourAllowed?this.renderColourWheel(this.groupColour,this.busy||!!this.pendingStart||!!this.pendingManual,hex=>{this.groupColour=hex;this.requestUpdate();},"Gruppe: "):nothing}
           ${problem?html`<p role="status">${problem}</p>`:nothing}
           <button class="primary" ?disabled=${!!problem} @click=${()=>this.groupStart()}>Gemeinsames Licht einschalten</button><small>${this.groupMode==="white"?"Helligkeit danach live ändern.":"Farbe und Helligkeit danach live ändern."} Beim Beenden wird das vorherige Licht wiederhergestellt.</small>`:nothing}`}</section>`;
   }
@@ -1088,14 +1096,18 @@ class LightCadencePanel extends LitElement {
       return {mode:"rgb" as const,color:"#"+o.rgb.map(v=>v.toString(16).padStart(2,"0")).join(""),kelvin:4000,brightness};
     return undefined;
   }
-  private homeDim(id:string,entity:string,instance:string,expected:string,value:number){
+  private homeAdjust(id:string,entity:string,instance:string,expected:string,change:{brightness?:number;color?:string;kelvin?:number}){
     const l=this.controlLights.find(row=>row.id===id&&row.entity_id===entity);
-    if(!l||this.snapshot?.instance_id!==instance||!this.homeManualAvailable(l)||!Number.isInteger(value)||value<1||value>100)return;
-    const target=this.homeQuickTarget(l);
+    if(!l||this.snapshot?.instance_id!==instance||!this.homeManualAvailable(l))return;
+    const target=this.homeQuickTarget(l),tr=l.transport;
     if(!target||JSON.stringify(target)!==expected){this.status="Lichtzustand hat sich geändert. Bitte erneut einstellen.";this.requestUpdate();return;}
-    if(target.brightness===value)return;
+    const brightness=change.brightness??target.brightness,color=change.color??target.color,kelvin=change.kelvin??target.kelvin;
+    if(!Number.isInteger(brightness)||brightness<1||brightness>100)return;
+    if(change.color!==undefined&&(target.mode!=="rgb"||!/^#[0-9a-f]{6}$/i.test(color)||color.toLowerCase()==="#000000"))return;
+    if(change.kelvin!==undefined&&(target.mode!=="ct"||tr?.white_kelvin!==undefined||tr?.ct_min_kelvin===undefined||tr.ct_max_kelvin===undefined||!Number.isInteger(kelvin)||kelvin<tr.ct_min_kelvin||kelvin>tr.ct_max_kelvin))return;
+    if(target.brightness===brightness&&target.color.toLowerCase()===color.toLowerCase()&&target.kelvin===kelvin)return;
     if(this.manualDevice!==id||!this.manualSelectionMatches||this.manualObservation!==this.manualObservationKey)this.selectManual(id);
-    this.manualMode=target.mode;this.manualColor=target.color;this.manualKelvin=target.kelvin;this.manualBrightness=value;
+    this.manualMode=target.mode;this.manualColor=color;this.manualKelvin=kelvin;this.manualBrightness=brightness;
     this.manual(false);
   }
   private homeSwitch(id:string,entity:string,instance:string,off:boolean){
@@ -1213,7 +1225,11 @@ class LightCadencePanel extends LitElement {
       ${shown.length?html`<div class="room-grid">${shown.map(l=>{const power=this.homePower(l),instance=this.snapshot?.instance_id??"",target=this.homeQuickTarget(l),expected=JSON.stringify(target),chosen=this.groupSelection.some(x=>x.id===l.id);return html`<article class="light-card" data-selected=${String(chosen)} data-power=${power===undefined?"unknown":power?"on":"off"}><div class="lamp-title"><span class="lamp-dot" style=${target?.mode==="rgb"?"--lamp-colour:"+target.color:""} aria-hidden="true"></span><strong>${l.name}</strong></div>
       ${physical&&enrolled.has(l.id)?html`<label class="group-mark"><input type="checkbox" aria-label=${"Gemeinsam steuern: "+l.name} .checked=${this.groupSelection.some(x=>x.id===l.id)} ?disabled=${this.busy||!!this.pendingStart||!!this.pendingManual||(!this.groupSelection.some(x=>x.id===l.id)&&!this.groupLampAllowed(l))} @change=${(e:Event)=>this.groupToggle(l,(e.target as HTMLInputElement).checked)}> Gemeinsam</label>`:nothing}
       <small>${this.online&&!this.busy?"":"Zuletzt bekannt: "}${!l.available?"HA meldet nicht verfügbar":power===true?(l.observation?.power===true?"Ein (HA-Status)":"Ein · Rücklesen bestätigt"):power===false?(l.observation?.power===false?"Aus (HA-Status)":"Aus · Rücklesen bestätigt"):"Zustand nicht bestätigt"}</small>
-      ${physical&&enrolled.has(l.id)&&target?html`<label class="home-dimmer">Helligkeit <output>${target.brightness}%</output><input aria-label=${"Helligkeit: "+l.name} type="range" min="1" max="100" step="1" .value=${String(target.brightness)} ?disabled=${!this.homeManualAvailable(l)} @input=${(e:Event)=>{const input=e.target as HTMLInputElement,out=input.parentElement?.querySelector("output");if(out)out.textContent=input.value+"%";}} @change=${(e:Event)=>this.homeDim(l.id,l.entity_id,instance,expected??"",(e.target as HTMLInputElement).valueAsNumber)}></label>`:nothing}
+      ${physical&&enrolled.has(l.id)&&target?html`<label class="home-dimmer">Helligkeit <output>${target.brightness}%</output><input aria-label=${"Helligkeit: "+l.name} type="range" min="1" max="100" step="1" .value=${String(target.brightness)} ?disabled=${!this.homeManualAvailable(l)} @input=${(e:Event)=>{const input=e.target as HTMLInputElement,out=input.parentElement?.querySelector("output");if(out)out.textContent=input.value+"%";}} @change=${(e:Event)=>this.homeAdjust(l.id,l.entity_id,instance,expected??"",{brightness:(e.target as HTMLInputElement).valueAsNumber})}></label>`:nothing}
+      ${physical&&enrolled.has(l.id)&&target?.mode==="rgb"?html`<div class="home-colour-actions"><label>Farbe <input aria-label=${"Farbe: "+l.name} type="color" .value=${target.color} ?disabled=${!this.homeManualAvailable(l)} @change=${(e:Event)=>this.homeAdjust(l.id,l.entity_id,instance,expected??"",{color:(e.target as HTMLInputElement).value})}></label>
+        <button aria-label=${"Farbkreis: "+l.name} aria-expanded=${String(this.homeWheel?.id===l.id&&this.homeWheel?.entity===l.entity_id&&this.homeWheel?.instance===instance)} ?disabled=${!this.homeManualAvailable(l)} @click=${()=>{this.homeWheel=this.homeWheel?.id===l.id&&this.homeWheel.entity===l.entity_id&&this.homeWheel.instance===instance?undefined:{id:l.id,entity:l.entity_id,instance};this.requestUpdate();}}>Farbkreis</button></div>
+        ${this.homeWheel?.id===l.id&&this.homeWheel.entity===l.entity_id&&this.homeWheel.instance===instance?this.renderColourWheel(target.color,!this.homeManualAvailable(l),hex=>this.homeAdjust(l.id,l.entity_id,instance,expected??"",{color:hex}),l.name+": "):nothing}`:nothing}
+      ${physical&&enrolled.has(l.id)&&target?.mode==="ct"&&l.transport?.white_kelvin===undefined&&l.transport?.ct_min_kelvin!==undefined&&l.transport?.ct_max_kelvin!==undefined?html`<label class="home-dimmer">Warm bis kalt <output>${target.kelvin} K</output><input aria-label=${"Weißlicht: "+l.name} type="range" min=${l.transport.ct_min_kelvin} max=${l.transport.ct_max_kelvin} step="1" .value=${String(target.kelvin)} ?disabled=${!this.homeManualAvailable(l)} @input=${(e:Event)=>{const input=e.target as HTMLInputElement,out=input.parentElement?.querySelector("output");if(out)out.textContent=input.value+" K";}} @change=${(e:Event)=>this.homeAdjust(l.id,l.entity_id,instance,expected??"",{kelvin:(e.target as HTMLInputElement).valueAsNumber})}></label>`:nothing}
       ${physical&&enrolled.has(l.id)?html`<div class="home-light-actions"><button ?disabled=${locked||!ready.has(l.id)} @click=${()=>{this.selectManual(l.id);this.jump("manual");}}>Licht einstellen</button>
       ${power!==undefined?html`<button aria-label=${(power?"Ausschalten: ":"Einschalten: ")+l.name} ?disabled=${!this.homeManualAvailable(l)} @click=${()=>this.homeSwitch(l.id,l.entity_id,instance,power===true)}>${power?"Aus":"Ein"}</button>`:nothing}</div>`:html`<small>${physical?"Noch nicht in LightCadence aufgenommen":"Keine physische Ausgabe"}</small><button @click=${()=>{this.deviceSearch=l.name;this.deviceFilter="all";this.jump("devices");}}>Geräteübersicht</button>`}</article>`;})}</div>`:this.homeArea!==null?html`<p>Keine Leuchten in dieser Auswahl.</p>`:nothing}
       <div class="home-heading"><h3 id="home-scenes" tabindex="-1">Lichtstimmungen</h3><button @click=${()=>this.jump("library")}>Lichtstimmung gestalten</button></div>
@@ -1373,7 +1389,6 @@ class LightCadencePanel extends LitElement {
   render() {
     const white=this.catalog?.lights.find(l=>l.id===this.manualDevice)?.transport;
     const manualLamp=this.controlLights.find(l=>l.id===this.manualDevice);
-    const wheel=this.manualHueSat();
     const manualCT=white?.white_kelvin!==undefined||(this.manualMode==="ct"&&white?.ct_min_kelvin!==undefined&&white?.ct_max_kelvin!==undefined);
     const physical=this.candidateMode;
     const simulated=this.catalog?.simulation_only===true;
@@ -1530,12 +1545,7 @@ class LightCadencePanel extends LitElement {
           <label>${this.ui("Leuchte","Manual lamp")} <select aria-label=${this.ui("Leuchte","Manual lamp")} .value=${this.manualDevice} ?disabled=${this.busy||!!this.pendingManual} @change=${(e:Event)=>this.selectManual((e.target as HTMLSelectElement).value)}><option value="" .selected=${!this.manualDevice}>${this.ui("Leuchte auswählen","Select a lamp")}</option>${this.controlLights.map(l=>html`<option value=${l.id} .selected=${l.id===this.manualDevice}>${l.name}</option>`)}</select></label>
           ${this.focused&&white?.white_kelvin===undefined&&white?.ct_min_kelvin!==undefined&&white?.ct_max_kelvin!==undefined?html`<div class="mode-switch"><button aria-pressed=${this.manualMode==="rgb"} ?disabled=${this.busy||!!this.pendingManual} @click=${()=>this.manualMode="rgb"}>Farbe</button><button aria-pressed=${this.manualMode==="ct"} ?disabled=${this.busy||!!this.pendingManual} @click=${()=>this.manualMode="ct"}>Weißlicht</button></div>`:nothing}
           ${manualCT?html`<label>${this.ui("Farbtemperatur (K)","Manual temperature (K)")} <input aria-label=${this.ui("Farbtemperatur (K)","Manual temperature (K)")} type="number" min=${white.ct_min_kelvin??1700} max=${white.ct_max_kelvin??6500} step="1" .value=${String(this.manualKelvin)} ?disabled=${this.busy||!!this.pendingManual} @input=${(e:Event)=>this.manualKelvin=(e.target as HTMLInputElement).valueAsNumber} @change=${()=>this.directManual("ct")}></label>`:html`<label>${this.ui("Farbe","Manual colour")} <input aria-label=${this.ui("Leuchtenfarbe","Manual colour")} type="color" .value=${this.manualColor} ?disabled=${this.busy||!!this.pendingManual} @input=${(e:Event)=>this.manualColor=(e.target as HTMLInputElement).value} @change=${()=>this.directManual("rgb")}></label>`}
-          ${this.primaryWorkspace&&this.manualDevice&&!manualCT?html`<div class="manual-wheel-layout">
-            <div class="manual-wheel" aria-hidden="true" @click=${(e:MouseEvent)=>this.manualCanSet&&this.chooseWheel(e)} style=${"--wheel-x:"+(50+49*wheel.sat*Math.sin(wheel.hue*Math.PI/180))+"%;--wheel-y:"+(50-49*wheel.sat*Math.cos(wheel.hue*Math.PI/180))+"%"}></div>
-            <div class="manual-wheel-controls"><label>Farbton <input aria-label="Farbton" type="range" min="0" max="359" step="1" .value=${String(Math.round(wheel.hue)%360)} ?disabled=${!this.manualCanSet} @change=${(e:Event)=>this.setWheelColor((e.target as HTMLInputElement).valueAsNumber,wheel.sat||1)}></label>
-            <label>Sättigung <input aria-label="Sättigung" type="range" min="0" max="100" step="1" .value=${String(Math.round(wheel.sat*100))} ?disabled=${!this.manualCanSet} @change=${(e:Event)=>this.setWheelColor(wheel.hue,(e.target as HTMLInputElement).valueAsNumber/100)}></label>
-            <output class="manual-color-chip" style=${"background:"+this.manualColor} aria-label=${"Zielfarbe "+this.manualColor}></output></div>
-          </div>`:nothing}
+          ${this.primaryWorkspace&&this.manualDevice&&!manualCT?this.renderColourWheel(this.manualColor,!this.manualCanSet,hex=>{if(!this.manualCanSet)return;this.manualColor=hex;this.directManual("rgb");}):nothing}
           ${this.manualDirectReady&&!manualCT?html`<div class="manual-swatches" role="group" aria-label="Direkte Farbauswahl">${[["Rot","#ff3030"],["Orange","#ff9933"],["Gelb","#ffe040"],["Grün","#40d060"],["Blau","#4080ff"],["Violett","#a060ff"],["Weiß","#ffffff"]].map(([name,value])=>html`<button aria-label=${name} aria-pressed=${String(this.manualColor===value)} style=${"background:"+value} @click=${()=>{this.manualColor=value;this.directManual("rgb");}}></button>`)}</div>`:nothing}
           ${this.primaryWorkspace&&manualCT&&white?.white_kelvin===undefined?html`<label>Warm bis kalt <input aria-label="Weißlichtregler" type="range" min=${white?.ct_min_kelvin??1700} max=${white?.ct_max_kelvin??6500} step="1" .value=${String(this.manualKelvin)} ?disabled=${!this.manualCanSet} @input=${(e:Event)=>this.manualKelvin=(e.target as HTMLInputElement).valueAsNumber} @change=${()=>this.directManual("ct")}></label>`:nothing}
           <label>${this.ui("Helligkeit (%)","Manual brightness (%)")} <input aria-label=${this.ui("Leuchtenhelligkeit (%)","Manual brightness (%)")} type=${this.focused?"range":"number"} min="1" max="100" step="1" .value=${String(this.manualBrightness)} ?disabled=${this.busy||!!this.pendingManual} @input=${(e:Event)=>this.manualBrightness=(e.target as HTMLInputElement).valueAsNumber} @change=${()=>this.directManual("brightness")}></label>

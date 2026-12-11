@@ -1798,7 +1798,9 @@ try {
       await main.getByLabel("Gemeinsam steuern: Reference A",{exact:true}).check();
       await main.getByLabel("Gemeinsam steuern: Reference B",{exact:true}).check();
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),groupBefore);
-      await group.getByLabel("Gruppenfarbe").fill("#0000ff");
+      await group.getByLabel("Gruppe: Farbton",{exact:true}).evaluate(el=>{el.value="240";el.dispatchEvent(new Event("change",{bubbles:true}));});
+      await group.getByLabel("Gruppe: Sättigung",{exact:true}).evaluate(el=>{el.value="100";el.dispatchEvent(new Event("change",{bubbles:true}));});
+      assert.equal(await group.getByLabel("Gruppenfarbe").inputValue(),"#0000ff");
       await group.getByLabel("Gruppenhelligkeit").evaluate(el=>{el.value="65";el.dispatchEvent(new Event("input",{bubbles:true}));});
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),groupBefore);
       await group.getByRole("button",{name:"Gemeinsames Licht einschalten",exact:true}).click();
@@ -1824,10 +1826,25 @@ try {
       assert.equal(quick.op,"manual_set");assert.equal(quick.device_id,"b");assert.equal(quick.state.brightness_pct,73);
       assert.deepEqual(quick.state.rgb,wheelTarget);
       assert.equal(await main.locator(".home-summary").isVisible(),true);
+      const colour=main.getByLabel("Farbe: Reference B",{exact:true});
+      await colour.fill("#ff6600");
+      await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
+      const directColour=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload);
+      assert.deepEqual(directColour.state,{power:true,rgb:[255,102,0],brightness_pct:73});
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),quickBefore+2);
+      await main.getByRole("button",{name:"Farbkreis: Reference B",exact:true}).click();
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),quickBefore+2);
+      await main.getByLabel("Reference B: Farbton",{exact:true}).evaluate(el=>{el.value="120";el.dispatchEvent(new Event("change",{bubbles:true}));});
+      await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
+      assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload.state),{power:true,rgb:[0,255,0],brightness_pct:73});
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),quickBefore+3);
+      assert.equal(await main.locator(".home-summary").isVisible(),true);
       await main.getByRole("button",{name:"Suche zurücksetzen",exact:true}).click();
       assert.equal(await main.locator(".home-summary .light-card").count(),3);
       assert.equal(await main.getByLabel("Helligkeit: Reference A",{exact:true}).count(),0);
       assert.equal(await main.getByLabel("Helligkeit: Tresen",{exact:true}).count(),0);
+      assert.equal(await main.getByLabel("Farbe: Reference A",{exact:true}).count(),0);
+      assert.equal(await main.getByLabel("Farbe: Tresen",{exact:true}).count(),0);
       await page.close();
     }
   });

@@ -1827,7 +1827,11 @@ try {
       assert.deepEqual(quick.state.rgb,wheelTarget);
       assert.equal(await main.locator(".home-summary").isVisible(),true);
       const colour=main.getByLabel("Farbe: Reference B",{exact:true});
-      await colour.fill("#ff6600");
+      // Wait for the previous command to release the real control, then
+      // complete exactly one native color-change gesture without Playwright
+      // attempting to refill while the command intentionally disables it.
+      await main.locator('input[aria-label="Farbe: Reference B"]:enabled').waitFor();
+      await colour.evaluate(el=>{if(el.disabled)throw Error("colour still locked");el.value="#ff6600";el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));});
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       const directColour=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload);
       assert.deepEqual(directColour.state,{power:true,rgb:[255,102,0],brightness_pct:73});
@@ -2072,7 +2076,12 @@ try {
       const designer=main.locator("lightcadence-scene-drafts").getByRole("region",{name:"Lichtstimmung gestalten"});
       await designer.getByLabel("Name der neuen Lichtstimmung",{exact:true}).fill("Abendlicht");
       assert.equal(await designer.getByLabel("Leuchte auswählen: Lamp alias",{exact:true}).count(),0);
-      for(const id of ["a","b","c","d"])await designer.getByLabel("Leuchte auswählen: Lamp "+id,{exact:true}).check();
+      await designer.getByLabel("Szenenleuchten suchen",{exact:true}).fill("Lamp a");
+      assert.equal(await designer.getByLabel("Leuchte auswählen: Lamp b",{exact:true}).count(),0);
+      await designer.getByRole("button",{name:"Sichtbare Leuchten auswählen (1)",exact:true}).click();
+      await designer.getByLabel("Szenenleuchten suchen",{exact:true}).fill("");
+      assert.equal(await designer.getByLabel("Leuchte auswählen: Lamp a",{exact:true}).isChecked(),true);
+      for(const id of ["b","c","d"])await designer.getByLabel("Leuchte auswählen: Lamp "+id,{exact:true}).check();
       await designer.getByText("· noch nicht eingerichtet",{exact:true}).waitFor();
       assert.equal(await page.evaluate(()=>window.designCalls.length),0);
       await designer.getByRole("button",{name:"Entwurf gestalten",exact:true}).click();
@@ -2106,6 +2115,22 @@ try {
         assert.equal(await designer.getByLabel("Lamp "+id+" – Helligkeit (%)",{exact:true}).inputValue(),"35");
       }
       await batch.getByLabel("Gemeinsame Helligkeit (%)",{exact:true}).fill("70");
+      await batch.getByLabel("Gemeinsame Szenenfarbe",{exact:true}).fill("#2255aa");
+      await batch.getByRole("button",{name:"Farbe auf Auswahl setzen",exact:true}).click();
+      for(const id of ["c","d"]){
+        assert.equal(await designer.getByLabel("Lamp "+id+" – Farbe",{exact:true}).inputValue(),"#2255aa");
+        assert.equal(await designer.getByLabel("Lamp "+id+" – Helligkeit (%)",{exact:true}).inputValue(),"70");
+      }
+      await designer.getByRole("button",{name:"Rückgängig",exact:true}).click();
+      // Undo deliberately clears selection; reselect explicitly.
+      await batch.getByLabel("Gemeinsam bearbeiten: Lamp c",{exact:true}).check();
+      await batch.getByLabel("Gemeinsam bearbeiten: Lamp d",{exact:true}).check();
+      await batch.getByLabel("Gemeinsame Szenen-Farbtemperatur",{exact:true}).fill("3200");
+      await batch.getByRole("button",{name:"Weißlicht auf Auswahl setzen",exact:true}).click();
+      for(const id of ["c","d"]){assert.equal(await field(id).inputValue(),"color_temp");assert.equal(await designer.getByLabel("Lamp "+id+" – Farbtemperatur",{exact:true}).inputValue(),"3200");}
+      await designer.getByRole("button",{name:"Rückgängig",exact:true}).click();
+      await batch.getByLabel("Gemeinsam bearbeiten: Lamp c",{exact:true}).check();
+      await batch.getByLabel("Gemeinsam bearbeiten: Lamp d",{exact:true}).check();
       await brightness.click();
       for(const id of ["c","d"])assert.equal(await designer.getByLabel("Lamp "+id+" – Helligkeit (%)",{exact:true}).inputValue(),"70");
       assert.equal(await designer.getByLabel("Lamp a – Helligkeit (%)",{exact:true}).inputValue(),"35");

@@ -1041,6 +1041,18 @@ class LightCadencePanel extends LitElement {
     if(!Number.isInteger(this.groupBrightness)||this.groupBrightness<1||this.groupBrightness>100)return "Gültige Helligkeit auswählen.";
     return "";
   }
+  private stageGroupScene(){
+    const state=this.snapshot,lib=state?.library;
+    if(!this.online||this.busy||this.pendingStart||this.pendingManual||!state||!lib||lib.fault||!lib.scene_drafts||!this.groupSelection.length)return;
+    const bindings=this.groupSelection.map(x=>({id:x.id,entity_id:x.entity}));
+    if(this.groupSelection.some(x=>x.instance!==state.instance_id||!this.homeLamps().some(l=>l.id===x.id&&l.entity_id===x.entity)))return;
+    const instance=state.instance_id,revision=lib.revision;
+    this.jump("library");
+    void this.updateComplete.then(()=>{
+      const editor=this.renderRoot.querySelector("lightcadence-scene-drafts") as LightCadenceSceneDrafts|null;
+      if(!editor?.seedAuthor(bindings,instance,revision))this.status="Leuchtenauswahl nicht übernommen. Prüfe den offenen Entwurf oder aktualisiere die Übersicht.";
+    });
+  }
   private groupStart(){
     if(this.groupProblem()||!this.snapshot)return;
     const payload:Start={op:"start",request_id:requestId(),instance_id:this.snapshot.instance_id,zone_id:"Gemeinsames Licht",devices:this.groupSelection.map(x=>x.id),
@@ -1067,7 +1079,8 @@ class LightCadencePanel extends LitElement {
           <label>Gemeinsame Helligkeit <input aria-label="Gruppenhelligkeit" type="range" min="1" max="100" step="1" .value=${String(this.groupBrightness)} @input=${(e:Event)=>{this.groupBrightness=(e.target as HTMLInputElement).valueAsNumber;this.requestUpdate();}}><output>${this.groupBrightness}%</output></label></div>
           ${this.groupMode==="rgb"&&this.groupColourAllowed?this.renderColourWheel(this.groupColour,this.busy||!!this.pendingStart||!!this.pendingManual,hex=>{this.groupColour=hex;this.requestUpdate();},"Gruppe: "):nothing}
           ${problem?html`<p role="status">${problem}</p>`:nothing}
-          <button class="primary" ?disabled=${!!problem} @click=${()=>this.groupStart()}>Gemeinsames Licht einschalten</button><small>${this.groupMode==="white"?"Helligkeit danach live ändern.":"Farbe und Helligkeit danach live ändern."} Beim Beenden wird das vorherige Licht wiederhergestellt.</small>`:nothing}`}</section>`;
+          <button class="primary" ?disabled=${!!problem} @click=${()=>this.groupStart()}>Gemeinsames Licht einschalten</button>
+          ${this.snapshot?.library?.scene_drafts?html`<button ?disabled=${!this.online||this.busy||!!this.pendingStart||!!this.pendingManual||!!this.snapshot?.library?.fault} @click=${()=>this.stageGroupScene()}>Lichtstimmung aus Auswahl gestalten</button>`:nothing}<small>${this.groupMode==="white"?"Helligkeit danach live ändern.":"Farbe und Helligkeit danach live ändern."} Beim Beenden wird das vorherige Licht wiederhergestellt.</small>`:nothing}`}</section>`;
   }
   private homeManualAvailable(l:Light){
     const s=this.snapshot,c=this.controlLights.find(row=>row.id===l.id);

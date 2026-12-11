@@ -5,6 +5,8 @@ the lease authority and settle the result before releasing ownership. This
 module does not infer a lease from a HA registry entry or a service response.
 """
 import asyncio
+import hashlib
+import json
 from dataclasses import dataclass
 from math import isfinite
 
@@ -34,6 +36,14 @@ class HABinding:
         from .ha_output import MODES
         if not all(isinstance(v,str) and v in MODES for v in self.modes):
             raise ValueError("explicit supported modes required")
+
+
+    @property
+    def binding_sha256(self):
+        """Versioned exact registry binding; never includes credentials."""
+        return hashlib.sha256(json.dumps([1,self.registry_id,self.entity_id,self.device_id,
+            self.platform,self.unique_id,list(self.modes)],separators=(",",":"),
+            ensure_ascii=True).encode("ascii")).hexdigest()
 
 
 class HAServiceAuthority:

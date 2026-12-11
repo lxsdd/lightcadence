@@ -341,7 +341,8 @@ class MixedStatePort:
         return await self.port(profile).write(profile, state)
 
 
-def compose_mixed_candidate(yeelight, tuya, *, enabled=False, journal=None, timeout=2., factory=_factory):
+def compose_mixed_candidate(yeelight, tuya, *, enabled=False, journal=None, timeout=2., factory=_factory,
+                            ha_profiles=(),ha_authority=None):
     if enabled is not True:
         raise ValueError("physical candidate requires explicit opt-in")
     yeelight, tuya = tuple(yeelight), tuple(tuya)
@@ -357,5 +358,5 @@ def compose_mixed_candidate(yeelight, tuya, *, enabled=False, journal=None, time
         if profile.transport == "yeelight_tcp":
             return YeelightTcpOutput(profile, y_port, clock)
         return ChromaV2Adapter(profile.device_id, profile.host, profile.port, clock=clock)
-    return PhysicalRuntime(profiles, MixedStatePort(y_port, t_port), enabled=True, journal=journal,
-                           transport_factory=transport)
+    return PhysicalRuntime((*profiles,*ha_profiles), MixedStatePort(y_port, t_port), enabled=True, journal=journal,
+                           transport_factory=transport,ha_authority=ha_authority)

@@ -563,7 +563,7 @@ class YeelightTcpOutput:
         return True
 
 
-def compose_lan_candidate(bindings, *, enabled=False, timeout=2.0, journal=None):
+def compose_lan_candidate(bindings, *, enabled=False, timeout=2.0, journal=None, ha_profiles=(), ha_authority=None):
     """Explicit composition for future owner-approved use; opens no sockets.
 
     No change to the installed preview CLI or HA service routing.
@@ -576,5 +576,5 @@ def compose_lan_candidate(bindings, *, enabled=False, timeout=2.0, journal=None)
         if profile.transport == "yeelight_tcp":
             return YeelightTcpOutput(profile, port, clock)
         return ChromaV2Adapter(profile.device_id, profile.host, profile.port, clock=clock)
-    return PhysicalRuntime([b.profile for b in bindings], port, enabled=True, journal=journal,
-                           transport_factory=transport)
+    return PhysicalRuntime([b.profile for b in bindings]+list(ha_profiles), port, enabled=True, journal=journal,
+                           transport_factory=transport,ha_authority=ha_authority)

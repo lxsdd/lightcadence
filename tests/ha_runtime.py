@@ -598,7 +598,7 @@ async def ha_service_authority_regression(hass,registry,entry_id):
         from engine.lightcadence_engine.recovery import RecoveryJournal
         from engine.lightcadence_engine.effects import Effect,EffectKind
         from engine.lightcadence_engine.sessions import StopPolicy,Phase,Conflict,SessionError
-        profile=HAReportedDimmer(row.id,row.id)
+        profile=HAReportedDimmer(row.id,row.id,binding_sha256=binding.binding_sha256)
         control["mode"]="normal"
         state(100)
         engine=None
@@ -658,16 +658,31 @@ async def ha_service_authority_regression(hass,registry,entry_id):
         print("HA_RUNTIME_DIMMER_SHARED_ENGINE_SESSION=PASS")
         # Repeat through the real loopback HTTP/WebSocket boundary with
         # the original PhysicalRuntime and an explicit, separate HA channel.
-        from engine.lightcadence_engine.ha_channel import HAChannel
+        from engine.lightcadence_engine.server import create_configured_app,RUNTIME
         from custom_components.lightcadence.ha_channel import HAChannelWorker
         state(100)
         control["mode"]="normal"
         with tempfile.TemporaryDirectory(prefix="ha-channel-session-") as directory:
-            journal=RecoveryJournal(directory,{profile.device_id:"synthetic-dimmer-binding"})
-            channel=HAChannel(timeout=2.)
-            runtime=PhysicalRuntime([profile],None,enabled=True,journal=journal,ha_authority=channel)
+            root=Path(directory)
             channel_token="synthetic_channel_"+uuid4().hex
-            app=create_app(TOKEN,runtime,ha_channel=channel,ha_channel_token=channel_token)
+            (root/"token").write_text(TOKEN)
+            (root/"ha-token").write_text(channel_token)
+            (root/"devices.json").write_text(json.dumps({"schema_version":1,"owner_hardware_test":True,
+                "devices":[{"ha_registry_id":"fixture-native","model":"synthetic","firmware":"1",
+                    "host":"127.0.0.2","interval":.02,"lan_id":"0x1234"}]}))
+            (root/"ha-profiles.json").write_text(json.dumps({"schema_version":1,"owner_hardware_test":True,
+                "devices":[{"ha_registry_id":profile.device_id,"transport":"ha_reported_dimmer",
+                    "interval":1.,"binding_sha256":binding.binding_sha256}]}))
+            app,_=create_configured_app({"LIGHTCADENCE_MODE":"physical_candidate",
+                "LIGHTCADENCE_TOKEN_FILE":str(root/"token"),
+                "LIGHTCADENCE_DEVICE_FILE":str(root/"devices.json"),
+                "LIGHTCADENCE_JOURNAL_DIR":directory,
+                "LIGHTCADENCE_HA_PROFILE_FILE":str(root/"ha-profiles.json"),
+                "LIGHTCADENCE_HA_CHANNEL_TOKEN_FILE":str(root/"ha-token")})
+            runtime=app[RUNTIME]
+            channel=runtime.ha_channel
+            journal=runtime.physical.journal
+            assert set(runtime.enrolled_devices)=={"fixture-native",profile.device_id}
             host=web.AppRunner(app,access_log=None)
             await host.setup()
             site=web.TCPSite(host,"127.0.0.1",0)
@@ -688,6 +703,14 @@ async def ha_service_authority_regression(hass,registry,entry_id):
                     except OSError:
                         pass
                     assert len(calls)==before_channel and not journal.records
+                    async with client.ws_connect(url,headers=headers,max_msg_size=4096) as wrong:
+                        await wrong.send_json({"kind":"hello","devices":{profile.device_id:"0"*64}})
+                        response=await wrong.receive()
+                        assert response.type in (__import__("aiohttp").WSMsgType.CLOSE,__import__("aiohttp").WSMsgType.CLOSED)
+                    async with asyncio.timeout(2):
+                        while channel.socket is not None:
+                            await asyncio.sleep(.01)
+                    assert not channel.retired and not channel.connected and len(calls)==before_channel
                     async with client.ws_connect(url,headers=headers,max_msg_size=4096) as socket:
                         worker=HAChannelWorker(hass,[binding],confirmation_timeout=.2)
                         ready=asyncio.Event()

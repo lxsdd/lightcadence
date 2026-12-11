@@ -339,10 +339,11 @@ runtime bridge, UI activation and physical acceptance remain open.
 ## General HA output: explicit loopback channel
 
 The existing authenticated engine HTTP server may now be composed explicitly
-with an HAChannel and a distinct local channel token. No route is registered
-by the normal startup parser. The HA peer initiates a single WebSocket to the
+with an HAChannel and a distinct local channel token. Normal startup only
+registers the route when the explicit additive HA profile and token files are
+configured. The HA peer initiates a single WebSocket to the
 existing loopback listener; it must declare the exact prebound registry
-identities and can neither select arbitrary HA service targets nor submit
+identities and their exact registry binding digests, and can neither select arbitrary HA service targets nor submit
 engine commands through that channel. The worker accepts only monotonic
 request IDs and the narrow brightness read/apply contract. The original
 PhysicalSessions reservation/owner is checked before and after each request.
@@ -358,3 +359,27 @@ with synthetic binding and disposable journal. This is a network-boundary
 regression in the existing isolated test container, not yet separate-process
 deployment or practical hardware acceptance. Startup configuration, HA
 entry lifecycle connection and owner-facing enrollment remain open.
+
+
+## General HA output: additive regular engine startup
+
+The normal CLI and read-only configuration check accept the paired optional
+local HA profile file and distinct local channel-token file only in
+physical-candidate mode. A separate profile document has schema version 1,
+explicit owner-hardware-test flag and a nonempty devices array with registry
+identity, transport `ha_reported_dimmer`, exact SHA-256 HA binding digest
+and minimum one-second interval. The digest covers the versioned registry
+identity, entity, HA device, platform, unique identity and brightness mode;
+the HA worker checks the exact digest during handshake. A changed identity
+does not silently inherit a previous recovery binding.
+
+The existing LAN profile file and all original recovery keys are preserved.
+Duplicate identities across native and HA routes are refused before startup.
+Preflight performs no device I/O, creates no journal and returns counts only;
+a matching digest does not establish hardware acceptance. The native test
+uses the actual regular startup factory and a disposable mixed native/HA
+configuration, refuses a mismatched peer, and exercises the original session
+and recovery path. This block does not enable automatic connection from HA's
+config-entry lifecycle, UI enrollment, other HA light modes or installation
+on an owner's system. Those remain explicit separate implementation and
+acceptance tasks.

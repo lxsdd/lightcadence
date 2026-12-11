@@ -25,7 +25,7 @@ class HAChannelWorker:
         if self._started:
             raise ValueError("HA channel worker cannot reconnect")
         self._started=True
-        await socket.send_json({"kind":"hello","devices":sorted(self.bindings)})
+        await socket.send_json({"kind":"hello","devices":{d:b.binding_sha256 for d,b in self.bindings.items()}})
         if await socket.receive_json()!={"kind":"ready"}:
             raise ValueError("HA channel handshake refused")
         if ready is not None:

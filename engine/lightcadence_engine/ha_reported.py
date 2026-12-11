@@ -6,6 +6,7 @@ HA-reported brightness. HA reports are not independent physical observations.
 """
 from dataclasses import dataclass
 from math import isfinite
+import re
 
 from .effects import LightTarget, KelvinTarget, PowerOffTarget
 from .output import DeviceOutput
@@ -17,12 +18,15 @@ class HAReportedDimmer:
     device_id: str
     ha_registry_id: str
     interval: float = 1.0
+    binding_sha256: str | None = None
 
     def __post_init__(self):
         if (not isinstance(self.device_id,str) or not self.device_id
                 or self.device_id!=self.ha_registry_id
                 or type(self.interval) not in (int,float)
-                or not isfinite(self.interval) or self.interval<1):
+                or not isfinite(self.interval) or self.interval<1
+                or (self.binding_sha256 is not None and (not isinstance(self.binding_sha256,str)
+                    or re.fullmatch(r"[a-f0-9]{64}",self.binding_sha256) is None))):
             raise ValueError("explicit HA dimmer identity and cadence required")
 
     @property

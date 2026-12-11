@@ -11,7 +11,7 @@ from aiohttp import web
 
 from .runtime import PhysicalRuntime, PreviewRuntime, fields
 from .audio import FRAME_BYTES, FRAME_SAMPLES, SAMPLE_RATE
-from .deployment import configured_runtime, check_local_configuration, readable_file, prepare_tuya_extension, prepare_native_extension
+from .deployment import configured_runtime, check_local_configuration, readable_file, prepare_tuya_extension, prepare_native_extension, validate_ha_extension_mode
 from .sessions import Conflict, StaleRevision
 from .enrollment import AdmissionFailureDetails
 from .simulation import SimulationRuntime
@@ -162,8 +162,28 @@ def local_credentials(env):
     return token, port
 
 
+def configured_ha_token(env,main_token):
+    validate_ha_extension_mode(env)
+    path=env.get("LIGHTCADENCE_HA_CHANNEL_TOKEN_FILE")
+    if path is None:
+        return None
+    token=readable_file(path).read_text(encoding="ascii").strip()
+    if not valid_token(token) or token==main_token:
+        raise ValueError("invalid distinct local HA channel token")
+    return token
+
+
+def create_configured_app(env):
+    token,port=local_credentials(env)
+    channel_token=configured_ha_token(env,token)
+    runtime=configured_runtime(env)
+    channel=getattr(runtime,"ha_channel",None)
+    return create_app(token,runtime,ha_channel=channel,ha_channel_token=channel_token),port
+
+
 def check_configuration(env, *, baseline_device_file=None, native_extension=False):
-    local_credentials(env)
+    token,_=local_credentials(env)
+    configured_ha_token(env,token)
     return check_local_configuration(env, baseline_device_file=baseline_device_file,
                                      native_extension=native_extension)
 
@@ -208,8 +228,8 @@ def main():
             raise SystemExit(1) from None
         print(json.dumps({"configuration_valid": True, **result}, sort_keys=True))
         return
-    token, port = local_credentials(os.environ)
-    web.run_app(create_app(token, configured_runtime(os.environ)), host="127.0.0.1", port=port, access_log=None, print=None)
+    app,port=create_configured_app(os.environ)
+    web.run_app(app, host="127.0.0.1", port=port, access_log=None, print=None)
 
 
 if __name__ == "__main__":

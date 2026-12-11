@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from engine.lightcadence_engine.deployment import configured_runtime, prepare_tuya_extension, prepare_native_extension
-from engine.lightcadence_engine.server import check_configuration
+from engine.lightcadence_engine.server import check_configuration, create_configured_app, RUNTIME
 from engine.lightcadence_engine.runtime import PhysicalRuntime, PreviewRuntime
 
 
@@ -378,3 +378,61 @@ class DeploymentTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(list(root.glob(".lightcadence-candidate-*")))
         for private in (first["ha_registry_id"],first["host"],first["tuya"]["local_key"]):
             self.assertNotIn(private,json.dumps(report))
+
+
+    async def test_additive_ha_profiles_normal_startup_and_dry_check(self):
+        from engine.lightcadence_engine.deployment import read_bindings
+        self.save(self.document)
+        original=self.path.read_bytes()
+        keys=read_bindings(self.path)[2]
+        root=self.path.parent
+        token=root/"token"; token.write_text("synthetic_"+"a"*32)
+        channel_token=root/"ha-token"; channel_token.write_text("synthetic_"+"b"*32)
+        extension=root/"ha-profiles.json"
+        row={"ha_registry_id":"fixture-ha","transport":"ha_reported_dimmer",
+             "binding_sha256":"a"*64,"interval":1.0}
+        document={"schema_version":1,"owner_hardware_test":True,"devices":[row]}
+        extension.write_text(json.dumps(document))
+        env={**self.env,"LIGHTCADENCE_TOKEN_FILE":str(token),
+             "LIGHTCADENCE_HA_PROFILE_FILE":str(extension),
+             "LIGHTCADENCE_HA_CHANNEL_TOKEN_FILE":str(channel_token)}
+        with patch("socket.socket",side_effect=AssertionError("unexpected network")):
+            report=check_configuration(env)
+            self.assertEqual(report["devices"],2)
+            self.assertEqual(report["ha_reported_devices"],1)
+            self.assertFalse(report["hardware_qualified"])
+            self.assertFalse((root/"recovery-v1.json").exists())
+            app,port=create_configured_app(env)
+            runtime=app[RUNTIME]
+            try:
+                self.assertEqual(port,17842)
+                self.assertEqual(set(runtime.enrolled_devices),{"synthetic","fixture-ha"})
+                self.assertEqual(runtime.physical.journal.keys["synthetic"],keys["synthetic"])
+                old_key=runtime.physical.journal.keys["fixture-ha"]
+                self.assertEqual(runtime.ha_channel.bindings,{"fixture-ha":"a"*64})
+                self.assertFalse(runtime.ha_channel.connected)
+                self.assertTrue(any(r.resource.canonical=="/v1/ha-channel" for r in app.router.routes()))
+            finally:
+                await runtime.close()
+            extension.write_text(json.dumps({**document,"devices":[{**row,"binding_sha256":"b"*64}]}))
+            runtime=configured_runtime(env)
+            try:
+                self.assertNotEqual(runtime.physical.journal.keys["fixture-ha"],old_key)
+                self.assertEqual(runtime.physical.journal.keys["synthetic"],keys["synthetic"])
+            finally:
+                await runtime.close()
+            for wrong in ([],[row,row],[{**row,"ha_registry_id":"synthetic"}],
+                          [{**row,"binding_sha256":None}],[{**row,"binding_sha256":"bad"}],
+                          [{**row,"interval":.1}],[{**row,"transport":"unknown"}]):
+                extension.write_text(json.dumps({**document,"devices":wrong}))
+                with self.assertRaises(ValueError):
+                    check_configuration(env)
+            extension.write_text(json.dumps(document))
+            for bad in ({k:v for k,v in env.items() if k!="LIGHTCADENCE_HA_CHANNEL_TOKEN_FILE"},
+                        {**env,"LIGHTCADENCE_MODE":"preview"},
+                        {**env,"LIGHTCADENCE_HA_CHANNEL_TOKEN_FILE":str(token)}):
+                with self.assertRaises(ValueError):
+                    check_configuration(bad)
+            self.assertEqual(self.path.read_bytes(),original)
+            self.assertNotIn(channel_token.read_text(),json.dumps(report))
+            self.assertNotIn(row["binding_sha256"],json.dumps(report))

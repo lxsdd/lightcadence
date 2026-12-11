@@ -8,6 +8,8 @@ from pathlib import Path
 
 from .chroma import _unique_pairs
 from .enrollment import ChromaProfile
+from .ha_reported import HAReportedDimmer
+from .ha_channel import HAChannel
 from .runtime import PreviewRuntime, fields
 from .recovery import RecoveryJournal
 from .library import ProjectLibrary
@@ -17,6 +19,7 @@ from .simulation import read_private_reference, mark_volume, runtime_for
 
 
 REFERENCE_KEYS = ("LIGHTCADENCE_REFERENCE_FILE", "LIGHTCADENCE_REFERENCE_MEMBER", "LIGHTCADENCE_REFERENCE_SHA256")
+HA_EXTENSION_KEYS=("LIGHTCADENCE_HA_PROFILE_FILE","LIGHTCADENCE_HA_CHANNEL_TOKEN_FILE")
 
 
 def simulation_reference(env, *, check_only):
@@ -44,6 +47,7 @@ def reject_simulation_library(env):
 
 
 def configured_runtime(env):
+    validate_ha_extension_mode(env)
     if env.get("LIGHTCADENCE_MODE")=="simulation":
         directory,reference=simulation_reference(env,check_only=False)
         return runtime_for(directory,reference,native=True)
@@ -71,9 +75,14 @@ def _configured_runtime(env):
         raise ValueError("invalid deployment mode or missing explicit device file")
     try:
         bindings, tuya, keys = read_bindings(path)
+        profiles,keys=read_ha_extension(env,keys)
+        channel=HAChannel() if profiles else None
         journal = RecoveryJournal(journal_dir, keys)
         try:
-            return compose_candidate(bindings, tuya, journal)
+            runtime=compose_candidate(bindings,tuya,journal,ha_profiles=profiles,ha_authority=channel)
+            if channel is not None:
+                runtime.ha_channel=channel
+            return runtime
         except BaseException:
             journal.close()
             raise
@@ -134,10 +143,48 @@ def parse_bindings(raw):
     return bindings, tuya, keys
 
 
-def compose_candidate(bindings, tuya, journal=None):
+def compose_candidate(bindings, tuya, journal=None, *, ha_profiles=(), ha_authority=None):
+    options={"enabled":True,"journal":journal,"ha_profiles":ha_profiles,"ha_authority":ha_authority}
     if tuya:
-        return compose_mixed_candidate(bindings, tuya, enabled=True, journal=journal)
-    return compose_lan_candidate(bindings, enabled=True, journal=journal)
+        return compose_mixed_candidate(bindings, tuya, **options)
+    return compose_lan_candidate(bindings, **options)
+
+
+def validate_ha_extension_mode(env):
+    present=[key in env for key in HA_EXTENSION_KEYS]
+    if any(present) and (not all(present) or env.get("LIGHTCADENCE_MODE")!="physical_candidate"):
+        raise ValueError("HA extension requires explicit physical mode and paired local files")
+
+
+def read_ha_extension(env,native_keys):
+    """Same no-I/O parser for startup and preflight; preserves native recovery keys."""
+    validate_ha_extension_mode(env)
+    if HA_EXTENSION_KEYS[0] not in env:
+        return (),native_keys
+    path,token_path=(Path(env[key]) for key in HA_EXTENSION_KEYS)
+    if not path.is_absolute() or not token_path.is_absolute():
+        raise ValueError("absolute local HA extension files required")
+    if os.path.samefile(readable_file(path),readable_file(token_path)):
+        raise ValueError("separate local HA files required")
+    raw=json.loads(path.read_text(encoding="utf-8"),object_pairs_hook=_unique_pairs)
+    fields(raw,("schema_version","owner_hardware_test","devices"))
+    if (type(raw["schema_version"]) is not int or raw["schema_version"]!=1
+            or raw["owner_hardware_test"] is not True
+            or not isinstance(raw["devices"],list) or not raw["devices"]):
+        raise ValueError("explicit nonempty HA extension required")
+    profiles=[]
+    keys=dict(native_keys)
+    for row in raw["devices"]:
+        fields(row,("ha_registry_id","transport","binding_sha256","interval"))
+        if row["transport"]!="ha_reported_dimmer" or row["binding_sha256"] is None:
+            raise ValueError("explicit HA dimmer binding required")
+        p=HAReportedDimmer(row["ha_registry_id"],row["ha_registry_id"],row["interval"],row["binding_sha256"])
+        if p.device_id in keys:
+            raise ValueError("duplicate native or HA registry identity")
+        keys[p.device_id]=hashlib.sha256(json.dumps([1,p.device_id,p.transport,p.binding_sha256],
+            separators=(",",":"),ensure_ascii=True).encode("ascii")).hexdigest()
+        profiles.append(p)
+    return tuple(profiles),keys
 
 
 def readable_file(path):
@@ -249,6 +296,7 @@ def prepare_native_extension(baseline_path,profile_path,candidate_path, *, tuya_
 
 def check_local_configuration(env, *, baseline_device_file=None, native_extension=False):
     """Read-only advisory check; no locks, runtime startup, journal creation or I/O to lamps."""
+    validate_ha_extension_mode(env)
     mode = env.get("LIGHTCADENCE_MODE", "preview")
     path = env.get("LIGHTCADENCE_DEVICE_FILE")
     journal_dir = env.get("LIGHTCADENCE_JOURNAL_DIR")
@@ -289,6 +337,9 @@ def check_local_configuration(env, *, baseline_device_file=None, native_extensio
                 read_bindings(readable_file(baseline_device_file)),(bindings,tuya,keys))
         else:
             result["tuya_extension"] = check_tuya_extension(baseline_device_file, bindings, tuya, keys)
+    profiles,keys=read_ha_extension(env,keys)
+    if profiles:
+        result["ha_reported_devices"]=len(profiles)
     journal = check_directory(journal_dir, "recovery.lock")
     if library is not None and os.path.samefile(journal, library):
         raise ValueError("journal and library must be separate directories")

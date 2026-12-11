@@ -33,6 +33,9 @@ class HAChannel:
             raise ValueError("explicit matching HA adapters required")
         self.sessions=sessions
         self.devices=frozenset(adapters)
+        self.bindings={d:a.profile.binding_sha256 for d,a in adapters.items()}
+        if any(value is None for value in self.bindings.values()):
+            raise ValueError("exact HA binding digests required")
 
     def _owns(self,profile,lease,write):
         return (self.sessions is not None and profile.device_id in self.devices
@@ -92,10 +95,8 @@ class HAChannel:
             async with asyncio.timeout(self.timeout):
                 hello=await ws.receive_json()
             if (not isinstance(hello,dict) or set(hello)!={"kind","devices"}
-                    or hello["kind"]!="hello" or not isinstance(hello["devices"],list)
-                    or not all(isinstance(d,str) for d in hello["devices"])
-                    or len(hello["devices"])!=len(self.devices)
-                    or set(hello["devices"])!=self.devices):
+                    or hello["kind"]!="hello" or not isinstance(hello["devices"],dict)
+                    or hello["devices"]!=self.bindings):
                 await ws.close(code=1008)
                 return ws
             self.connected=True

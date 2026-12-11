@@ -1534,7 +1534,7 @@ try {
           window.focusCalls.push(structuredClone(msg));
           if(msg.workspace==="simulation")throw new Error("No simulation configured");
           if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["primary"],physical_output_enabled:true,lights:window.focusCatalogMode==="missing"?[lamp]:window.focusCatalogMode==="rebound"?[lamp,{...other,entity_id:"light.b_rebound"}]:window.focusCatalogMode==="ct"?[lamp,{...other,observation:{source:"ha_cache",status:"cached_kelvin",power:true,kelvin:3000,brightness:102}}]:[lamp,other],spatial_lights:[lamp,other,missing]};
-          if(msg.payload?.op==="manual_set"||msg.payload?.op==="manual_off"){if(window.focusManualResult==="uncertain")throw {code:"engine_error"};return {...s,manual_result:window.focusManualResult};}
+          if(msg.payload?.op==="manual_set"||msg.payload?.op==="manual_off"){if(window.focusManualHold)await new Promise(resolve=>window.focusManualRelease=resolve);if(window.focusManualResult==="uncertain")throw {code:"engine_error"};return {...s,manual_result:window.focusManualResult};}
           if(msg.payload?.op==="start"){const p=msg.payload;s.sessions=[{id:"editor-show",zone_id:p.zone_id,phase:"running",revision:1,generation:1,devices:p.devices,effect:p.effect}];}
           if(msg.payload?.op==="calibration_start"){const p=msg.payload;const toLinear=v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;};s.sessions=[{id:"comparison",zone_id:"Calibration comparison",phase:"running",revision:1,generation:1,devices:p.devices,effect:{kind:"static"},comparison:{reference:p.reference,targets:Object.fromEntries(Object.entries(p.targets).map(([id,t])=>[id,{red:toLinear(t.rgb[0]),green:toLinear(t.rgb[1]),blue:toLinear(t.rgb[2]),brightness:t.brightness}]))}}];s.transport_status=Object.fromEntries(p.devices.map(id=>[id,{session_id:"comparison",generation:1,outcome:"submitted_unverified"}]));}
           if(msg.payload?.op==="scene_start"){const p=msg.payload;if(window.focusStartUncertain)throw {code:"engine_error"};if(window.focusStartRefusal==="known")throw {code:"admission_refused",message:JSON.stringify({admission_failures:[{participant:0,phase:"state_read",reason:"native_quota_rejected"}]})};if(window.focusStartRefusal==="malformed")throw {code:"admission_refused",message:JSON.stringify({admission_failures:[{participant:99,phase:"state_read",reason:"native_quota_rejected"}]})};if(window.focusStartRefusal==="conflict")throw {code:"device_conflict"};const scene=s.library.scenes.find(r=>r.id===p.scene_id);s.sessions=[{id:"played",zone_id:scene.zone_id,phase:"running",revision:1,generation:1,devices:p.devices,effect:scene.effect,scene_origin:{scene_id:scene.id,scene_revision:scene.revision,scene_name:scene.name}}];}
@@ -1884,6 +1884,23 @@ try {
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload.state),{power:true,kelvin:5000,brightness_pct:40});
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),ctBefore+3);
+      await main.evaluate(el=>el.updateComplete);
+      // The first drag sample is sent before release; only the newest queued
+      // sample survives while its first physical reply is outstanding.
+      await main.locator(".light-card").filter({hasText:"Reference B"}).getByRole("button",{name:"Licht einstellen"}).click();
+      await page.evaluate(()=>{window.focusManualHold=true;});
+      const drag=main.getByLabel("Leuchtenhelligkeit (%)",{exact:true});
+      const dragBefore=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="manual_set").length);
+      await drag.evaluate(el=>{el.value="51";el.dispatchEvent(new Event("input",{bubbles:true}));});
+      await page.waitForFunction(n=>window.focusCalls.filter(x=>x.payload?.op==="manual_set").length===n+1,dragBefore);
+      assert.equal(await drag.isDisabled(),false);
+      await drag.evaluate(el=>{for(const n of [52,53,54,67]){el.value=String(n);el.dispatchEvent(new Event("input",{bubbles:true}));}el.dispatchEvent(new Event("change",{bubbles:true}));});
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="manual_set").length),dragBefore+1);
+      await page.evaluate(()=>{window.focusManualHold=false;window.focusManualRelease();});
+      await page.waitForFunction(n=>window.focusCalls.filter(x=>x.payload?.op==="manual_set").length===n+2,dragBefore);
+      await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
+      const lastDrag=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="manual_set").slice(-2).map(x=>x.payload.state.brightness_pct));
+      assert.deepEqual(lastDrag,[51,67]);
       await main.evaluate(el=>el.updateComplete);
       assert.deepEqual(pageErrors,[]);
       await page.close();

@@ -128,7 +128,7 @@ export const workspaceStyles=css`
   .overview-grid strong{font-size:clamp(24px,3cqi,38px)}
   .system-details{display:grid;gap:12px}
   .manual-wheel-layout{display:grid;grid-template-columns:minmax(0,220px) minmax(0,1fr);align-items:center;gap:16px;margin-block:12px}
-  .manual-wheel{position:relative;inline-size:100%;aspect-ratio:1;border-radius:50%;cursor:crosshair;background:radial-gradient(circle,#fff 0%,transparent 70%),conic-gradient(red,#ff0,#0f0,#0ff,#00f,#f0f,red)}
+  .manual-wheel{touch-action:none;position:relative;inline-size:100%;aspect-ratio:1;border-radius:50%;cursor:crosshair;background:radial-gradient(circle,#fff 0%,transparent 70%),conic-gradient(red,#ff0,#0f0,#0ff,#00f,#f0f,red)}
   .manual-wheel::after{content:"";position:absolute;left:var(--wheel-x);top:var(--wheel-y);transform:translate(-50%,-50%);inline-size:16px;block-size:16px;border:3px solid white;box-shadow:0 0 0 2px #333;border-radius:50%;pointer-events:none}
   .manual-wheel[data-disabled="true"]{cursor:default;opacity:.65}
   .home-colour-actions{display:flex;align-items:end;gap:6px;inline-size:100%;flex-wrap:wrap}

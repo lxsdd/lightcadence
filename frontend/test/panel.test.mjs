@@ -2055,6 +2055,53 @@ try {
       }finally{await page.close();}
     }
   });
+  await test("primary music entry selects only a live source and white shows use visual draft tones",async()=>{
+    for(const viewport of [{width:1280,height:850},{width:390,height:844}]){
+      const page=await browser.newPage({viewport});
+      try{
+        await page.goto(origin);
+        await page.evaluate(async()=>{
+          await customElements.whenDefined("lightcadence-ha-panel");
+          document.querySelector("lightcadence-panel")?.remove();
+          const el=document.createElement("lightcadence-ha-panel");
+          const lamps=[{id:"a",name:"Fixture A",entity_id:"light.a",available:true,area_id:"room",area_name:"Wohnzimmer",transport:{kind:"yeelight_tcp",interval_seconds:.1,ct_min_kelvin:1700,ct_max_kelvin:6500}}];
+          const state={schema_version:1,instance_id:"music",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a"],sessions:[],targets:{},audio_sources:[],library:{revision:1,zones:[],scenes:[],persistent:true,fault:false}};
+          const ctx=window.musicEntry={state,calls:[]};
+          el.hass={callWS:async msg=>{
+            if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["primary"],physical_output_enabled:true,lights:lamps};
+            if(msg.payload){const p=msg.payload;ctx.calls.push(structuredClone(p));if(p.op==="start")state.sessions=[{id:"music-show",zone_id:p.zone_id,phase:"running",revision:1,generation:1,devices:p.devices,effect:p.effect}];}
+            return structuredClone(state);
+          }};
+          document.body.append(el);
+        });
+        const main=page.locator("lightcadence-ha-panel"),nav=main.getByRole("navigation",{name:"Funktionsbereiche"});
+        await main.getByText("Verbunden",{exact:true}).waitFor();
+        await nav.getByRole("button",{name:"Musik",exact:true}).click();
+        await main.getByText("Noch keine Musikquelle verbunden.",{exact:true}).waitFor();
+        await page.evaluate(()=>window.musicEntry.state.audio_sources=[{id:"digital",name:"Digital",status:"live",kind:"pulse_monitor",beat_count:4,bpm:120,bands:[.3,.4,.2]},{id:"lost",name:"Disconnected",status:"lost",beat_count:0,bpm:null,bands:null}]);
+        await main.getByRole("button",{name:"Audioquellen aktualisieren",exact:true}).click();
+        assert.equal(await main.getByRole("button",{name:"Musikshow gestalten: Disconnected",exact:true}).isDisabled(),true);
+        await main.getByRole("button",{name:"Musikshow gestalten: Digital",exact:true}).click();
+        const editor=main.locator("section[aria-labelledby=setup]");
+        await editor.getByLabel("Musikquelle",{exact:true}).waitFor();
+        assert.equal(await editor.getByLabel("Musikquelle",{exact:true}).inputValue(),"digital");
+        await editor.getByRole("textbox",{name:"Gruppenname",exact:true}).fill("Musikshow");
+        await editor.locator("label.lamp input").first().check();
+        assert.deepEqual(await page.evaluate(()=>window.musicEntry.calls),[]);
+        await page.evaluate(()=>window.musicEntry.state.audio_sources[0].status="lost");
+        await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
+        await editor.getByText("Für einen neuen Musikshow-Start wird ein aktives Signal benötigt.",{exact:true}).waitFor();
+        assert.equal(await editor.getByRole("button",{name:"Lichtshow starten",exact:true}).isDisabled(),true);
+        await editor.getByLabel("Lichteffekt",{exact:true}).selectOption("white");
+        await editor.getByRole("button",{name:"Show: Warmweiß",exact:true}).click();
+        assert.equal(await editor.getByLabel("Show-Weißlichtregler",{exact:true}).inputValue(),"2700");
+        assert.deepEqual(await page.evaluate(()=>window.musicEntry.calls),[]);
+        await editor.getByRole("button",{name:"Lichtshow starten",exact:true}).click();
+        await main.getByRole("heading",{name:"Musikshow",exact:true}).waitFor();
+        assert.deepEqual(await page.evaluate(()=>window.musicEntry.calls.map(p=>[p.op,p.effect.kind,p.effect.kelvin,p.stop_policy])),[["start","white",2700,"restore"]]);
+      }finally{await page.close();}
+    }
+  });
   await test("primary saved show retains path and reviewed content across explicit playback",async()=>{
     for(const viewport of [{width:1280,height:850},{width:390,height:844}]){
       const page=await browser.newPage({viewport});

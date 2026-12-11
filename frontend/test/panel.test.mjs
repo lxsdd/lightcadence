@@ -1548,7 +1548,7 @@ try {
       await main.getByRole("heading",{name:"Dein Licht im Überblick"}).waitFor();
       assert.equal(await main.locator("section[aria-labelledby=setup]").isVisible(),false);
       const nav=main.getByRole("navigation",{name:"Funktionsbereiche"});
-      assert.equal(await main.locator(".home-summary .light-card").count(),0);
+      assert.equal(await main.locator(".home-summary .light-card").count(),3);
       await main.locator(".home-summary").getByRole("button",{name:"Wohnzimmer",exact:false}).click();
       await main.locator(".home-summary").getByText("Tresen",{exact:true}).waitFor();
       await main.locator(".home-summary").getByText("Noch nicht in LightCadence aufgenommen",{exact:true}).waitFor();
@@ -1741,6 +1741,29 @@ try {
       await main.getByRole("button",{name:"Beenden: Identitätsprüfung",exact:true}).click();
       assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="start").map(x=>x.payload.devices)),[["a"],["a","b"]]);
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="manual_off").length),1);
+      // Start on the real overview: all lamps are already visible; selection is read-only.
+      await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
+      await main.getByRole("button",{name:/Alle Leuchten/}).click();
+      const before=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length);
+      await main.locator(".light-card").filter({hasText:"Reference B"}).getByRole("button",{name:"Licht einstellen"}).click();
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),before);
+      await main.getByRole("button",{name:"Blau",exact:true}).click();
+      await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
+      const direct=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload);
+      assert.equal(direct.device_id,"b");assert.equal(direct.instance_id,"new-engine");
+      assert.deepEqual(direct.state,{power:true,rgb:[64,128,255],brightness_pct:40});
+      assert.equal(await main.getByRole("button",{name:"Farbe anwenden",exact:true}).count(),0);
+      await main.getByLabel("Leuchtenfarbe",{exact:true}).fill("#22aa44");
+      await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
+      assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload.state),{power:true,rgb:[34,170,68],brightness_pct:40});
+      await page.evaluate(()=>window.focusManualResult="unconfirmed");
+      await main.getByLabel("Leuchtenhelligkeit (%)",{exact:true}).evaluate(el=>{el.value="60";el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));});
+      await main.getByRole("button",{name:"Gleiche Lichtänderung prüfen",exact:true}).waitFor();
+      assert.equal(await main.getByLabel("Leuchtenfarbe",{exact:true}).isDisabled(),true);
+      assert.equal(await main.getByRole("group",{name:"Direkte Farbauswahl"}).count(),0);
+      const last=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload);
+      assert.deepEqual(last.state,{power:true,rgb:[34,170,68],brightness_pct:60});
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),before+3);
       await page.close();
     }
   });

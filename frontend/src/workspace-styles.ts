@@ -86,6 +86,9 @@ export const workspaceStyles=css`
   .overview-grid article{margin:0}
   .overview-grid strong{font-size:clamp(24px,3cqi,38px)}
   .system-details{display:grid;gap:12px}
+  .manual-swatches{display:flex;flex-wrap:wrap;gap:8px;margin-block:8px}
+  .manual-swatches button{min-inline-size:44px;min-block-size:44px;border:2px solid var(--primary-text-color);border-radius:50%}
+  .manual-swatches button[aria-pressed="true"]{outline:2px solid var(--primary-color);outline-offset:3px}
   .mode-switch{display:flex;gap:8px;flex-wrap:wrap}
   .mode-switch button[aria-pressed="true"]{border:2px solid var(--primary-color,#237db8);font-weight:bold}
   .focused-workspace.workspace{grid-template-columns:minmax(0,1fr);align-items:start;flex:0 0 auto}

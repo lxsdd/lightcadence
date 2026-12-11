@@ -1830,7 +1830,14 @@ try {
       // Wait for the previous command to release the real control, then
       // complete exactly one native color-change gesture without Playwright
       // attempting to refill while the command intentionally disables it.
-      await main.locator('input[aria-label="Farbe: Reference B"]:enabled').waitFor();
+      try{await main.locator('input[aria-label="Farbe: Reference B"]:enabled').waitFor({timeout:5000});}
+      catch(error){
+        const diagnostic=await main.evaluate(async el=>{await el.updateComplete;const card=[...el.shadowRoot.querySelectorAll(".light-card")].find(x=>x.textContent.includes("Reference B"));
+          return {block:card?.dataset.controlBlock,colourDisabled:card?.querySelector('input[type="color"]')?.disabled,brightnessDisabled:card?.querySelector('input[type="range"]')?.disabled,
+            busy:el.busy,online:el.online,pendingManual:el.pendingManual?.op,pendingStart:el.pendingStart?.op,status:el.status,instance:el.snapshot?.instance_id,
+            sessions:el.snapshot?.sessions?.map(s=>({phase:s.phase,devices:s.devices})),epoch:el.epoch,refreshing:el.refreshing};});
+        throw Error("Inline colour did not unlock: "+JSON.stringify(diagnostic),{cause:error});
+      }
       await colour.evaluate(el=>{if(el.disabled)throw Error("colour still locked");el.value="#ff6600";el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));});
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       const directColour=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload);
@@ -2157,7 +2164,7 @@ try {
       assert.deepEqual(reviewed.original,{"light-1":null,"light-2":null,"light-3":null,"light-4":null});
       assert.deepEqual(reviewed.targets,{"light-1":{state:"on",color_mode:"rgb",brightness:89,rgb_color:[208,128,64]},"light-2":{state:"on",color_mode:"color_temp",brightness:128,color_temp_kelvin:3000},"light-3":{state:"off"},"light-4":null});
       // Measure the actual enabled production button, not CSS literals.
-      const save=designer.getByRole("button",{name:"Entwurf speichern",exact:true});
+      const save=designer.getByRole("button",{name:"Speichern und prüfen",exact:true});
       assert.equal(await save.isEnabled(),true);
       for(const accent of ["#03a9f4","#5b9ef5","#ffffff"]){
         const ratio=await save.evaluate((button,accent)=>{
@@ -2174,15 +2181,18 @@ try {
         assert.ok(ratio>=4.5,"Primary action contrast "+accent+": "+ratio);
       }
       await save.click();
-      await designer.getByText("Entwurf lokal gespeichert.",{exact:true}).waitFor();
+      await designer.getByText("Entwurf geprüft. Keine Leuchte oder HA-Szene verändert.",{exact:true}).waitFor();
       assert.equal(await designer.getByRole("button",{name:"Entwurf speichern",exact:true}).isDisabled(),true);
-      assert.deepEqual(await page.evaluate(()=>window.designCalls.map(p=>p.op)),["scene_draft_create","scene_draft_review","library_save"]);
+      assert.equal(await designer.getByRole("button",{name:"Lichtstimmung bereitstellen",exact:true}).isDisabled(),true);
+      const operations=await page.evaluate(()=>window.designCalls);
+      assert.deepEqual(operations.map(p=>p.op),["scene_draft_create","scene_draft_review","library_save","scene_draft_review"]);
+      assert.equal(operations[3].revision,2);assert.deepEqual(operations[3].value,operations[2].value);
       await field("c").selectOption("unchanged");
       await page.evaluate(()=>window.designState.library.revision++);
       await designer.getByText("Die Bibliothek oder Verbindung hat sich geändert. Lade den Entwurf erneut, bevor du weiterarbeitest.",{exact:true}).waitFor();
       assert.equal(await designer.getByRole("button",{name:"Entwurf speichern",exact:true}).isDisabled(),true);
       assert.equal(await designer.getByRole("button",{name:"Lichtstimmung prüfen",exact:true}).isDisabled(),true);
-      assert.equal(await page.evaluate(()=>window.designCalls.length),3);
+      assert.equal(await page.evaluate(()=>window.designCalls.length),4);
       await page.close();
     }
   });

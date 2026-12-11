@@ -94,6 +94,8 @@ export class LightCadenceSceneDrafts extends LitElement{
   declare deviceFilter:string;
   declare authorName:string;declare authorSelection:Binding[];declare bulkSelection:string[];declare bulkSource:string;declare bulkLevel:number;
   declare authorSearch:string;declare authorArea:string;declare bulkColor:string;declare bulkKelvin:number;
+  private reviewAfterSave?:{instance:string;revision:number;id:string|null;sceneKey:string;value:string};
+  private savedReviewQueue?:{instance:string;revision:number;id:string;sceneKey:string;value:string};
   private fileGeneration=0;
   private undoStack:HistoryEntry[]=[];
   private redoStack:HistoryEntry[]=[];
@@ -119,6 +121,7 @@ export class LightCadenceSceneDrafts extends LitElement{
     this.updateDirty();this.clearReview();
   }
   private load(id:string){
+    this.reviewAfterSave=undefined;this.savedReviewQueue=undefined;
     this.fileGeneration++;this.sourceText="";this.selectedId=id;const row=this.library?.scene_drafts?.find(d=>d.id===id);
     this.draft=row?asValue(row):undefined;this.sceneKey=this.draft?.scenes[0]?.key??"";this.baseRevision=this.library?.revision??-1;this.baseInstance=this.instanceId;
     this.resetHistory(!!row);this.deviceFilter="all";this.bulkSelection=[];this.bulkSource="";this.message="";this.clearReview();
@@ -280,10 +283,24 @@ export class LightCadenceSceneDrafts extends LitElement{
     if(index===undefined)target[field]=v;else{const a=[...(target[field] as unknown[])];a[index]=v;target[field]=a;}
     this.setTarget(key,target);
   }
-  private save(remove=false){
+  private save(remove=false,review=false){
     if(this.disabled||!this.current||!this.draft||(!remove&&!this.valid)||remove&&(!this.selectedId||this.dirty))return;
-    this.emit({op:remove?"library_delete":"library_save",kind:"scene_drafts",id:this.selectedId||null,revision:this.baseRevision,
-      instance_id:this.instanceId,value:remove?null:asValue(this.draft)});
+    const value=remove?null:asValue(this.draft),id=this.selectedId||null;
+    this.reviewAfterSave=review&&!remove&&value?{instance:this.instanceId,revision:this.baseRevision,id,sceneKey:this.sceneKey,value:JSON.stringify(value)}:undefined;
+    this.savedReviewQueue=undefined;
+    this.emit({op:remove?"library_delete":"library_save",kind:"scene_drafts",id,revision:this.baseRevision,
+      instance_id:this.instanceId,value});
+  }
+  updated(){
+    const queued=this.savedReviewQueue;
+    if(!queued)return;
+    if(queued.instance!==this.instanceId||this.library&&this.library.revision>queued.revision||
+      this.selectedId!==queued.id||this.sceneKey!==queued.sceneKey||this.dirty||!this.draft||JSON.stringify(asValue(this.draft))!==queued.value){
+      this.savedReviewQueue=undefined;return;
+    }
+    if(this.disabled||!this.current||this.library?.revision!==queued.revision)return;
+    this.savedReviewQueue=undefined;
+    this.requestReview();
   }
   private get linkedScenes(){return (this.library?.scenes??[]).filter(s=>s.draft_source?.draft_id===this.selectedId&&s.draft_source.scene_key===this.sceneKey);}
   private get publishReady(){
@@ -319,10 +336,16 @@ export class LightCadenceSceneDrafts extends LitElement{
     }else if(command.op==="scene_draft_publish"&&state.published_scene_id){
       this.baseRevision=state.library.revision;this.clearReview();this.message=command.replace_scene_id?"Lichtstimmung aktualisiert. Bestehende Wiedergabe-ID erhalten. Kein Licht geändert.":"Lichtstimmung bereitgestellt. Auf der Übersicht auswählen und ausdrücklich einschalten. Kein Licht geändert.";
     }else if(command.op==="library_save"){
+      const follow=this.reviewAfterSave;this.reviewAfterSave=undefined;
       const row=command.id?state.library.scene_drafts?.find(d=>d.id===command.id):state.library.scene_drafts?.at(-1);
       if(!row)return;
       this.selectedId=row.id;this.draft=asValue(row);this.sceneKey=this.draft.scenes.some(s=>s.key===this.sceneKey)?this.sceneKey:this.draft.scenes[0]?.key??"";
       this.baseRevision=state.library.revision;this.baseInstance=state.instance_id;this.resetHistory(true);this.clearReview();this.message="Inactive draft saved.";
+      if(follow&&follow.instance===command.instance_id&&follow.revision===command.revision&&follow.id===command.id&&
+        follow.sceneKey===this.sceneKey&&follow.value===JSON.stringify(command.value)&&follow.value===JSON.stringify(asValue(row))&&
+        state.library.revision>follow.revision){
+        this.savedReviewQueue={instance:state.instance_id,revision:state.library.revision,id:row.id,sceneKey:this.sceneKey,value:follow.value};
+      }
     }else if(command.op==="library_delete"){this.load("");this.message="Inactive draft deleted.";}
   }
   private get seedTargets(){
@@ -435,8 +458,9 @@ export class LightCadenceSceneDrafts extends LitElement{
           <div class="actions"><button ?disabled=${locked||!this.undoStack.length} @click=${()=>this.history(false)}>Rückgängig</button><button ?disabled=${locked||!this.redoStack.length} @click=${()=>this.history(true)}>Wiederholen</button></div>
           <h4>3. Prüfen und speichern</h4><p>Speichern legt nur einen lokalen Entwurf an. Die vorhandenen HA-Szenen und Lampen bleiben unverändert.</p>
           <button class="designer-main" ?disabled=${locked||!this.valid} @click=${()=>this.requestReview()}>Lichtstimmung prüfen</button>
-          <button class="primary designer-main" ?disabled=${locked||!this.valid||!this.dirty} @click=${()=>this.save()}>Entwurf speichern</button>
-          <h4>4. Zur Wiedergabe bereitstellen</h4><p>Speichere zuerst den Entwurf und prüfe ihn erneut. Aus bleibt Aus; unveränderte Leuchten erhalten keinen Befehl. Beim Beenden wird das ursprüngliche Licht wiederhergestellt.</p>
+          <button class="primary designer-main" ?disabled=${locked||!this.valid||!this.dirty} @click=${()=>this.save(false,true)}>Speichern und prüfen</button>
+          <button ?disabled=${locked||!this.valid||!this.dirty} @click=${()=>this.save()}>Entwurf speichern</button>
+          <h4>4. Zur Wiedergabe bereitstellen</h4><p>Speichern und prüfen erledigt beide Schritte. Bereitstellen bleibt eine separate Aktion. Aus bleibt Aus; unveränderte Leuchten erhalten keinen Befehl. Beim Beenden wird das ursprüngliche Licht wiederhergestellt.</p>
           ${this.linkedScenes.length===1?html`<p>Bereits bereitgestellt: <strong>${this.linkedScenes[0].name}</strong> · Revision ${this.linkedScenes[0].revision}. Aktualisieren ersetzt nur die gespeicherten Zielwerte dieser Wiedergabe, nicht ihre HA-ID. Beende eine laufende Wiedergabe zuerst.</p>`:this.linkedScenes.length>1?html`<p role="alert">Mehrere zugehörige Wiedergaben. Keine eindeutige Aktualisierung möglich.</p>`:html`<p>Bereitstellen erzeugt eine eigenständige Lichtstimmung.</p>`}
           <button class="primary designer-main" ?disabled=${locked||!this.publishReady} @click=${()=>this.publish()}>${this.linkedScenes.length===1?"Bereitgestellte Lichtstimmung aktualisieren":"Lichtstimmung bereitstellen"}</button>${r&&!r.publish_ready?html`<p>Bereitstellen noch nicht möglich: Prüfe die Zielwerte, Zuordnungen und eingerichteten Leuchten.</p>`:nothing}
           ${r?html`<p role="status">${r.complete?"Vollständiger berechneter Vorschlag.":"Vorschlag nicht vollständig – Details prüfen."} Keine Geräteabnahme.</p><button ?disabled=${locked||!this.seedTargets} @click=${()=>this.stage("layered")}>Nur eingeschaltete Leuchten im Effekteditor vorbereiten</button><p>Ausgeschaltete und unveränderte Leuchten bleiben im Entwurf. Sie werden bei dieser Übernahme nicht gesteuert.</p>`:nothing}

@@ -626,6 +626,7 @@ class LightCadencePanel extends LitElement {
       const state=await this.hass.callWS<Snapshot>({type:this.commandRoute,entry_id:this.entry,payload:command});
       if(epoch!==this.epoch) return;
       if(this.primaryWorkspace&&payload.op==="calibration_start"&&state.instance_id!==payload.instance_id)throw new Error("comparison response instance changed");
+      if(payload.op==="start"&&payload.request_id===this.groupRequest&&state.instance_id!==payload.instance_id)throw new Error("group response instance changed");
       const previous=this.snapshot?.library;
       this.accept(state);
       if(payload.op==="trial_prepare")this.studioPrepared=state.trial_preparation;
@@ -1183,8 +1184,18 @@ class LightCadencePanel extends LitElement {
       if(!editor?.seedAuthor(bindings,instance,revision))this.status="Leuchtenauswahl nicht übernommen. Prüfe den offenen Entwurf oder aktualisiere die Übersicht.";
     });
   }
+  private groupAdjust(change:{hex?:string;brightness?:number}){
+    // Selection and mode tabs are read-only. An actual colour/brightness
+    // gesture is the explicit request to start common light, not a draft.
+    if(this.view!=="home"||this.groupProblem())return;
+    if(change.hex!==undefined&&(this.groupMode!=="rgb"||!this.groupColourAllowed||!/^#[0-9a-f]{6}$/i.test(change.hex)||change.hex==="#000000"))return;
+    if(change.brightness!==undefined&&(!Number.isInteger(change.brightness)||change.brightness<1||change.brightness>100))return;
+    if(change.hex!==undefined)this.groupColour=change.hex;
+    if(change.brightness!==undefined)this.groupBrightness=change.brightness;
+    this.groupStart();
+  }
   private groupStart(){
-    if(this.groupProblem()||!this.snapshot)return;
+    if(this.view!=="home"||this.groupProblem()||!this.snapshot)return;
     const payload:Start={op:"start",request_id:requestId(),instance_id:this.snapshot.instance_id,zone_id:"Gemeinsames Licht",devices:this.groupSelection.map(x=>x.id),
       effect:{kind:"static",period_seconds:4,brightness:this.groupBrightness/100,color:this.groupMode==="white"?[1,1,1]:this.fromHex(this.groupColour),width:.25},stop_policy:"restore"};
     this.groupRequest=payload.request_id;this.groupDiscard=false;this.pendingStart=payload;void this.send(payload);
@@ -1199,18 +1210,18 @@ class LightCadencePanel extends LitElement {
         <button ?disabled=${!this.online||this.busy||pending.instance_id!==this.snapshot?.instance_id} @click=${()=>{if(this.pendingStart===pending)void this.send(pending);}}>Gleiche Gruppenanfrage prüfen</button>
         <button @click=${()=>this.jump("running")}>Wiedergaben prüfen</button>
         <details><summary>Offene Gruppenanfrage verwerfen</summary><label><input type="checkbox" .checked=${this.groupDiscard} @change=${(e:Event)=>{this.groupDiscard=(e.target as HTMLInputElement).checked;this.requestUpdate();}}> Ich habe die betroffenen Leuchten und Wiedergaben geprüft.</label><button ?disabled=${this.busy||!this.online||!this.groupDiscard} @click=${()=>{if(this.pendingStart===pending&&this.groupDiscard&&!this.busy&&this.online){this.pendingStart=undefined;this.groupRequest=undefined;this.groupDiscard=false;this.groupSelection=[];this.groupMode="rgb";this.status="Gruppenanfrage verworfen. Keine neue Lichtänderung angefordert.";void this.refresh(true);}}}>Gruppenanfrage bewusst verwerfen</button></details>`:
-        html`<p>Leuchten markieren oder alle geeigneten freien Leuchten der aktuellen Ansicht auswählen. Auswahl verändert kein Licht.</p>${this.homeSearch.trim()?html`<small>Die Sammelauswahl bezieht sich auf die aktuellen Suchtreffer.</small>`:nothing}
+        html`<p>Leuchten markieren oder alle geeigneten freien Leuchten der aktuellen Ansicht auswählen. Erst die Wahl einer Lichtfarbe oder Helligkeit schaltet das gemeinsame Licht ein.</p>${this.homeSearch.trim()?html`<small>Die Sammelauswahl bezieht sich auf die aktuellen Suchtreffer.</small>`:nothing}
         <div class="group-actions"><button ?disabled=${eligible.length<2} @click=${()=>this.groupSelectRoom(shown)}>Alle freien Leuchten (${eligible.length})</button>
         <button ?disabled=${!this.groupSelection.length||this.busy||!!this.pendingStart||!!this.pendingManual} @click=${()=>{this.groupSelection=[];this.groupMode="rgb";this.requestUpdate();}}>Gruppenauswahl leeren</button></div>
         ${this.groupSelection.length?html`<p>${this.groupSelection.map(x=>this.name(x.id)).join(" · ")}</p>
           <div class="mode-switch" role="group" aria-label="Gemeinsamer Lichtmodus"><button aria-pressed=${this.groupMode==="rgb"} ?disabled=${!this.groupColourAllowed||this.busy||!!this.pendingStart||!!this.pendingManual} @click=${()=>{this.groupMode="rgb";this.requestUpdate();}}>Farbe</button><button aria-pressed=${this.groupMode==="white"} ?disabled=${this.busy||!!this.pendingStart||!!this.pendingManual} @click=${()=>{this.groupMode="white";this.requestUpdate();}}>Weißlicht</button></div>
           ${!this.groupColourAllowed?html`<small>Diese Auswahl enthält reine Weißlichtleuchten oder Dimmer. Gemeinsames Weißlicht nutzt die jeweilige native Lichtfarbe; keine gemeinsame Farbtemperatur garantiert.</small>`:nothing}
-          <div class="group-actions">${this.groupMode==="rgb"?html`<label>Gemeinsame Farbe <input aria-label="Gruppenfarbe" type="color" .value=${this.groupColour} @input=${(e:Event)=>{this.groupColour=(e.target as HTMLInputElement).value;this.requestUpdate();}}></label>`:nothing}
-          <label>Gemeinsame Helligkeit <input aria-label="Gruppenhelligkeit" type="range" min="1" max="100" step="1" .value=${String(this.groupBrightness)} @input=${(e:Event)=>{this.groupBrightness=(e.target as HTMLInputElement).valueAsNumber;this.requestUpdate();}}><output>${this.groupBrightness}%</output></label></div>
-          ${this.groupMode==="rgb"&&this.groupColourAllowed?this.renderColourWheel(this.groupColour,this.busy||!!this.pendingStart||!!this.pendingManual,hex=>{this.groupColour=hex;this.requestUpdate();},"Gruppe: "):nothing}
+          <div class="group-actions">${this.groupMode==="rgb"?html`<label>Gemeinsame Farbe <input aria-label="Gruppenfarbe" type="color" .value=${this.groupColour} ?disabled=${!!problem} @input=${(e:Event)=>this.groupAdjust({hex:(e.target as HTMLInputElement).value})} @change=${(e:Event)=>this.groupAdjust({hex:(e.target as HTMLInputElement).value})}></label>`:nothing}
+          <label>Gemeinsame Helligkeit <input aria-label="Gruppenhelligkeit" type="range" min="1" max="100" step="1" .value=${String(this.groupBrightness)} ?disabled=${!!problem} @input=${(e:Event)=>this.groupAdjust({brightness:(e.target as HTMLInputElement).valueAsNumber})} @change=${(e:Event)=>this.groupAdjust({brightness:(e.target as HTMLInputElement).valueAsNumber})}><output>${this.groupBrightness}%</output></label></div>
+          ${this.groupMode==="rgb"&&this.groupColourAllowed?html`<div class="colour-palette" role="group" aria-label="Gemeinsame Farbauswahl">${[["Rot","#ff0000"],["Orange","#ff8000"],["Warmweiß (RGB)","#ffd1a0"],["Weiß (RGB)","#ffffff"],["Grün","#00ff00"],["Türkis","#00ffff"],["Blau","#0000ff"],["Violett","#a000ff"]].map(([name,value])=>html`<button class="colour-choice" aria-label=${"Gruppe: "+name} ?disabled=${!!problem} @click=${()=>this.groupAdjust({hex:value})}><span style=${"background:"+value}></span>${name}</button>`)}</div>${this.renderColourWheel(this.groupColour,!!problem,hex=>this.groupAdjust({hex}),"Gruppe: ",true)}`:nothing}
           ${problem?html`<p role="status">${problem}</p>`:nothing}
           <button class="primary" ?disabled=${!!problem} @click=${()=>this.groupStart()}>Gemeinsames Licht einschalten</button>
-          ${this.snapshot?.library?.scene_drafts?html`<button ?disabled=${!this.online||this.busy||!!this.pendingStart||!!this.pendingManual||!!this.snapshot?.library?.fault} @click=${()=>this.stageGroupScene()}>Lichtstimmung aus Auswahl gestalten</button>`:nothing}<small>${this.groupMode==="white"?"Helligkeit danach live ändern.":"Farbe und Helligkeit danach live ändern."} Beim Beenden wird das vorherige Licht wiederhergestellt.</small>`:nothing}`}</section>`;
+          ${this.snapshot?.library?.scene_drafts?html`<button ?disabled=${!this.online||this.busy||!!this.pendingStart||!!this.pendingManual||!!this.snapshot?.library?.fault} @click=${()=>this.stageGroupScene()}>Lichtstimmung aus Auswahl gestalten</button>`:nothing}<small>Erste Lichtwahl startet die gemeinsame Steuerung. Danach ${this.groupMode==="white"?"Helligkeit":"Farbe und Helligkeit"} direkt live ändern. Beim Beenden wird das vorherige Licht wiederhergestellt.</small>`:nothing}`}</section>`;
   }
   private homeManualBlock(l:Light){
     const s=this.snapshot,c=this.controlLights.find(row=>row.id===l.id);

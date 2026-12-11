@@ -1518,6 +1518,7 @@ try {
   await test("native primary starts at overview, navigates focused views and opens optional simulation only explicitly",async()=>{
     for(const viewport of [{width:1280,height:850},{width:820,height:900},{width:390,height:844}]){
       const page=await browser.newPage({viewport});
+      const pageErrors=[];page.on("pageerror",e=>pageErrors.push(e.message));
       await page.goto(origin);
       await page.evaluate(async()=>{
         await customElements.whenDefined("lightcadence-ha-panel");
@@ -1532,7 +1533,7 @@ try {
         el.hass={callWS:async msg=>{
           window.focusCalls.push(structuredClone(msg));
           if(msg.workspace==="simulation")throw new Error("No simulation configured");
-          if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["primary"],physical_output_enabled:true,lights:window.focusCatalogMode==="missing"?[lamp]:window.focusCatalogMode==="rebound"?[lamp,{...other,entity_id:"light.b_rebound"}]:[lamp,other],spatial_lights:[lamp,other,missing]};
+          if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["primary"],physical_output_enabled:true,lights:window.focusCatalogMode==="missing"?[lamp]:window.focusCatalogMode==="rebound"?[lamp,{...other,entity_id:"light.b_rebound"}]:window.focusCatalogMode==="ct"?[lamp,{...other,observation:{source:"ha_cache",status:"cached_kelvin",power:true,kelvin:3000,brightness:102}}]:[lamp,other],spatial_lights:[lamp,other,missing]};
           if(msg.payload?.op==="manual_set"||msg.payload?.op==="manual_off"){if(window.focusManualResult==="uncertain")throw {code:"engine_error"};return {...s,manual_result:window.focusManualResult};}
           if(msg.payload?.op==="start"){const p=msg.payload;s.sessions=[{id:"editor-show",zone_id:p.zone_id,phase:"running",revision:1,generation:1,devices:p.devices,effect:p.effect}];}
           if(msg.payload?.op==="calibration_start"){const p=msg.payload;const toLinear=v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;};s.sessions=[{id:"comparison",zone_id:"Calibration comparison",phase:"running",revision:1,generation:1,devices:p.devices,effect:{kind:"static"},comparison:{reference:p.reference,targets:Object.fromEntries(Object.entries(p.targets).map(([id,t])=>[id,{red:toLinear(t.rgb[0]),green:toLinear(t.rgb[1]),blue:toLinear(t.rgb[2]),brightness:t.brightness}]))}}];s.transport_status=Object.fromEntries(p.devices.map(id=>[id,{session_id:"comparison",generation:1,outcome:"submitted_unverified"}]));}
@@ -1817,7 +1818,8 @@ try {
       await search.fill("Reference B");
       assert.equal(await main.locator(".home-summary .light-card").count(),1);
       const dim=main.getByLabel("Helligkeit: Reference B",{exact:true});
-      await dim.evaluate(el=>{el.value="73";el.dispatchEvent(new Event("input",{bubbles:true}));});
+      await dim.evaluate(el=>{el.value="71";el.dispatchEvent(new Event("input",{bubbles:true}));el.value="73";el.dispatchEvent(new Event("input",{bubbles:true}));});
+      assert.equal(await dim.evaluate(el=>el.parentElement.querySelector("output").value),"73%");
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),quickBefore);
       await dim.dispatchEvent("change");
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
@@ -1832,8 +1834,8 @@ try {
       // attempting to refill while the command intentionally disables it.
       try{await main.locator('input[aria-label="Farbe: Reference B"]:enabled').waitFor({timeout:5000});}
       catch(error){
-        const diagnostic=await main.evaluate(async el=>{await el.updateComplete;const card=[...el.shadowRoot.querySelectorAll(".light-card")].find(x=>x.textContent.includes("Reference B"));
-          return {block:card?.dataset.controlBlock,colourDisabled:card?.querySelector('input[type="color"]')?.disabled,brightnessDisabled:card?.querySelector('input[type="range"]')?.disabled,
+        const diagnostic=await main.evaluate(async el=>{let renderError;try{await el.updateComplete;}catch(e){renderError=String(e);}const card=[...el.shadowRoot.querySelectorAll(".light-card")].find(x=>x.textContent.includes("Reference B"));
+          return {renderError,block:card?.dataset.controlBlock,colourDisabled:card?.querySelector('input[type="color"]')?.disabled,brightnessDisabled:card?.querySelector('input[type="range"]')?.disabled,
             busy:el.busy,online:el.online,pendingManual:el.pendingManual?.op,pendingStart:el.pendingStart?.op,status:el.status,instance:el.snapshot?.instance_id,
             sessions:el.snapshot?.sessions?.map(s=>({phase:s.phase,devices:s.devices})),epoch:el.epoch,refreshing:el.refreshing};});
         throw Error("Inline colour did not unlock: "+JSON.stringify(diagnostic),{cause:error});
@@ -1856,6 +1858,28 @@ try {
       assert.equal(await main.getByLabel("Helligkeit: Tresen",{exact:true}).count(),0);
       assert.equal(await main.getByLabel("Farbe: Reference A",{exact:true}).count(),0);
       assert.equal(await main.getByLabel("Farbe: Tresen",{exact:true}).count(),0);
+      // A catalog update to a known native CT state must switch the card
+      // controls without a write, and a second slider change must still render.
+      await page.evaluate(()=>window.focusCatalogMode="ct");
+      await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
+      const ct=main.getByLabel("Weißlicht: Reference B",{exact:true});
+      await ct.waitFor();
+      assert.equal(await ct.inputValue(),"3000");
+      assert.equal(await main.getByLabel("Farbe: Reference B",{exact:true}).count(),0);
+      const ctBefore=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length);
+      await ct.evaluate(el=>{el.value="3400";el.dispatchEvent(new Event("input",{bubbles:true}));el.value="3500";el.dispatchEvent(new Event("input",{bubbles:true}));});
+      assert.equal(await ct.evaluate(el=>el.parentElement.querySelector("output").value),"3500 K");
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),ctBefore);
+      await ct.dispatchEvent("change");
+      await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
+      assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload.state),{power:true,kelvin:3500,brightness_pct:40});
+      await main.locator('input[aria-label="Weißlicht: Reference B"]:enabled').waitFor();
+      await ct.evaluate(el=>{el.value="3600";el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));});
+      await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
+      assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload.state),{power:true,kelvin:3600,brightness_pct:40});
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),ctBefore+2);
+      await main.evaluate(el=>el.updateComplete);
+      assert.deepEqual(pageErrors,[]);
       await page.close();
     }
   });
@@ -1905,6 +1929,7 @@ try {
         assert.deepEqual(await page.evaluate(()=>window.mixedGroup.calls[0].devices),["a","b","c"]);
         await live.getByLabel("Live-Helligkeit").evaluate(el=>{el.value="0.7";el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));});
         await live.getByText("70%",{exact:true}).waitFor();
+        await main.evaluate(el=>el.updateComplete);
         assert.deepEqual(await page.evaluate(()=>window.mixedGroup.calls[1].color),[1,1,1]);
         assert.equal(await page.evaluate(()=>window.mixedGroup.calls[1].brightness),.7);
         await main.getByRole("button",{name:"Beenden: Gemeinsames Licht",exact:true}).click();

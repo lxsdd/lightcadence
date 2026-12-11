@@ -2151,7 +2151,7 @@ try {
         const play=main.locator("#play"),start=play.getByRole("button",{name:"Lichtstimmung einschalten",exact:true}),source=play.getByLabel("Musikquelle für Wiedergabe",{exact:true});
         await source.waitFor();
         assert.equal(await start.isDisabled(),true);
-        assert.equal(await source.locator('option[value="lost"]').isDisabled(),true);
+        assert.equal(await source.locator('option[value="lost"]').evaluate(el=>el.disabled),true);
         await source.selectOption("live-a");
         assert.deepEqual(await page.evaluate(()=>window.savedWorkflow.calls),[]);
         await page.evaluate(()=>window.savedWorkflow.state.audio_sources[0].status="lost");

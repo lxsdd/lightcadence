@@ -128,6 +128,7 @@ class LightCadencePanel extends LitElement {
   declare selectionIssue:string;
   private selectionBindings=new Map<string,string>();
   declare homeArea:string|null;
+  private homeSearch="";
   declare quickScene?:{id:string;instance:string;revision:number;expectedContent?:string};
   declare quickRequest?:string;
   declare quickDiscard?:boolean;
@@ -1049,7 +1050,7 @@ class LightCadencePanel extends LitElement {
         <button ?disabled=${!this.online||this.busy||pending.instance_id!==this.snapshot?.instance_id} @click=${()=>{if(this.pendingStart===pending)void this.send(pending);}}>Gleiche Gruppenanfrage prüfen</button>
         <button @click=${()=>this.jump("running")}>Wiedergaben prüfen</button>
         <details><summary>Offene Gruppenanfrage verwerfen</summary><label><input type="checkbox" .checked=${this.groupDiscard} @change=${(e:Event)=>{this.groupDiscard=(e.target as HTMLInputElement).checked;this.requestUpdate();}}> Ich habe die betroffenen Leuchten und Wiedergaben geprüft.</label><button ?disabled=${this.busy||!this.online||!this.groupDiscard} @click=${()=>{if(this.pendingStart===pending&&this.groupDiscard&&!this.busy&&this.online){this.pendingStart=undefined;this.groupRequest=undefined;this.groupDiscard=false;this.groupSelection=[];this.groupMode="rgb";this.status="Gruppenanfrage verworfen. Keine neue Lichtänderung angefordert.";void this.refresh(true);}}}>Gruppenanfrage bewusst verwerfen</button></details>`:
-        html`<p>Leuchten markieren oder alle geeigneten freien Leuchten der aktuellen Ansicht auswählen. Auswahl verändert kein Licht.</p>
+        html`<p>Leuchten markieren oder alle geeigneten freien Leuchten der aktuellen Ansicht auswählen. Auswahl verändert kein Licht.</p>${this.homeSearch.trim()?html`<small>Die Sammelauswahl bezieht sich auf die aktuellen Suchtreffer.</small>`:nothing}
         <div class="group-actions"><button ?disabled=${eligible.length<2} @click=${()=>this.groupSelectRoom(shown)}>Alle freien Leuchten (${eligible.length})</button>
         <button ?disabled=${!this.groupSelection.length||this.busy||!!this.pendingStart||!!this.pendingManual} @click=${()=>{this.groupSelection=[];this.groupMode="rgb";this.requestUpdate();}}>Gruppenauswahl leeren</button></div>
         ${this.groupSelection.length?html`<p>${this.groupSelection.map(x=>this.name(x.id)).join(" · ")}</p>
@@ -1072,6 +1073,30 @@ class LightCadencePanel extends LitElement {
     if(this.manualDevice===l.id&&this.manualSelectionMatches&&this.manualObservation===this.manualObservationKey&&this.manualObservedPower!==undefined)return this.manualObservedPower;
     const o=this.controlLights.find(row=>row.id===l.id)?.observation;
     return o?.source==="ha_cache"?o.power??undefined:undefined;
+  }
+  private homeQuickTarget(l:Light){
+    const c=this.controlLights.find(row=>row.id===l.id&&row.entity_id===l.entity_id),tr=c?.transport,o=c?.observation;
+    if(!c||!tr||tr.kind==="ha_reported_dimmer"||this.homePower(l)!==true)return undefined;
+    if(this.manualDevice===l.id&&this.manualSelectionMatches&&this.manualObservation===this.manualObservationKey&&this.manualKnownTarget)
+      return this.manualKnownTarget;
+    if(o?.source!=="ha_cache"||o.power!==true||o.brightness==null||!Number.isInteger(o.brightness)||o.brightness<1||o.brightness>255)return undefined;
+    const brightness=Math.max(1,Math.round(o.brightness*100/255));
+    if(tr.white_kelvin!==undefined)return {mode:"ct" as const,color:"#ffffff",kelvin:tr.white_kelvin,brightness};
+    if(o.status==="cached_kelvin"&&o.kelvin!=null&&Number.isInteger(o.kelvin)&&tr.ct_min_kelvin!==undefined&&tr.ct_max_kelvin!==undefined&&o.kelvin>=tr.ct_min_kelvin&&o.kelvin<=tr.ct_max_kelvin)
+      return {mode:"ct" as const,color:"#ffffff",kelvin:o.kelvin,brightness};
+    if(o.status==="cached_rgb"&&o.rgb?.length===3&&o.rgb.every(v=>Number.isInteger(v)&&v>=0&&v<=255))
+      return {mode:"rgb" as const,color:"#"+o.rgb.map(v=>v.toString(16).padStart(2,"0")).join(""),kelvin:4000,brightness};
+    return undefined;
+  }
+  private homeDim(id:string,entity:string,instance:string,expected:string,value:number){
+    const l=this.controlLights.find(row=>row.id===id&&row.entity_id===entity);
+    if(!l||this.snapshot?.instance_id!==instance||!this.homeManualAvailable(l)||!Number.isInteger(value)||value<1||value>100)return;
+    const target=this.homeQuickTarget(l);
+    if(!target||JSON.stringify(target)!==expected){this.status="Lichtzustand hat sich geändert. Bitte erneut einstellen.";this.requestUpdate();return;}
+    if(target.brightness===value)return;
+    if(this.manualDevice!==id||!this.manualSelectionMatches||this.manualObservation!==this.manualObservationKey)this.selectManual(id);
+    this.manualMode=target.mode;this.manualColor=target.color;this.manualKelvin=target.kelvin;this.manualBrightness=value;
+    this.manual(false);
   }
   private homeSwitch(id:string,entity:string,instance:string,off:boolean){
     const l=this.controlLights.find(row=>row.id===id);
@@ -1173,26 +1198,29 @@ class LightCadencePanel extends LitElement {
       areas.get(key)!.lamps.push(l);
     }
     const selected=this.homeArea!==null&&areas.has(this.homeArea)?areas.get(this.homeArea):undefined;
-    const shown=this.homeArea===""?lamps:selected?.lamps??[];
+    const roomLamps=this.homeArea===""?lamps:selected?.lamps??[];
+    const query=this.homeSearch.trim().toLocaleLowerCase("de");
+    const shown=roomLamps.filter(l=>!query||[l.name,l.area_name??""].some(s=>s.toLocaleLowerCase("de").includes(query)));
     const locked=this.busy||!this.online||!!this.pendingStart||!!this.pendingManual||!!lib?.fault;
     return html`<section class="home-summary"><h2>Dein Licht im Überblick</h2>
       <p>${this.online?"Auswählen schaltet kein Licht ein.":"Lokale Verbindung prüfen. Auswahl schaltet kein Licht ein."}</p>
       <div class="home-heading"><h3>Räume</h3><button @click=${()=>this.focusSection("home-scenes")}>Zu Lichtstimmungen</button></div>
-      <div class="room-grid"><button class="room-card" aria-pressed=${String(this.homeArea==="")} @click=${()=>this.homeArea=""}><strong>Alle Leuchten</strong><small>${lamps.length} Leuchten</small></button>
+      <div class="room-grid room-filters"><button class="room-card" aria-pressed=${String(this.homeArea==="")} @click=${()=>this.homeArea=""}><strong>Alle Leuchten</strong><small>${lamps.length} Leuchten</small></button>
       ${[...areas.entries()].filter(([id])=>id!==null).sort((a,b)=>a[1].name.localeCompare(b[1].name,"de")).map(([id,row])=>html`<button class="room-card" aria-pressed=${String(this.homeArea===id)} @click=${()=>this.homeArea=id}><strong>${row.name}</strong><small>${row.lamps.filter(l=>enrolled.has(l.id)).length} / ${row.lamps.length} aufgenommen</small></button>`)}</div>
-      ${this.homeArea!==null?html`<h3>${selected?.name??"Leuchten"}</h3>`:nothing}
+      ${this.homeArea!==null?html`<div class="home-heading lights-heading"><h3>${selected?.name??"Leuchten"}</h3><span>${shown.length} von ${roomLamps.length}</span></div>`:nothing}
+      <div class="home-search"><label>Leuchten suchen <input type="search" aria-label="Leuchten in der Übersicht suchen" placeholder="Name oder Raum" .value=${this.homeSearch} @input=${(e:Event)=>{this.homeSearch=(e.target as HTMLInputElement).value;this.requestUpdate();}}></label>${query?html`<button @click=${()=>{this.homeSearch="";this.requestUpdate();}}>Suche zurücksetzen</button>`:nothing}</div>
       ${physical?this.renderGroup(shown):nothing}
-      ${shown.length?html`<div class="room-grid">${shown.map(l=>{const power=this.homePower(l),instance=this.snapshot?.instance_id??"";return html`<article class="light-card"><strong>${l.name}</strong>
+      ${shown.length?html`<div class="room-grid">${shown.map(l=>{const power=this.homePower(l),instance=this.snapshot?.instance_id??"",target=this.homeQuickTarget(l),expected=JSON.stringify(target),chosen=this.groupSelection.some(x=>x.id===l.id);return html`<article class="light-card" data-selected=${String(chosen)} data-power=${power===undefined?"unknown":power?"on":"off"}><div class="lamp-title"><span class="lamp-dot" style=${target?.mode==="rgb"?"--lamp-colour:"+target.color:""} aria-hidden="true"></span><strong>${l.name}</strong></div>
       ${physical&&enrolled.has(l.id)?html`<label class="group-mark"><input type="checkbox" aria-label=${"Gemeinsam steuern: "+l.name} .checked=${this.groupSelection.some(x=>x.id===l.id)} ?disabled=${this.busy||!!this.pendingStart||!!this.pendingManual||(!this.groupSelection.some(x=>x.id===l.id)&&!this.groupLampAllowed(l))} @change=${(e:Event)=>this.groupToggle(l,(e.target as HTMLInputElement).checked)}> Gemeinsam</label>`:nothing}
       <small>${this.online&&!this.busy?"":"Zuletzt bekannt: "}${!l.available?"HA meldet nicht verfügbar":power===true?(l.observation?.power===true?"Ein (HA-Status)":"Ein · Rücklesen bestätigt"):power===false?(l.observation?.power===false?"Aus (HA-Status)":"Aus · Rücklesen bestätigt"):"Zustand nicht bestätigt"}</small>
+      ${physical&&enrolled.has(l.id)&&target?html`<label class="home-dimmer">Helligkeit <output>${target.brightness}%</output><input aria-label=${"Helligkeit: "+l.name} type="range" min="1" max="100" step="1" .value=${String(target.brightness)} ?disabled=${!this.homeManualAvailable(l)} @input=${(e:Event)=>{const input=e.target as HTMLInputElement,out=input.parentElement?.querySelector("output");if(out)out.textContent=input.value+"%";}} @change=${(e:Event)=>this.homeDim(l.id,l.entity_id,instance,expected??"",(e.target as HTMLInputElement).valueAsNumber)}></label>`:nothing}
       ${physical&&enrolled.has(l.id)?html`<div class="home-light-actions"><button ?disabled=${locked||!ready.has(l.id)} @click=${()=>{this.selectManual(l.id);this.jump("manual");}}>Licht einstellen</button>
       ${power!==undefined?html`<button aria-label=${(power?"Ausschalten: ":"Einschalten: ")+l.name} ?disabled=${!this.homeManualAvailable(l)} @click=${()=>this.homeSwitch(l.id,l.entity_id,instance,power===true)}>${power?"Aus":"Ein"}</button>`:nothing}</div>`:html`<small>${physical?"Noch nicht in LightCadence aufgenommen":"Keine physische Ausgabe"}</small><button @click=${()=>{this.deviceSearch=l.name;this.deviceFilter="all";this.jump("devices");}}>Geräteübersicht</button>`}</article>`;})}</div>`:this.homeArea!==null?html`<p>Keine Leuchten in dieser Auswahl.</p>`:nothing}
-      <h3 id="home-scenes" tabindex="-1">Lichtstimmungen</h3>
+      <div class="home-heading"><h3 id="home-scenes" tabindex="-1">Lichtstimmungen</h3><button @click=${()=>this.jump("library")}>Lichtstimmung gestalten</button></div>
       ${lib?.scenes.length?html`<div class="room-grid">${lib.scenes.map(s=>{
         const zone=lib.zones.find(z=>z.id===s.zone_id),available=!!zone&&zone.devices.length>0&&zone.devices.every(d=>ready.has(d)),instance=this.snapshot?.instance_id??"",revision=lib.revision;
         return html`<article class="scene-card"><span class="scene-sample" style=${"background:"+(s.effect.kind==="static"?this.layerHex(s.effect.color):"var(--primary-color)")}></span><strong>${s.name}</strong><small>${zone?.name??"Gruppe fehlt"} · ${zone?.devices.length??0} Leuchten</small><button class="primary" aria-label=${"Einschalten: "+s.name} ?disabled=${locked||!available} @click=${()=>this.homeSceneStart(s.id,instance,revision)}>Einschalten</button><button ?disabled=${locked||!available} @click=${()=>this.stageQuickScene(s.id)}>Auswählen</button></article>`;
       })}</div>`:html`<p>Noch keine LightCadence-Lichtstimmungen gespeichert. Vorhandene HA-Szenen können getrennt geprüft und importiert werden.</p>`}
-      <button @click=${()=>this.jump("library")}>Lichtstimmung gestalten</button>
       <button @click=${()=>this.jump("devices")}>Geräteübersicht öffnen</button>
     </section>`;
   }

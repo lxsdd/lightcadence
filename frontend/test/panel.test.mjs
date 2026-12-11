@@ -1809,6 +1809,25 @@ try {
       assert.deepEqual(groupStart.effect.color,[0,0,1]);
       await main.getByRole("button",{name:"Beenden: Gemeinsames Licht",exact:true}).click();
       await main.getByRole("heading",{name:"Aktive Wiedergaben · 0",exact:true}).waitFor();
+      await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
+      const search=main.getByLabel("Leuchten in der Übersicht suchen");
+      const quickBefore=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length);
+      await search.fill("Reference B");
+      assert.equal(await main.locator(".home-summary .light-card").count(),1);
+      const dim=main.getByLabel("Helligkeit: Reference B",{exact:true});
+      await dim.evaluate(el=>{el.value="73";el.dispatchEvent(new Event("input",{bubbles:true}));});
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),quickBefore);
+      await dim.dispatchEvent("change");
+      await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),quickBefore+1);
+      const quick=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload);
+      assert.equal(quick.op,"manual_set");assert.equal(quick.device_id,"b");assert.equal(quick.state.brightness_pct,73);
+      assert.deepEqual(quick.state.rgb,wheelTarget);
+      assert.equal(await main.locator(".home-summary").isVisible(),true);
+      await main.getByRole("button",{name:"Suche zurücksetzen",exact:true}).click();
+      assert.equal(await main.locator(".home-summary .light-card").count(),3);
+      assert.equal(await main.getByLabel("Helligkeit: Reference A",{exact:true}).count(),0);
+      assert.equal(await main.getByLabel("Helligkeit: Tresen",{exact:true}).count(),0);
       await page.close();
     }
   });

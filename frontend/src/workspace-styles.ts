@@ -64,6 +64,23 @@ export const workspaceStyles=css`
   .room-card,.light-card,.scene-card{display:flex;flex-direction:column;align-items:flex-start;gap:8px;min-inline-size:0;text-align:start;padding:14px;border-radius:12px}
   .room-card{min-block-size:84px;background:var(--card-background-color,#202735)}
   .room-card[aria-pressed="true"]{border:2px solid var(--primary-color,#237db8)}
+  .room-filters{grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr));gap:6px}
+  .room-filters .room-card{min-block-size:56px;padding:8px 12px;gap:2px;justify-content:center}
+  .room-filters .room-card[aria-pressed="true"]{background:color-mix(in srgb,var(--primary-color,#237db8) 13%,var(--card-background-color,#202735))}
+  .home-search{display:flex;align-items:end;gap:8px;flex-wrap:wrap;margin-block:8px}
+  .home-search label{flex:1 1 200px;min-inline-size:0}
+  .home-search input{inline-size:100%;min-block-size:44px}
+  .home-search button{min-block-size:44px}
+  .lamp-title{display:flex;align-items:center;gap:8px;min-inline-size:0}
+  .lamp-title strong{overflow-wrap:anywhere}
+  .lamp-dot{inline-size:14px;block-size:14px;flex:0 0 14px;border:1px solid var(--divider-color,#888);border-radius:50%;background:var(--lamp-colour,var(--disabled-text-color,#777))}
+  .light-card[data-power="on"] .lamp-dot{background:var(--lamp-colour,#ffe2a5)}
+  .light-card[data-power="off"] .lamp-dot{background:transparent}
+  .light-card[data-selected="true"]{outline:2px solid var(--primary-color,#237db8);outline-offset:-2px}
+  .home-dimmer{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px;inline-size:100%;font-size:.875rem}
+  .home-dimmer input{grid-column:1/-1;inline-size:100%;min-block-size:32px}
+  .home-dimmer output{font-variant-numeric:tabular-nums}
+  .lights-heading span{color:var(--secondary-text-color,#aab2bf);font-size:.875rem}
   .light-card,.scene-card{background:var(--secondary-background-color,#303948)}
   .light-card button,.scene-card button{margin-block-start:auto;inline-size:100%}
   .home-group{display:grid;gap:8px;margin-block:12px;padding:12px;border:1px solid var(--divider-color,#888);border-radius:12px}

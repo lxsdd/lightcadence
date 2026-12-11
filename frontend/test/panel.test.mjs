@@ -1609,7 +1609,8 @@ try {
       await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
       await main.locator(".home-summary").getByRole("button",{name:"Licht einstellen",exact:true}).click();
       assert.equal(await main.getByLabel("Leuchte",{exact:true}).inputValue(),"a");
-      await main.getByLabel("Leuchtenfarbe",{exact:true}).fill("#abcdef");
+      // Selecting a lamp is read-only. Changing the colour is now an explicit light command.
+      assert.equal(await main.getByLabel("Leuchtenfarbe",{exact:true}).inputValue(),"#ffffff");
       await main.getByLabel("Leuchte",{exact:true}).selectOption("b");
       assert.equal(await main.getByLabel("Leuchtenfarbe",{exact:true}).inputValue(),"#204080");
       assert.equal(await main.getByLabel("Leuchtenhelligkeit (%)",{exact:true}).inputValue(),"40");
@@ -1617,10 +1618,11 @@ try {
       assert.equal(await main.getByLabel("Leuchtenfarbe",{exact:true}).inputValue(),"#ffffff");
       assert.equal(await main.getByLabel("Leuchtenhelligkeit (%)",{exact:true}).inputValue(),"50");
       await main.getByRole("button",{name:"Weißlicht",exact:true}).click();
-      await main.getByLabel("Farbtemperatur (K)").fill("2700");
+      assert.equal(await main.getByLabel("Farbtemperatur (K)").isVisible(),false);
+      assert.equal(await main.getByRole("button",{name:"Weißlicht anwenden",exact:true}).count(),0);
       assert.equal(await main.locator("section[aria-labelledby=library]").isVisible(),false);
       assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).map(x=>x.payload.op)),["scene_start","scene_start","scene_start","scene_start","stop","stop"]);
-      await main.getByRole("button",{name:"Weißlicht anwenden"}).click();
+      await main.getByRole("button",{name:"Warmweiß",exact:true}).click();
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       assert.deepEqual(await page.evaluate(()=>window.focusCalls.find(x=>x.payload?.op==="manual_set").payload.state),{power:true,kelvin:2700,brightness_pct:50});
       await page.evaluate(()=>window.focusManualResult="unconfirmed");
@@ -1653,7 +1655,7 @@ try {
       await page.evaluate(()=>{window.focusCatalogMode="normal";window.focusManualResult="uncertain";});
       await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
       await nav.getByRole("button",{name:"Licht steuern",exact:false}).click();
-      await main.getByRole("button",{name:"Weißlicht anwenden"}).click();
+      await main.getByRole("button",{name:"Warmweiß",exact:true}).click();
       await main.getByRole("button",{name:"Gleiche Lichtänderung prüfen",exact:true}).waitFor();
       await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
       await main.getByRole("button",{name:"Offene Lichtänderung prüfen",exact:true}).click();
@@ -1868,7 +1870,7 @@ try {
       assert.equal(await main.getByLabel("Farbe: Reference B",{exact:true}).count(),0);
       const ctBefore=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length);
       await ct.evaluate(el=>{el.value="3400";el.dispatchEvent(new Event("input",{bubbles:true}));el.value="3500";el.dispatchEvent(new Event("input",{bubbles:true}));});
-      assert.equal(await ct.evaluate(el=>el.parentElement.querySelector("output").value),"3500 K");
+      assert.equal(await ct.evaluate(el=>el.parentElement.querySelector("output").value),"Neutralweiß");
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),ctBefore);
       await ct.dispatchEvent("change");
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
@@ -1878,6 +1880,10 @@ try {
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload.state),{power:true,kelvin:3600,brightness_pct:40});
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),ctBefore+2);
+      await main.getByRole("button",{name:"Reference B: Tageslicht",exact:true}).click();
+      await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
+      assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload.state),{power:true,kelvin:5000,brightness_pct:40});
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),ctBefore+3);
       await main.evaluate(el=>el.updateComplete);
       assert.deepEqual(pageErrors,[]);
       await page.close();
@@ -2401,7 +2407,8 @@ try {
       assert.equal(await cal.getByRole("button",{name:"Weißlichtpunkt festhalten"}).isDisabled(),true);
       await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
       await nav.getByRole("button",{name:"Licht steuern",exact:false}).click();
-      assert.equal(await main.getByRole("button",{name:"Farbe anwenden",exact:true}).isDisabled(),true);
+      assert.equal(await main.getByLabel("Leuchtenfarbe",{exact:true}).isDisabled(),true);
+      assert.equal(await main.getByRole("button",{name:"Farbe anwenden",exact:true}).count(),0);
       await main.getByRole("button",{name:"Offenen Lichtabgleich prüfen",exact:true}).click();
       await page.evaluate(()=>window.calibrationPending.mode="conflict");
       await pending.getByRole("button",{name:"Gleiche Vergleichsanfrage prüfen"}).click();

@@ -78,7 +78,18 @@ export const workspaceStyles=css`
   .light-card[data-power="off"] .lamp-dot{background:transparent}
   .light-card[data-selected="true"]{outline:2px solid var(--primary-color,#237db8);outline-offset:-2px}
   .home-dimmer{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px;inline-size:100%;font-size:.875rem}
-  .home-dimmer input{grid-column:1/-1;inline-size:100%;min-block-size:32px}
+  .home-dimmer input{grid-column:1/-1;inline-size:100%;min-block-size:44px}
+  .white-choice{display:grid;gap:8px;margin-block:8px}
+  .white-swatches{display:grid;grid-template-columns:repeat(auto-fit,minmax(85px,1fr));gap:6px}
+  .white-swatches button{display:grid;justify-items:center;gap:6px;min-block-size:60px;font-size:.8rem;padding:6px 3px}
+  .white-swatches button span{display:block;inline-size:38px;block-size:30px;border-radius:8px;border:1px solid var(--divider-color,#999)}
+  .white-swatches button[aria-pressed="true"]{outline:2px solid var(--primary-color);outline-offset:-2px;font-weight:700}
+  .white-range{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:6px;font-size:.8rem}
+  .white-range output{text-align:center;font-weight:600}
+  .white-range input{grid-column:1/-1;inline-size:100%;min-block-size:44px;accent-color:var(--primary-color)}
+  .white-range input::-webkit-slider-runnable-track{background:linear-gradient(90deg,#ffb35a,#ffd19a,#fff0d9,#f6f7ff,#d5e5ff);border-radius:8px;min-height:12px;border:1px solid var(--divider-color,#999)}
+  .white-range input::-moz-range-track{background:linear-gradient(90deg,#ffb35a,#ffd19a,#fff0d9,#f6f7ff,#d5e5ff);border-radius:8px;height:12px;border:1px solid var(--divider-color,#999)}
+  .white-expert{margin-block:8px}
   .home-dimmer output{font-variant-numeric:tabular-nums}
   .lights-heading span{color:var(--secondary-text-color,#aab2bf);font-size:.875rem}
   .light-card,.scene-card{background:var(--secondary-background-color,#303948)}

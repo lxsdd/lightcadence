@@ -965,7 +965,9 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             await ha_service_authority_regression(hass,registry,entry_id)
 
         import base64
-        frame=base64.b64encode(bytes(4096)).decode("ascii")
+        import math
+        import struct
+        frame=base64.b64encode(struct.pack("<"+"h"*2048,*(round(16000*math.sin(2*math.pi*94*i/48000)) for i in range(2048)))).decode("ascii")
         opened={"op":"open","instance_id":runtime.instance_id}
         before_audio_writes=len(authority.writes)
         async with await auth(session,ordinary) as forbidden_audio:
@@ -988,6 +990,8 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             accepted=await command(audio_ws,4,"lightcadence/browser_audio",entry_id=entry_id,payload=packet)
             assert accepted["success"] and accepted["result"]=={"accepted":True},accepted
             assert runtime.audio.sources[sid].sequence==0
+            bands=runtime.audio.sources[sid].features.bands
+            assert bands[0]>.25 and bands[1]<.03 and bands[2]<.03,bands
             denied=await command(audio_ws,5,"lightcadence/browser_audio",entry_id=entry_id,payload=packet)
             assert not denied["success"],denied
             closed=await command(audio_ws,6,"lightcadence/browser_audio",entry_id=entry_id,payload={"op":"close","instance_id":runtime.instance_id,"source_id":sid})

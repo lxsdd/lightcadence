@@ -1478,7 +1478,7 @@ class LightCadencePanel extends LitElement {
         <label>Musikquelle für Wiedergabe <select aria-label="Musikquelle für Wiedergabe" .value=${this.quickScene?.audioSource??""} ?disabled=${!!pending||this.busy||!this.online} @change=${(e:Event)=>this.quickAudioSource((e.target as HTMLSelectElement).value)}><option value="" .selected=${!this.quickScene?.audioSource}>Quelle auswählen</option>${(this.snapshot?.audio_sources??[]).map((a,i)=>html`<option value=${a.id} .selected=${a.id===this.quickScene?.audioSource} ?disabled=${a.status!=="live"}>${a.name} · ${this.audioStatus(a)}${(this.snapshot?.audio_sources??[]).filter(s=>s.name===a.name).length>1?" · Quelle "+(i+1):""}</option>`)}</select></label>
         ${this.quickScene?.audioSource&&!(this.snapshot?.audio_sources??[]).some(a=>a.id===this.quickScene?.audioSource)?html`<p role="status">Die ausgewählte Musikquelle ist nicht mehr verbunden. Wähle eine neue Quelle.</p>`:nothing}
         ${!(this.snapshot?.audio_sources??[]).some(a=>a.status==="live")?html`<p>Kein aktives Musiksignal. Starte die lokale Audiozuführung und aktualisiere den Status.</p><button ?disabled=${this.busy||!!pending} @click=${()=>this.refresh(true)}>Musiksignal aktualisieren</button>`:nothing}
-        <small>Keine Wiedergabe oder Aufnahme von Musik durch LightCadence. Bei späterem Signalverlust gilt das vorhandene Ersatzlicht.</small>
+        <small>Die Quellenauswahl startet keine Musik. Bei späterem Signalverlust gilt das vorhandene Ersatzlicht.</small>
       </section>`:nothing}
       <p>Beim Beenden: <strong>${({restore:"Ursprüngliches Licht wiederherstellen",hold:"Letztes Licht beibehalten",off:"Licht ausschalten"})[q.scene.stop_policy]}</strong></p>`:nothing}
       ${pending?html`<p role="alert">Der Ausgang der Anfrage ist noch unklar. Prüfe dieselbe Anfrage, statt eine neue Wiedergabe zu starten.</p>
@@ -1718,6 +1718,7 @@ class LightCadencePanel extends LitElement {
           ${this.focused&&this.pendingManual?html`<button @click=${()=>this.jump("manual")}>Offene Lichtänderung prüfen</button>`:nothing}
           ${this.focused&&this.pendingStart?.request_id===this.groupRequest&&this.groupRequest?html`<button @click=${()=>this.jump("home")}>Offene Gruppenanfrage prüfen</button>`:nothing}
           ${this.focused&&active.length?html`<button @click=${()=>this.jump("running")}>Wiedergaben verwalten</button>`:nothing}
+          ${this.primaryWorkspace&&sources.some(a=>a.kind==="browser_file")?html`<button @click=${()=>this.jump("audio")}>Musikdatei verwalten</button>`:nothing}
           ${this.simulationOpened?html`<button @click=${()=>this.jump("simulation")}>Virtuelle Vorschau</button>`:nothing}
           ${active.map(row=>html`<button ?disabled=${!this.online||this.busy||row.timeline?.ending===true} @click=${()=>this.send({op:"stop",session_id:row.id,revision:row.revision})}>${this.focused&&row.phase==="stopping"?"Beenden erneut prüfen":"Beenden"}: ${row.scene_origin?.scene_name??row.zone_id}</button>`)}
           ${recovery.length||fault?html`<button @click=${()=>this.jump("recovery")}>Wiederherstellung prüfen</button>`:nothing}

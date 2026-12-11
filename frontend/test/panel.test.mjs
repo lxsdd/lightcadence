@@ -2125,13 +2125,13 @@ try {
           document.querySelector("lightcadence-panel")?.remove();
           const panel=document.createElement("lightcadence-ha-panel");
           const state={schema_version:1,instance_id:"pcm",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:[],sessions:[],targets:{},audio_sources:[],library:{revision:1,zones:[],scenes:[],persistent:true,fault:false}};
-          const f=window.nativeFileAudio={calls:[],state,frames:0};
+          const f=window.nativeFileAudio={calls:[],state,frames:0,stall:false};
           panel.hass={callWS:async msg=>{
             if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["primary"],physical_output_enabled:true,lights:[]};
             if(msg.type==="lightcadence/browser_audio"){
               const p=msg.payload;f.calls.push({op:p.op,sequence:p.sequence});
               if(p.op==="open"){state.audio_sources=[{id:"file",name:"Lokale Musikdatei",kind:"browser_file",status:"waiting",bands:null,bpm:null,beat_count:0}];return {source_id:"file"};}
-              if(p.op==="frame"){if(atob(p.pcm).length!==4096)throw Error("frame");f.frames++;state.audio_sources[0].status="live";state.audio_sources[0].bands=[.3,0,0];return {accepted:true};}
+              if(p.op==="frame"){if(atob(p.pcm).length!==4096)throw Error("frame");f.frames++;if(f.stall)return new Promise(()=>{});state.audio_sources[0].status="live";state.audio_sources[0].bands=[.3,0,0];return {accepted:true};}
               if(p.op==="close"){state.audio_sources=[];return {closed:true};}
             }
             if(msg.payload)throw Error("unexpected light command");
@@ -2145,20 +2145,48 @@ try {
         if(!await nav.locator("details.expert-nav").evaluate(el=>el.open))await nav.getByText("Weitere Werkzeuge",{exact:true}).click();
         await nav.getByRole("button",{name:"Musik",exact:true}).click();
         const player=main.locator("lightcadence-local-audio");
-        const wav=Buffer.alloc(44+48000*2*3);
+        const wav=Buffer.alloc(44+48000*2*8);
         wav.write("RIFF",0);wav.writeUInt32LE(wav.length-8,4);wav.write("WAVEfmt ",8);wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);wav.writeUInt32LE(48000,24);wav.writeUInt32LE(96000,28);wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);wav.write("data",36);wav.writeUInt32LE(wav.length-44,40);
-        for(let i=0;i<48000*3;i++)wav.writeInt16LE(Math.round(10000*Math.sin(i*2*Math.PI*94/48000)),44+i*2);
+        for(let i=0;i<48000*8;i++)wav.writeInt16LE(Math.round(10000*Math.sin(i*2*Math.PI*94/48000)),44+i*2);
         await player.getByLabel("Musikdatei",{exact:true}).setInputFiles({name:"synthetic.wav",mimeType:"audio/wav",buffer:wav});
         assert.deepEqual(await page.evaluate(()=>window.nativeFileAudio.calls),[]);
         await player.getByRole("button",{name:"Musik abspielen",exact:true}).click();
         await page.waitForFunction(()=>window.nativeFileAudio.frames>=2);
+        await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
+        await main.getByRole("button",{name:"Musikdatei verwalten",exact:true}).click();
+        assert.equal(await player.getByRole("button",{name:"Musik beenden",exact:true}).isEnabled(),true);
         await player.getByRole("button",{name:"Musik beenden",exact:true}).click();
         await player.getByText("Musik beendet. Lichtshow bei Bedarf separat beenden.",{exact:true}).waitFor();
         const calls=await page.evaluate(()=>window.nativeFileAudio.calls);
         assert.equal(calls[0].op,"open");assert.equal(calls.at(-1).op,"close");
         const seq=calls.filter(c=>c.op==="frame").map(c=>c.sequence);assert.ok(seq.every((v,i)=>i===0||v>seq[i-1]));
+        await page.evaluate(()=>{window.nativeFileAudio.stall=true;window.nativeFileAudio.calls=[];});
+        await player.getByRole("button",{name:"Musik abspielen",exact:true}).click();
+        await player.getByText("Musiksignal unterbrochen. Wiedergabe beendet.",{exact:true}).waitFor();
+        assert.deepEqual(await page.evaluate(()=>window.nativeFileAudio.calls.map(c=>c.op)),["open","frame","close"]);
+        assert.equal(await player.getByRole("button",{name:"Musik abspielen",exact:true}).isEnabled(),true);
       }finally{await page.close();}
     }
+  });
+  await test("local music player refuses a public-origin page before opening a source",async()=>{
+    const page=await browser.newPage();
+    try{
+      await page.route("http://remote.example.test/**",async route=>{const path=new URL(route.request().url()).pathname;if(path==="/panel.js"){const body=Buffer.from(await (await fetch(origin+"/panel.js")).arrayBuffer());return route.fulfill({status:200,contentType:"text/javascript",body});}return route.fulfill({status:200,contentType:"text/html",body:"<html><body></body></html>"});});
+      await page.goto("http://remote.example.test/");
+      // Use the identical locally built component without contacting any public host.
+      await page.addScriptTag({url:"http://remote.example.test/panel.js",type:"module"});
+      await page.evaluate(async()=>{
+        await customElements.whenDefined("lightcadence-local-audio");
+        const player=document.createElement("lightcadence-local-audio");
+        player.available=true;player.instance="synthetic";player.entry="synthetic";player.sender=async()=>{window.remoteAudioOpened=true;return {};};
+        document.body.append(player);
+      });
+      const player=page.locator("lightcadence-local-audio");
+      await player.getByText("Für Musikdateien Home Assistant über seine lokale Adresse öffnen.",{exact:true}).waitFor();
+      await player.getByLabel("Musikdatei",{exact:true}).setInputFiles({name:"synthetic.wav",mimeType:"audio/wav",buffer:Buffer.from("synthetic")});
+      assert.equal(await player.getByRole("button",{name:"Musik abspielen",exact:true}).isDisabled(),true);
+      assert.equal(await page.evaluate(()=>window.remoteAudioOpened),undefined);
+    }finally{await page.close();}
   });
   await test("primary saved music and reviewed one-shot timing use existing scene contracts",async()=>{
     for(const viewport of [{width:1280,height:850},{width:390,height:844}]){

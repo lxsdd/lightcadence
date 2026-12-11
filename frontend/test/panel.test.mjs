@@ -2115,6 +2115,82 @@ try {
       }finally{await page.close();}
     }
   });
+  await test("primary saved music and reviewed one-shot timing use existing scene contracts",async()=>{
+    for(const viewport of [{width:1280,height:850},{width:390,height:844}]){
+      const page=await browser.newPage({viewport});
+      try{
+        await page.goto(origin);
+        await page.evaluate(async()=>{
+          await customElements.whenDefined("lightcadence-ha-panel");
+          document.querySelector("lightcadence-panel")?.remove();
+          const panel=document.createElement("lightcadence-ha-panel");
+          const light={id:"a",name:"Lamp A",entity_id:"light.a",available:true,area_id:null};
+          const leaf={kind:"static",period_seconds:4,brightness:.5,color:[1,.5,.1],width:.25};
+          const timeline={...leaf,kind:"timeline",loop:false,auto_end:true,markers:[{time:300,name:"Gold"},{time:360,name:"Finale"}],tracks:[{name:"Track",devices:["a"],clips:[{start:0,duration:900,fade_in:0,fade_out:0,layer:{effect:leaf,opacity:1,blend:"over"},keyframes:[]}]}]};
+          const state={schema_version:1,instance_id:"saved",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a"],sessions:[],targets:{},
+            audio_sources:[{id:"live-a",name:"Digital A",status:"live",bands:[.1,.2,.3],beat_count:1,bpm:null},{id:"live-b",name:"Digital B",status:"live",bands:[.1,.2,.3],beat_count:1,bpm:null},{id:"lost",name:"Disconnected",status:"lost",bands:null,beat_count:0,bpm:null}],
+            library:{revision:1,zones:[{id:"zone",name:"Group",revision:1,devices:["a"]}],scenes:[{id:"music",name:"Saved music",revision:1,zone_id:"zone",effect:{...leaf,kind:"audio_spectrum"},stop_policy:"restore"},{id:"timed",name:"Timed show",revision:1,zone_id:"zone",effect:timeline,stop_policy:"restore"}],persistent:true,fault:false}};
+          const f=window.savedWorkflow={state,calls:[],uncertain:true};
+          panel.hass={callWS:async msg=>{
+            if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["primary"],physical_output_enabled:true,lights:[light]};
+            const p=msg.payload;if(p){f.calls.push(structuredClone(p));
+              if(p.op==="scene_start"){
+                if(f.uncertain){f.uncertain=false;throw {code:"engine_error"};}
+                state.sessions=[{id:"playing",zone_id:"zone",phase:"running",revision:1,devices:p.devices,effect:{...leaf,kind:"audio_spectrum",audio_source:p.audio_source},scene_origin:{scene_id:"music",scene_name:"Saved music",scene_revision:1}}];
+              }else if(p.op==="stop")state.sessions=[];
+              else if(p.op==="scene_review")return {...structuredClone(state),saved_scene_review:{instance_id:state.instance_id,library_revision:state.library.revision,scene_id:"timed",scene_revision:1,scene_name:"Timed show",floorplan_id:null,path_id:null,elapsed:p.elapsed,audio_fallback:false,sample_clear:true,targets:{},content_fingerprint:"c".repeat(64),compatibility:{clear:true,devices:{}}}};
+              else throw Error("unexpected command "+p.op);
+            }
+            return structuredClone(state);
+          }};
+          document.body.append(panel);
+        });
+        const main=page.locator("lightcadence-ha-panel");
+        await main.getByText("Verbunden",{exact:true}).waitFor();
+        await main.getByRole("button",{name:"Musikquelle wählen: Saved music",exact:true}).click();
+        const play=main.locator("#play"),start=play.getByRole("button",{name:"Lichtstimmung einschalten",exact:true}),source=play.getByLabel("Musikquelle für Wiedergabe",{exact:true});
+        await source.waitFor();
+        assert.equal(await start.isDisabled(),true);
+        assert.equal(await source.locator('option[value="lost"]').isDisabled(),true);
+        await source.selectOption("live-a");
+        assert.deepEqual(await page.evaluate(()=>window.savedWorkflow.calls),[]);
+        await page.evaluate(()=>window.savedWorkflow.state.audio_sources[0].status="lost");
+        await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
+        await play.getByText("Wähle eine Musikquelle mit aktivem Signal.",{exact:true}).waitFor();
+        assert.equal(await start.isDisabled(),true);
+        await source.selectOption("live-b");
+        await start.click();
+        await play.getByRole("button",{name:"Gleiche Anfrage prüfen",exact:true}).waitFor();
+        assert.equal(await source.isDisabled(),true);
+        await play.getByRole("button",{name:"Gleiche Anfrage prüfen",exact:true}).click();
+        await main.getByRole("button",{name:"Beenden: Saved music",exact:true}).waitFor();
+        const calls=await page.evaluate(()=>window.savedWorkflow.calls);
+        assert.equal(calls.length,2);assert.deepEqual(calls[0],calls[1]);assert.equal(calls[0].op,"scene_start");assert.equal(calls[0].audio_source,"live-b");assert.equal(calls[0].scene_id,"music");assert.deepEqual(calls[0].devices,["a"]);assert.equal("effect" in calls[0],false);
+        await main.getByRole("button",{name:"Beenden: Saved music",exact:true}).click();
+        await main.getByRole("navigation",{name:"Funktionsbereiche"}).getByRole("button",{name:"Effekte und Shows",exact:true}).click();
+        const editor=main.locator("section[aria-labelledby=setup]");
+        await editor.getByLabel("Show laden",{exact:true}).selectOption("timed");
+        await editor.getByRole("button",{name:"Review saved scene sample",exact:true}).click();
+        const plan=editor.getByRole("region",{name:"Zeitgebundene Show vorbereiten"});
+        await plan.getByLabel("Zeitstart mit Zeitzone",{exact:true}).fill("2030-01-02T03:00:00+01:00");
+        await plan.getByLabel("Erlaubte Verspätung",{exact:true}).fill("900");
+        await plan.getByLabel("Eindeutiger Anlass",{exact:true}).fill("Synthetic occasion");
+        assert.equal(await plan.getByLabel("HA-Aktion für Zeitstart",{exact:true}).count(),0);
+        await plan.getByLabel("Erlaubte Verspätung",{exact:true}).fill("2");
+        const output=await plan.getByLabel("HA-Aktion für Zeitstart",{exact:true}).inputValue();
+        assert.ok(output.includes('scene_id: "timed"'));
+        assert.ok(output.includes('start_at: "2030-01-02T03:00:00+01:00"'));
+        assert.ok(output.includes('latest_start_seconds: 2'));
+        assert.ok(output.includes("c".repeat(64)));
+        await plan.getByText("Gold: 2030-01-02T03:05:00+01:00",{exact:true}).waitFor();
+        assert.deepEqual(await page.evaluate(()=>window.savedWorkflow.calls.map(p=>p.op)),["scene_start","scene_start","stop","scene_review"]);
+        await page.evaluate(()=>window.savedWorkflow.state.library.revision++);
+        await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
+        await plan.waitFor({state:"detached"});
+        assert.equal(await editor.getByLabel("HA-Aktion für Zeitstart",{exact:true}).count(),0);
+      }finally{await page.close();}
+    }
+  });
   await test("primary saved show retains path and reviewed content across explicit playback",async()=>{
     for(const viewport of [{width:1280,height:850},{width:390,height:844}]){
       const page=await browser.newPage({viewport});

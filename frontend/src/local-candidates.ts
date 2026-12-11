@@ -71,7 +71,13 @@ export function candidateClockReview(show:LocalCandidate){
   if(show.effect.tempo_map!==undefined)return blocked("Beat-based markers require native tempo conversion before clock review");
   if(show.loop||show.effect.auto_end!==true||show.stop_policy!=="restore")
     return blocked("Clock review requires a one-shot auto-end restore timeline");
-  const stamp=art.suggested_wall_clock_start;
+  return reviewExplicitClock(art.suggested_wall_clock_start,show.duration_s,show.effect.markers);
+}
+
+/** Shared advisory clock arithmetic; no scheduler or machine-clock assumption. */
+export function reviewExplicitClock(stamp:unknown,duration:number,markers:Timing["markers"]){
+  const blocked=(reason:string)=>({valid:false as const,reason});
+  if(!positive(duration))return blocked("Invalid timeline duration");
   const match=typeof stamp==="string"?/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(Z|[+-]\d{2}:\d{2})$/.exec(stamp):null;
   if(!match)return blocked("Explicit ISO date, time and UTC offset required");
   const offset=match[2],hours=offset==="Z"?0:Number(offset.slice(1,3)),minutes=offset==="Z"?0:Number(offset.slice(4,6));
@@ -87,13 +93,12 @@ export function candidateClockReview(show:LocalCandidate){
     if(iso.length!==24)throw new Error("Unrepresentable cue date");
     return iso.slice(0,iso.endsWith(".000Z")?19:23)+offset;
   };
-  const markers=show.effect.markers;
   if(!Array.isArray(markers)||!markers.length)return blocked("Explicit timeline markers required");
   try{
     let last=-1;
     const cues=markers.map(m=>{
       if(!record(m)||!nonempty(m.name)||typeof m.time!=="number"||!Number.isFinite(m.time)||
-         m.time<=last||m.time<0||m.time>show.duration_s)throw new Error("Invalid or unordered cue marker");
+         m.time<=last||m.time<0||m.time>duration)throw new Error("Invalid or unordered cue marker");
       last=m.time;
       const at=format(m.time);
       // Clock-labelled markers must agree with the arithmetic. Other
@@ -102,6 +107,6 @@ export function candidateClockReview(show:LocalCandidate){
       if(clock&&at.slice(11,11+clock[1].length)!==clock[1])throw new Error("Clock-labelled marker disagrees with source start");
       return {elapsed:m.time,name:m.name,at};
     });
-    return {valid:true as const,start:format(0),end:format(show.duration_s),cues};
+    return {valid:true as const,start:format(0),end:format(duration),cues};
   }catch(error){return blocked(error instanceof Error?error.message:"Invalid cue clock");}
 }

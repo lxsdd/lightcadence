@@ -291,3 +291,24 @@ The cooperating runtime bridge, exclusive ownership, event freshness,
 external-writer detection, durable restore integration and real service
 dispatch remain separate unimplemented work. No alternate writer, polling,
 service calls, new listener or credentials are introduced by this block.
+
+
+## General HA output: cooperating service authority
+
+The HA-side service executor accepts only an explicit single-light registry
+binding and an injected synchronous lease authority. It checks the registry
+identity, enabled/visible state, absence of shared light entities, expected
+reported snapshot and declared mode before invoking exactly one native HA
+light service. A unique service context and scoped state-change subscription
+distinguish matching reported convergence from service acknowledgement.
+External context changes, missing events, timeout and service failure remain
+unconfirmed; no retry or fallback is dispatched. Cancellation settles the
+in-flight service before the reservation is released. Identical reported
+targets produce no command. Tests exercise actual HA service dispatch and
+events against an isolated synthetic entity without a real platform.
+
+This executor is not registered at startup, exposed as a new API or connected
+to the engine transport yet. It requires the existing engine to supply a real
+lease authority and preserve ownership/recovery on uncertain completion.
+Matching HA state is not native physical confirmation; external HA writers
+are not locked and some integrations do not preserve service contexts.

@@ -492,6 +492,95 @@ async def maintenance_authority_regression(session):
     print("PASS_PRIVATE_MAINTENANCE_AUTHORITY_TRANSPORT_AND_STRICT_MIIO_RESPONSE")
 
 
+async def ha_service_authority_regression(hass,registry,entry_id):
+    """Actual HA service dispatch and state events; no real light platform."""
+    from homeassistant.helpers import device_registry as dr
+    from homeassistant.core import Context
+    from custom_components.lightcadence.ha_service_authority import HABinding,HAServiceAuthority
+    from custom_components.lightcadence.ha_output import ReportedLight
+    devices=dr.async_get(hass)
+    device=devices.async_get_or_create(config_entry_id=entry_id,
+                                      identifiers={("lightcadence","synthetic-ha-output-authority")})
+    row=registry.async_get_or_create("light","demo","synthetic-ha-output-authority",
+                                     suggested_object_id="synthetic_ha_output_authority",device_id=device.id)
+    binding=HABinding(row.id,row.entity_id,device.id,row.platform,row.unique_id,("brightness",))
+    # No real platform is loaded. Do not replace an existing service.
+    assert not hass.services.has_service("light","turn_on")
+    calls=[]
+    control={"mode":"normal","owned":True}
+    entered=asyncio.Event()
+    release=asyncio.Event()
+    def state(brightness,context=None):
+        hass.states.async_set(row.entity_id,"on",
+            {"color_mode":"brightness","brightness":brightness,"supported_color_modes":["brightness"]},
+            context=context)
+    async def handler(call):
+        assert call.data["entity_id"]==row.entity_id and set(call.data)=={"entity_id","brightness"}
+        calls.append(dict(call.data))
+        mode=control["mode"]
+        if mode=="silent":
+            return
+        if mode=="fail":
+            raise HomeAssistantError("synthetic service failure")
+        if mode=="slow":
+            entered.set()
+            await release.wait()
+        state(call.data["brightness"],Context() if mode=="foreign" else call.context)
+    hass.services.async_register("light","turn_on",handler)
+    authority=HAServiceAuthority(hass,lambda b,l: control["owned"] and b==binding and l=="fixture-lease",
+                                 confirmation_timeout=.04)
+    old=ReportedLight(True,"brightness",100)
+    new=ReportedLight(True,"brightness",140)
+    try:
+        state(100)
+        assert await authority.apply(binding,"wrong",old,new)=="refused"
+        assert await authority.apply(binding,"fixture-lease",new,old)=="refused"
+        assert await authority.apply(binding,"fixture-lease",old,old)=="unchanged_reported"
+        assert not calls
+        assert await authority.apply(binding,"fixture-lease",old,new)=="ha_reported"
+        assert len(calls)==1 and hass.states.get(row.entity_id).attributes["brightness"]==140
+        assert await authority.apply(binding,"fixture-lease",new,old)=="ha_reported"
+        assert len(calls)==2
+        for mode in ("silent","fail","foreign"):
+            control["mode"]=mode
+            state(100)
+            before=len(calls)
+            assert await authority.apply(binding,"fixture-lease",old,new)=="unconfirmed"
+            assert len(calls)==before+1
+        state(100)
+        control["mode"]="slow"
+        pending=asyncio.create_task(authority.apply(binding,"fixture-lease",old,new))
+        await asyncio.wait_for(entered.wait(),2)
+        assert await authority.apply(binding,"fixture-lease",old,new)=="refused"
+        pending.cancel()
+        await asyncio.sleep(0)
+        assert not pending.done()
+        assert await authority.apply(binding,"fixture-lease",old,new)=="refused"
+        release.set()
+        try:
+            await pending
+            assert False,"cancelled transaction must propagate cancellation after settling"
+        except asyncio.CancelledError:
+            pass
+        assert not authority._busy
+        assert hass.states.get(row.entity_id).attributes["brightness"]==140
+        control["mode"]="normal"
+        control["owned"]=False
+        before=len(calls)
+        assert await authority.apply(binding,"fixture-lease",new,old)=="refused"
+        control["owned"]=True
+        registry.async_update_entity(row.entity_id,disabled_by=er.RegistryEntryDisabler.USER)
+        assert await authority.apply(binding,"fixture-lease",new,old)=="refused"
+        assert len(calls)==before
+    finally:
+        release.set()
+        hass.services.async_remove("light","turn_on")
+        hass.states.async_remove(row.entity_id)
+        registry.async_remove(row.entity_id)
+        devices.async_remove_device(device.id)
+    print("HA_RUNTIME_SERVICE_AUTHORITY=PASS")
+
+
 async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, b):
     quota_cache_regression()
     await quota_monitor_regression(hass)
@@ -642,6 +731,7 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             assert all_lights[c.id]["setup"]["ha_reported_review"]["status"]=="blocked"
             assert not fixture.chroma_messages and not authority.writes
             print("HA_RUNTIME_REPORTED_LIGHT_CONTRACT=PASS")
+            await ha_service_authority_regression(hass,registry,entry_id)
 
         async with await auth(session, admin) as review_ws:
             review = await command(review_ws,1,"lightcadence/quota_maintenance",entry_id=entry_id)

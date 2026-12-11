@@ -695,6 +695,12 @@ class PhysicalRuntime(PreviewRuntime):
                           if self.manager.owner(device) == status.session_id
                           and self.manager.snapshot(status.session_id).generation == status.generation
                       })
+        # A point-in-time native report, scoped to the current session epoch.
+        # It is neither continuously fresh readback nor optical confirmation.
+        result["tuya_static_readback"]={
+            d:dict(report) for d,a in self.physical._adapters.items()
+            if (report:=getattr(getattr(a,"transport",None),"static_readback",None)) is not None
+            and self.manager.running_output_epoch(d)==(report["session_id"],report["generation"])}
         channel=getattr(self,"ha_channel",None)
         if channel is not None:
             result["ha_channel"]=channel.status()

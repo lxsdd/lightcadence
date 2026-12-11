@@ -582,6 +582,16 @@ class PhysicalSessions:
             # No await or hidden reacquisition before session publication.
             if any(self._adapters[d].terminal_failure() for d in selected if d not in off):
                 raise SessionError("acquired transport unavailable at batch admission")
+            # A static non-comparison Tuya target changes infrequently. Verify
+            # each changed positive target once on the existing socket; do not
+            # turn dynamic output or calibration adjustments into status polling.
+            if effect.kind is EffectKind.STATIC and comparison is None:
+                for d in acquiring:
+                    adapter=self._adapters[d]
+                    if adapter.profile.transport=="tuya_v35":
+                        verify=getattr(adapter.transport,"enable_static_readback",None)
+                        if callable(verify):
+                            verify()
             session = self.manager.start(request_id, zone_id, originals, effect, policy, coordinates, comparison=comparison, reference=reference, comparison_alt=comparison_alt, timeline_start=timeline_start)
             # No await between successful admission and installing the
             # effective cadence. A rejected or cancelled start never changes it.

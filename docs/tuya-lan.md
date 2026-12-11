@@ -103,3 +103,26 @@ Use `--check-config --native-extension --baseline-device-file` for the
 mixed native comparison. This does not discover credentials, activate a
 configuration, restart a service, perform device I/O, provide HA service
 output, implement a UI wizard or grant hardware qualification.
+
+
+## Static native readback for practical single-light acceptance
+
+A regular non-comparison static Tuya session now verifies each changed
+positive RGB/brightness target with one separate native status transaction
+on the existing authenticated persistent socket. The complete reported
+power and HSV state must equal the quantized target. A matching SDK
+acknowledgement alone is insufficient. A mismatch or failed transaction
+closes the transport, fences further output without replay, and retains
+the existing session and restoration journal. An explicit stop continues
+to use the original independently verified restoration path.
+
+No additional read is issued for an identical deduplicated target,
+dynamic effects, comparison adjustments or zero-value output. The engine
+exposes the last point-in-time result for the current session generation;
+the panel distinguishes this from optical confirmation and does not
+claim continuous physical state. This supports the already authorized
+Tresen RGB/brightness acceptance but is not itself a hardware test or
+proof of exclusive control against external Tuya clients. The synthetic
+SDK regression covers matching readback, successful ACK without changed
+state, no repeat/reconnect after uncertainty, journal retention and
+restore, and unchanged dynamic status-read count.

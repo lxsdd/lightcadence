@@ -252,6 +252,11 @@ class TuyaOutput:
         self.profile, self.authority = profile, authority
         self.device = None
         self.last = None
+        self.verify_static=False
+        self.static_readback=None
+
+    def enable_static_readback(self):
+        self.verify_static=True
 
     def close(self):
         device, self.device = self.device, None
@@ -264,6 +269,8 @@ class TuyaOutput:
             raise TuyaError("complete native Tuya snapshot required")
         if self.device is not None:
             raise TuyaError("Tuya transport already acquired")
+        self.verify_static=False
+        self.static_readback=None
         b = self.authority.binding(self.profile)
         async with self.authority.locks[self.profile.device_id]:
             self.device = self.authority.open_device(b)
@@ -298,8 +305,24 @@ class TuyaOutput:
                   else {str(b.power_dp): False})
         if values == self.last:
             return False
+        verify=self.verify_static and int(state.native_hsv[8:],16)>0
+        self.static_readback=None
+        if verify:
+            self.static_readback={"session_id":frame.session_id,"generation":frame.generation,
+                "sequence":frame.sequence,"outcome":"unconfirmed","expected_hsv":state.native_hsv,
+                "reported_hsv":None,"reported_power":None}
         try:
-            await _settled_call(lambda: self.authority.submit(self.device, values))
+            def transaction():
+                self.authority.submit(self.device,values)
+                if verify:
+                    return self.authority.status(self.device,b)
+                return None
+            observed=await _settled_call(transaction)
+            if verify:
+                self.static_readback.update(reported_hsv=observed.native_hsv,reported_power=observed.power)
+                if observed!=state:
+                    raise TuyaError("Tuya static native readback unconfirmed")
+                self.static_readback["outcome"]="confirmed"
         except BaseException:
             self.close()
             raise

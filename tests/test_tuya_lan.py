@@ -28,6 +28,7 @@ class SdkPeer:
         self.dps = {"20": True, "21": "colour", "24": "00fa00000320"}
         self.writes = []
         self.connections = []
+        self.status_reads=[]
         self.fail = False
         self.apply = True
 
@@ -47,6 +48,7 @@ class SdkDevice:
     def status(self):
         assert not self.closed
         self.cmd_retcode = 0
+        self.peer.status_reads.append(self)
         return {"dps": dict(self.peer.dps)}
 
     def set_socketRetryLimit(self, n):
@@ -120,12 +122,20 @@ class TuyaTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(peer.dps["24"], "007803e80320")
             self.assertEqual(len(peer.connections), 2)
             self.assertEqual(len(peer.writes), 1)
+            self.assertEqual(peer.status_reads,[peer.connections[0],peer.connections[1],peer.connections[1]])
+            session=state["sessions"][0]
+            report=runtime.state()["tuya_static_readback"]["tuya"]
+            self.assertEqual(report,{"session_id":session["id"],"generation":session["generation"],
+                "sequence":report["sequence"],"outcome":"confirmed","expected_hsv":"007803e80320",
+                "reported_hsv":"007803e80320","reported_power":True})
             runtime.tick()
             await runtime.physical.output.drain()
             self.assertEqual(len(peer.writes), 1)
             metrics = runtime.state()["transport_metrics"]["tuya"]
             self.assertEqual((metrics["submitted"], metrics["deduplicated"]), (1, 1))
             self.assertEqual(runtime.state()["transport_status"]["tuya"]["outcome"], "deduplicated_unverified")
+            self.assertEqual(len(peer.status_reads),3)
+            self.assertEqual(runtime.state()["tuya_static_readback"]["tuya"],report)
             session = state["sessions"][0]
             end = await runtime.command({"op": "stop", "session_id": session["id"],
                                          "revision": session["revision"]})
@@ -133,8 +143,51 @@ class TuyaTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(peer.dps, original)
             self.assertTrue(all(d.closed for d in peer.connections))
             self.assertIsNone(runtime.manager.owner("tuya"))
+            self.assertEqual(runtime.state()["tuya_static_readback"],{})
         finally:
             await runtime.close()
+
+    async def test_static_readback_refuses_ack_without_applied_target_and_no_dynamic_polling(self):
+        peer=SdkPeer()
+        original=dict(peer.dps)
+        with tempfile.TemporaryDirectory() as root:
+            journal=RecoveryJournal(root,{"tuya":"binding"})
+            runtime=compose_mixed_candidate([], [binding()],enabled=True,factory=peer,journal=journal)
+            try:
+                peer.apply=False
+                state=await runtime.command(start_body())
+                session=state["sessions"][0]
+                await runtime.physical.output.drain()
+                report=runtime.state()["tuya_static_readback"]["tuya"]
+                self.assertEqual(report["outcome"],"unconfirmed")
+                self.assertEqual(report["reported_hsv"],original["24"])
+                self.assertNotEqual(report["reported_hsv"],report["expected_hsv"])
+                self.assertEqual(runtime.state()["transport_status"]["tuya"]["outcome"],"transport_error")
+                self.assertTrue(peer.connections[1].closed)
+                self.assertIn("tuya",journal.records)
+                for _ in range(3):
+                    runtime.tick()
+                    await runtime.physical.output.drain()
+                self.assertEqual((len(peer.writes),len(peer.connections),len(peer.status_reads)),(1,2,3))
+                end=await runtime.command({"op":"stop","session_id":session["id"],"revision":session["revision"]})
+                self.assertEqual(end["sessions"][0]["phase"],"stopped")
+                self.assertEqual(peer.dps,original)
+                self.assertNotIn("tuya",journal.records)
+                self.assertEqual(runtime.state()["tuya_static_readback"],{})
+                peer.apply=True
+                reads=len(peer.status_reads)
+                dynamic=await runtime.command({**start_body(),"request_id":"dynamic",
+                    "effect":{"kind":"rainbow","brightness":.25,"period_seconds":4}})
+                active=next(row for row in dynamic["sessions"] if row["phase"]=="running")
+                await runtime.physical.output.drain()
+                runtime.tick()
+                await runtime.physical.output.drain()
+                self.assertEqual(len(peer.status_reads),reads+2)
+                self.assertEqual(runtime.state()["tuya_static_readback"],{})
+                await runtime.command({"op":"stop","session_id":active["id"],"revision":active["revision"]})
+                self.assertEqual(peer.dps,original)
+            finally:
+                await runtime.close()
 
     async def test_tuya_changed_snapshot_refuses_before_output_and_preserves_new_state(self):
         # The second already-existing status transaction is the acquisition

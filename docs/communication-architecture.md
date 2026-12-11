@@ -348,7 +348,7 @@ engine commands through that channel. The worker accepts only monotonic
 request IDs and the narrow brightness read/apply contract. The original
 PhysicalSessions reservation/owner is checked before and after each request.
 Only one operation is outstanding, with a bounded response window and no
-replay or reconnect on peer loss; an unconfirmed restore retains the original
+replay or automatic reconnect on peer loss; an unconfirmed restore retains the original
 lease and recovery journal. No public listener or production credentials are
 introduced.
 
@@ -383,3 +383,27 @@ and recovery path. This block does not enable automatic connection from HA's
 config-entry lifecycle, UI enrollment, other HA light modes or installation
 on an owner's system. Those remain explicit separate implementation and
 acceptance tasks.
+
+
+## General HA output: optional native HA entry connection
+
+The existing physical HA entry starts its configured dimmer channel after
+normal platform setup and disposes it on unload or failed setup. It resolves
+only explicit enrolled dimmer registry IDs, requires an unambiguous single
+HA device and the declared brightness mode, and proves the exact configured
+binding digest in the handshake. The existing OptionsFlow can enable/disable
+the channel with its separate private token; an unchanged stored token is
+not echoed into the form. Failure to connect does not disable existing
+native LAN routes. The device overview distinguishes a configured HA dimmer
+from a connected one and an uncertain, retired channel.
+
+There is no automatic reconnect or replay. A normal idle close with no
+pending request, HA owner/reservation or recovery record permits another
+explicit entry setup (for example after editing scene switches). A lost
+connection while an HA session or uncertain operation is outstanding retires
+the channel for this engine instance. The worker drains an already running
+service before disposing of the connection. Native regression uses the
+actual configured server, local HA entry connection helper and native
+synthetic LightEntity; checks missing/wrong token, idle re-setup, mixed
+enrollment and active loss. This does not auto-enroll new lights or qualify
+physical hardware, and does not change any installed owner configuration.

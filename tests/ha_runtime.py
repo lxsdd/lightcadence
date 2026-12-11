@@ -659,7 +659,9 @@ async def ha_service_authority_regression(hass,registry,entry_id):
         # Repeat through the real loopback HTTP/WebSocket boundary with
         # the original PhysicalRuntime and an explicit, separate HA channel.
         from engine.lightcadence_engine.server import create_configured_app,RUNTIME
-        from custom_components.lightcadence.ha_channel import HAChannelWorker
+        from custom_components.lightcadence.ha_channel import HAChannelWorker,HAChannelConnection,enrolled_dimmer_bindings
+        from custom_components.lightcadence.client import EngineClient
+        from custom_components.lightcadence import start_entry_ha_channel,stop_entry_ha_channel
         state(100)
         control["mode"]="normal"
         with tempfile.TemporaryDirectory(prefix="ha-channel-session-") as directory:
@@ -711,11 +713,31 @@ async def ha_service_authority_regression(hass,registry,entry_id):
                         while channel.socket is not None:
                             await asyncio.sleep(.01)
                     assert not channel.retired and not channel.connected and len(calls)==before_channel
-                    async with client.ws_connect(url,headers=headers,max_msg_size=4096) as socket:
-                        worker=HAChannelWorker(hass,[binding],confirmation_timeout=.2)
-                        ready=asyncio.Event()
-                        task=asyncio.create_task(worker.run(socket,ready))
-                        await asyncio.wait_for(ready.wait(),2)
+                    engine_client=EngineClient(client,port,TOKEN,True)
+                    entry=SimpleNamespace(data={"token":TOKEN},options={})
+                    snapshot=await engine_client.state()
+                    assert snapshot["ha_channel"]=={"configured":True,"connected":False,"retired":False}
+                    assert enrolled_dimmer_bindings(hass,snapshot)==(binding,)
+                    await start_entry_ha_channel(hass,entry,engine_client,snapshot)
+                    assert engine_client.ha_channel is None and engine_client.ha_channel_status=="not_configured"
+                    entry.options={"ha_channel_token":"wrong_"+"a"*32}
+                    await start_entry_ha_channel(hass,entry,engine_client,snapshot)
+                    assert engine_client.ha_channel is None and not channel.connected and not channel.retired
+                    entry.options={"ha_channel_token":channel_token}
+                    await start_entry_ha_channel(hass,entry,engine_client,snapshot)
+                    assert engine_client.ha_channel_status=="connected" and channel.connected
+                    assert (await engine_client.state())["ha_channel"]["connected"]
+                    assert len(calls)==before_channel
+                    # An explicitly unloaded, idle entry may connect again;
+                    # neither connection is allowed to perform a lamp write.
+                    await stop_entry_ha_channel(engine_client)
+                    async with asyncio.timeout(2):
+                        while channel.socket is not None:
+                            await asyncio.sleep(.01)
+                    assert not channel.retired and len(calls)==before_channel
+                    await start_entry_ha_channel(hass,entry,engine_client,await engine_client.state())
+                    assert engine_client.ha_channel_status=="connected" and channel.connected
+                    try:
                         async with client.get(url,headers=headers) as duplicate:
                             assert duplicate.status==409
                         show=await runtime.physical.start("channel","zone",[profile.device_id],effect)
@@ -731,8 +753,12 @@ async def ha_service_authority_regression(hass,registry,entry_id):
                         assert calls[before_channel:]==[140,100,140]
                         # Stop cannot confirm the restore after peer loss.
                         # The engine retains the existing lease and journal.
-                        await socket.close()
-                        await asyncio.wait_for(task,2)
+                        await stop_entry_ha_channel(engine_client)
+                        async with asyncio.timeout(2):
+                            while channel.socket is not None:
+                                await asyncio.sleep(.01)
+                    finally:
+                        await stop_entry_ha_channel(engine_client)
                     assert channel.retired and not channel.connected
                     stopped=await runtime.physical.stop(show.id,show.revision)
                     assert stopped.phase is Phase.STOPPING
@@ -747,6 +773,7 @@ async def ha_service_authority_regression(hass,registry,entry_id):
                 await host.cleanup()
             assert profile.device_id in RecoveryJournal.read_records(Path(directory)/"recovery-v1.json")
         print("HA_RUNTIME_DIMMER_LOOPBACK_CHANNEL=PASS")
+        print("HA_RUNTIME_HA_CHANNEL_ENTRY_LIFECYCLE=PASS")
         control["owned"]=True
         registry.async_update_entity(row.entity_id,disabled_by=er.RegistryEntryDisabler.USER)
         assert await authority.apply(binding,"fixture-lease",new,old)=="refused"

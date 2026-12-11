@@ -1,8 +1,8 @@
 """Explicit local HA-report channel for the original engine-owned sessions.
 
-One authenticated peer, one in-flight request, no replay/reconnect after
-disconnect. Only the existing owner/reservation may issue an operation.
-No deployment entry point; no implicit authorization of a real device.
+One authenticated peer, one in-flight request, no replay after disconnect.
+Only a provably idle clean close permits a new explicit lifecycle connection.
+Only the existing owner/reservation may issue an operation.
 """
 import asyncio
 import hmac
@@ -85,6 +85,16 @@ class HAChannel:
                 if not future.done():
                     future.cancel()
 
+    def _idle(self):
+        journal=self.sessions.journal
+        return (self._pending is None and not self._lock.locked()
+                and journal is not None and not journal.fault
+                and all(self.sessions.ha_lease(d) is None and d not in journal.records
+                        for d in self.devices))
+
+    def status(self):
+        return {"configured":True,"connected":self.connected,"retired":self.retired}
+
     async def serve(self,request):
         if self.socket is not None or self.retired:
             return web.json_response({"error":"ha_channel_unavailable"},status=409)
@@ -99,6 +109,7 @@ class HAChannel:
                     or hello["devices"]!=self.bindings):
                 await ws.close(code=1008)
                 return ws
+            self._sequence=0
             self.connected=True
             await ws.send_json({"kind":"ready"})
             async for message in ws:
@@ -114,9 +125,11 @@ class HAChannel:
         except (ValueError,TypeError,OSError,asyncio.TimeoutError):
             pass
         finally:
-            # Even a normal disconnect is terminal after a successful
-            # handshake. Before handshake a wrong peer cannot take ownership.
-            self.retired=self.retired or self.connected
+            # Only a normal idle close after all settled requests permits a
+            # fresh explicit HA lifecycle. An uncertain or active peer loss
+            # is terminal for this engine instance; never replay a write.
+            self.retired=self.retired or (self.connected and
+                (ws.close_code!=1000 or not self._idle()))
             self.connected=False
             self.socket=None
             if self._pending is not None and not self._pending[1].done():

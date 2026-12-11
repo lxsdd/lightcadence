@@ -224,7 +224,7 @@ def enrollment_report(hass, enrolled):
 # HA colour modes are capability declarations, never live physical readback.
 _COLOR_MODES=MODES
 _NATIVE_ROUTES={"yeelight":"yeelight_native","tuya_local":"tuya_native"}
-_TRANSPORTS=frozenset(("chroma_v2","yeelight_tcp","tuya_v35"))
+_TRANSPORTS=frozenset(("chroma_v2","yeelight_tcp","tuya_v35","ha_reported_dimmer"))
 
 
 def declared_light_modes(state, entry):
@@ -239,7 +239,7 @@ def declared_light_modes(state, entry):
     return {"source":"unknown","color_modes":[]}
 
 
-def device_setup_catalog(hass, lights, enrolled, transports):
+def device_setup_catalog(hass, lights, enrolled, transports, *, ha_channel=None):
     """Classify visible HA lights using only registry and cache, not credentials.
 
     Route hints identify a supported integration family, not a compatible
@@ -271,6 +271,9 @@ def device_setup_catalog(hass, lights, enrolled, transports):
             "observation":cached_light_state(state),"setup":{
                 "configured":configured,
                 "configured_transport":kind if configured else None,
+                **({"ha_channel_connected":isinstance(ha_channel,dict) and ha_channel.get("connected") is True,
+                    "ha_channel_retired":isinstance(ha_channel,dict) and ha_channel.get("retired") is True}
+                   if configured and kind=="ha_reported_dimmer" else {}),
                 "suggested_route":None if configured else _NATIVE_ROUTES.get(entry.platform,"ha_output"),
                 "shared_ha_device":bool(entry.device_id and counts.get(entry.device_id,0)>1),
                 "capabilities":capabilities,

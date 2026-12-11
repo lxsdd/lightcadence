@@ -14,7 +14,7 @@ import type {Track,Timing} from "./timeline";
 import type {Plan,SpatialPath,SceneReview} from "./floorplan";
 
 type HA = { callWS<T>(message: Record<string, unknown>): Promise<T>; states?: Readonly<Record<string,unknown>> };
-type DeviceSetup={configured:boolean;configured_transport:string|null;suggested_route:string|null;shared_ha_device:boolean;capabilities:{source:string;color_modes:string[]};ha_reported_review?:{status:string;reason:string|null}};
+type DeviceSetup={configured:boolean;configured_transport:string|null;suggested_route:string|null;shared_ha_device:boolean;ha_channel_connected?:boolean;ha_channel_retired?:boolean;capabilities:{source:string;color_modes:string[]};ha_reported_review?:{status:string;reason:string|null}};
 type Light = {setup?:DeviceSetup;id: string; entity_id: string; name: string; area_id: string | null; area_name?:string|null; platform?:string; available: boolean; transport?: {kind:string;interval_seconds:number;white_kelvin?:number;ct_min_kelvin?:number;ct_max_kelvin?:number}|null; observation?: {source: "ha_cache"; status: string; power: boolean | null; color_mode: string | null; rgb: number[] | null; brightness: number | null; kelvin?:number|null;hs?:number[]|null}};
 type Enrollment = {id:string;entity_id:string|null;name:string|null;status:string;shared_ha_device:boolean;observation?:Light["observation"]|null};
 type Catalog = {native_simulation?:boolean;simulation_only?:boolean;private_reference?:boolean;schema_version: 1; entries: string[]; lights: Light[]; physical_output_enabled: boolean; enrollment?:Enrollment[]; spatial_lights?:Light[]};
@@ -1027,7 +1027,7 @@ class LightCadencePanel extends LitElement {
     const lights=this.catalog?.spatial_lights??this.catalog?.lights??[];
     const configured=(l:Light)=>l.setup?.configured??this.snapshot?.enrolled_devices?.includes(l.id)??false;
     const count=lights.filter(configured).length;
-    const routeLabels:Record<string,string>={chroma_v2:"Yeelight Chroma",yeelight_tcp:"Yeelight LAN",tuya_v35:"Tuya LAN 3.5"};
+    const routeLabels:Record<string,string>={chroma_v2:"Yeelight Chroma",yeelight_tcp:"Yeelight LAN",tuya_v35:"Tuya LAN 3.5",ha_reported_dimmer:"HA-Dimmer"};
     const modeLabels:Record<string,string>={onoff:"Ein/Aus",brightness:"Dimmen",white:"Weiß",color_temp:"Farbtemperatur",hs:"Farbe (HS)",xy:"Farbe (XY)",rgb:"RGB",rgbw:"RGBW",rgbww:"RGBWW"};
     const hintLabels:Record<string,string>={yeelight_native:"Yeelight: lokales Profil prüfen",tuya_native:"Tuya: lokales Profil prüfen",ha_output:"HA-Ausgabeweg noch nicht eingerichtet"};
     const reportReasons:Record<string,string>={unavailable:"HA meldet keinen verfügbaren Zustand",capabilities_unknown:"Fähigkeiten unbekannt",effect_active:"Geräteeigener Effekt aktiv",off_latent_state_unknown:"Ausgeschaltet – verborgene Farb-/Dimmwerte nicht sicher wiederherstellbar",mode_unknown:"Aktueller Lichtmodus unbekannt",incomplete_brightness:"Helligkeit fehlt oder ist ungültig",incomplete_color:"Farbwerte fehlen oder sind ungültig"};
@@ -1050,6 +1050,7 @@ class LightCadencePanel extends LitElement {
         ${group.rows.map(l=>html`<article><h4>${l.name}</h4>
           <p>${this.relatedLights.has(l.id)?"Zugeordnetes Teilgerät – keine separate Steuerung":configured(l)?"Eingerichtet":"Noch nicht eingerichtet"} · ${l.available?"HA meldet verfügbar":"HA meldet nicht verfügbar"}</p>
           <p>${configured(l)?(routeLabels[l.setup?.configured_transport??""]??"Ausgabeweg noch nicht gemeldet"):(hintLabels[l.setup?.suggested_route??""]??"Klassifizierung noch nicht verfügbar")}</p>
+          ${l.setup?.configured_transport==="ha_reported_dimmer"?html`<p>${l.setup.ha_channel_retired?"HA-Verbindung nach Unterbrechung gesperrt – Wiederherstellung prüfen":l.setup.ha_channel_connected?"HA-Verbindung aktiv – nur statisches Dimmen":"HA-Verbindung nicht aktiv – Einrichtung prüfen"}</p>`:nothing}
           <p>Gemeldete Fähigkeiten: ${l.setup?.capabilities.color_modes.map(m=>modeLabels[m]).filter(Boolean).join(" · ")||"Nicht bekannt"}</p>
           ${!configured(l)&&l.setup?.suggested_route==="ha_output"&&l.setup.ha_reported_review?html`<p>HA-Zustandsprüfung: ${l.setup.ha_reported_review.status==="reported_snapshot"?"Gemeldeter Zustand auswertbar – Ausgabeweg noch nicht aktiv":reportReasons[l.setup.ha_reported_review.reason??""]??"Nicht auswertbar"}</p>`:nothing}
           ${l.setup?.shared_ha_device?html`<p>Mehrere Lichtentitäten am selben HA-Gerät – Zuordnung vor separater Aufnahme prüfen.</p>`:nothing}

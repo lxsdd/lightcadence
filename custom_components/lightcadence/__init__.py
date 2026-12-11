@@ -1,5 +1,7 @@
 """Native Home Assistant entry and administrator-only preview WebSocket bridge."""
+import asyncio
 import probatio as vol
+from aiohttp import ClientError
 
 from homeassistant.components import websocket_api
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
@@ -7,7 +9,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .catalog import light_catalog, validate_preview_selection, enrollment_report, validate_floor_identity_review, device_setup_catalog
 from .client import EngineClient, EngineError, active_clients
-from .const import DOMAIN, CONF_PORT, CONF_TOKEN, CONF_PHYSICAL, CONF_SIMULATION
+from .const import DOMAIN, CONF_PORT, CONF_TOKEN, CONF_PHYSICAL, CONF_SIMULATION, CONF_HA_CHANNEL_TOKEN
 from .panel import register_panel
 from .actions import register_actions
 from .ha_scenes import scene_catalog, inspect_scene, import_payload
@@ -34,7 +36,7 @@ async def async_setup(hass, config):
 async def async_setup_entry(hass, entry):
     try:
         client = EngineClient(async_get_clientsession(hass), entry.data[CONF_PORT], entry.data[CONF_TOKEN], entry.data.get(CONF_PHYSICAL, False), simulation=entry.data.get(CONF_SIMULATION, False))
-        await client.state()
+        state=await client.state()
         peers=[c for eid,c in hass.data.get(DOMAIN,{}).items() if eid!=entry.entry_id]
         if any(c.simulation==client.simulation or c.base==client.base for c in peers):
             raise ValueError("duplicate engine workspace")
@@ -52,6 +54,7 @@ async def async_setup_entry(hass, entry):
             client.quota_monitor = QuotaMonitor(hass, client)
             client.quota_monitor.start()
             await hass.config_entries.async_forward_entry_setups(entry, ["switch"])
+            await start_entry_ha_channel(hass,entry,client,state)
         client.workspace_ready = True
         return True
     finally:
@@ -63,6 +66,40 @@ async def async_setup_entry(hass, entry):
             monitor = getattr(client, "quota_monitor", None)
             if monitor is not None:
                 await monitor.stop()
+            await stop_entry_ha_channel(client)
+
+
+async def start_entry_ha_channel(hass,entry,client,state):
+    """Optional explicit HA extension; a refused connection leaves LAN usable."""
+    from .ha_channel import enrolled_dimmer_bindings,HAChannelConnection
+    client.ha_channel=None
+    client.ha_channel_status="not_required"
+    report=state.get("ha_channel")
+    if not isinstance(report,dict) or report.get("configured") is not True:
+        return
+    token=entry.options.get(CONF_HA_CHANNEL_TOKEN)
+    if not token:
+        client.ha_channel_status="not_configured"
+        return
+    client.ha_channel_status="unavailable"
+    if report.get("retired") is True or report.get("connected") is True:
+        return
+    try:
+        bindings=enrolled_dimmer_bindings(hass,state)
+        connection=HAChannelConnection(hass,client.base,entry.data[CONF_TOKEN],token,bindings)
+        client.ha_channel=connection
+        await connection.start()
+    except (ValueError,ClientError,OSError,asyncio.TimeoutError):
+        await stop_entry_ha_channel(client)
+        return
+    client.ha_channel_status="connected"
+
+
+async def stop_entry_ha_channel(client):
+    connection=getattr(client,"ha_channel",None)
+    if connection is not None:
+        await connection.close()
+        client.ha_channel=None
 
 
 async def async_unload_entry(hass, entry):
@@ -84,7 +121,10 @@ async def async_unload_entry(hass, entry):
         clients.pop(entry.entry_id)
     if client is not None and getattr(client, "quota_monitor", None) is not None:
         await client.quota_monitor.stop()
-    # Disconnecting HA never stops server-owned sessions.
+    if client is not None:
+        await stop_entry_ha_channel(client)
+    # Native LAN sessions remain server-owned; an active HA channel loss
+    # retains the original engine recovery journal, never a blind restore.
     return True
 
 
@@ -327,7 +367,8 @@ async def ws_catalog(hass, connection, msg):
         enrollment = enrollment_report(hass, enrolled)
         transports = state.get("device_transports", {})
         # Refresh after the await: do not classify a stale registry binding.
-        spatial_lights = device_setup_catalog(hass, light_catalog(hass), enrolled, transports)
+        spatial_lights = device_setup_catalog(hass, light_catalog(hass), enrolled, transports,
+            ha_channel=state.get("ha_channel"))
         lights = [dict(light, physical_output_enabled=True, transport=transports.get(light["id"]))
                   for light in spatial_lights if light["id"] in enrolled]
     connection.send_result(msg["id"], {

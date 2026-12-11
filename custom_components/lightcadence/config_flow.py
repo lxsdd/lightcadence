@@ -1,12 +1,13 @@
 """Native setup flow for the local engine."""
 import probatio as vol
+import re
 
 from homeassistant import config_entries
-from homeassistant.helpers.selector import SelectSelector, SelectSelectorConfig
+from homeassistant.helpers.selector import SelectSelector, SelectSelectorConfig, TextSelector, TextSelectorConfig, TextSelectorType
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .client import EngineClient, EngineError
-from .const import DOMAIN, CONF_PORT, CONF_TOKEN, DEFAULT_PORT, CONF_PHYSICAL, CONF_SCENE_SWITCHES, CONF_SIMULATION
+from .const import DOMAIN, CONF_PORT, CONF_TOKEN, DEFAULT_PORT, CONF_PHYSICAL, CONF_SCENE_SWITCHES, CONF_SIMULATION, CONF_HA_CHANNEL_TOKEN, CONF_HA_CHANNEL_ENABLED
 from .switch import scene_options
 
 
@@ -67,14 +68,35 @@ class SceneSwitchOptions(config_entries.OptionsFlowWithReload):
         for scene_id in existing:
             choices.setdefault(scene_id, f"Unavailable scene ({scene_id})")
         errors = {}
+        has_channel=isinstance(state.get("ha_channel"),dict) and state["ha_channel"].get("configured") is True
+        current_token=entry.options.get(CONF_HA_CHANNEL_TOKEN)
         if user_input is not None:
             selected = user_input[CONF_SCENE_SWITCHES]
             if (isinstance(selected, list) and len(set(selected)) == len(selected)
                     and all(s in choices for s in selected)):
-                return self.async_create_entry(title="", data={CONF_SCENE_SWITCHES: selected})
-            errors["base"] = "invalid_scene_selection"
+                options={**entry.options,CONF_SCENE_SWITCHES:selected}
+                if has_channel:
+                    enabled=user_input.get(CONF_HA_CHANNEL_ENABLED,bool(current_token))
+                    supplied=user_input.get(CONF_HA_CHANNEL_TOKEN) or current_token
+                    if enabled and (not isinstance(supplied,str) or not re.fullmatch(r"[A-Za-z0-9_-]{32,}",supplied)
+                                    or supplied==entry.data[CONF_TOKEN]):
+                        errors["base"]="invalid_ha_channel_token"
+                    else:
+                        if enabled:
+                            options[CONF_HA_CHANNEL_TOKEN]=supplied
+                        else:
+                            options.pop(CONF_HA_CHANNEL_TOKEN,None)
+                        return self.async_create_entry(title="",data=options)
+                else:
+                    return self.async_create_entry(title="",data=options)
+            else:
+                errors["base"] = "invalid_scene_selection"
         options = [{"value": key, "label": label} for key, label in choices.items()]
-        return self.async_show_form(step_id="init", errors=errors, data_schema=vol.Schema({
-            vol.Required(CONF_SCENE_SWITCHES, default=existing):
-                SelectSelector(SelectSelectorConfig(options=options, multiple=True)),
-        }))
+        schema={vol.Required(CONF_SCENE_SWITCHES,default=existing):
+                SelectSelector(SelectSelectorConfig(options=options,multiple=True))}
+        if has_channel:
+            schema[vol.Optional(CONF_HA_CHANNEL_ENABLED,default=bool(current_token))]=bool
+            # Do not echo a stored token into the form or require reentry on
+            # an unrelated scene-switch edit.
+            schema[vol.Optional(CONF_HA_CHANNEL_TOKEN)]=TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
+        return self.async_show_form(step_id="init",errors=errors,data_schema=vol.Schema(schema))

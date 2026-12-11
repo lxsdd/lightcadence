@@ -695,6 +695,9 @@ class PhysicalRuntime(PreviewRuntime):
                           if self.manager.owner(device) == status.session_id
                           and self.manager.snapshot(status.session_id).generation == status.generation
                       })
+        channel=getattr(self,"ha_channel",None)
+        if channel is not None:
+            result["ha_channel"]=channel.status()
         journal = self.physical.journal
         result.update(recovery_required=journal.snapshot() if journal is not None else [],
                       recovery_journal_fault=journal.fault if journal is not None else False,

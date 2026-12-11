@@ -25,15 +25,18 @@
   "options": {
     "step": {
       "init": {
-        "title": "Show switches",
-        "description": "Select saved non-audio scenes to expose as HA switches. Removing a switch never stops a show. Configure Google Home exposure separately.",
+        "title": "LightCadence options",
+        "description": "Select saved non-audio scenes to expose as HA switches. Removing a switch never stops a show. Configure Google Home exposure separately. An explicitly configured HA dimmer extension can also be connected here. Leave the channel token blank to keep it. Disable the channel to remove the token.",
         "data": {
-          "scene_switches": "Saved scenes"
+          "scene_switches": "Saved scenes",
+          "ha_channel_enabled": "Connect configured HA dimmers",
+          "ha_channel_token": "Separate local HA channel token"
         }
       }
     },
     "error": {
-      "invalid_scene_selection": "Select available saved scenes"
+      "invalid_scene_selection": "Select available saved scenes",
+      "invalid_ha_channel_token": "Enter the distinct local HA channel token"
     },
     "abort": {
       "preview_only": "Show switches require the explicitly enabled physical candidate",

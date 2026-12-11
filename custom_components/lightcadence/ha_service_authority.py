@@ -73,6 +73,10 @@ class HAServiceAuthority:
                 or (entry.id,entry.device_id,entry.platform,entry.unique_id)!=
                    (binding.registry_id,binding.device_id,binding.platform,binding.unique_id)):
             return False
+        if binding.modes==("brightness",):
+            from .catalog import declared_light_modes
+            if declared_light_modes(self.hass.states.get(entry.entity_id),entry)["color_modes"]!=["brightness"]:
+                return False
         # A shared HA device can be a set of independent channels, but is
         # never assumed to be safe for a new unqualified output authority.
         if any(e.domain=="light" and e.device_id==binding.device_id and e.id!=entry.id

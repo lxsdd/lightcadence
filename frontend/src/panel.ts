@@ -152,7 +152,7 @@ class LightCadencePanel extends LitElement {
   declare studioRestore:boolean;
   declare maintenanceCancelId?:string;
   private jump(id:string){
-    if(id!==this.view)this.cancelManualStream();
+    if(id!==this.view){this.cancelManualStream();this.cancelLiveStream();}
     if(this.focused)this.view=id==="recovery"?"system":id;
     if(id==="floorplan")this.floorplanOpen=true;
     if(id==="calibration-title")this.calibrationOpen=true;
@@ -376,7 +376,7 @@ class LightCadencePanel extends LitElement {
     void this.refresh(true);
   }
   disconnectedCallback() {
-    this.cancelManualStream();this.epoch++; window.clearInterval(this.timer); this.refreshing=false; this.busy=false;
+    this.cancelManualStream();this.cancelLiveStream();this.epoch++; window.clearInterval(this.timer); this.refreshing=false; this.busy=false;
     super.disconnectedCallback();
   }
   updated(changed: Map<PropertyKey,unknown>) {
@@ -462,15 +462,82 @@ class LightCadencePanel extends LitElement {
       s.devices.every(id=>!this.snapshot?.transport_status?.[id]||
         this.snapshot.transport_status[id].outcome!=="transport_error");
   }
-  private changeLiveStatic(s:Session,hex:string,brightness:number){
+  private liveStream?:{entry:string;instance:string;session:string;bindings:string;revision:number;epoch:number;active:{color:number[];brightness:number};next?:{color:number[];brightness:number}};
+  private liveBindings(s:Session){
+    return JSON.stringify(s.devices.map(id=>[id,this.controlLights.find(l=>l.id===id)?.entity_id??null]));
+  }
+  private liveColourAllowed(s:Session){
+    return s.devices.every(id=>{const tr=this.controlLights.find(l=>l.id===id)?.transport;return !!tr&&tr.kind!=="ha_reported_dimmer"&&tr.white_kelvin===undefined;});
+  }
+  private liveScope(s:Session){
+    return this.isConnected&&this.view==="running"&&this.online&&!this.pendingStart&&!this.pendingManual&&this.liveStaticAvailable(s)&&
+      !this.snapshot?.recovery_journal_fault&&
+      !this.snapshot?.recovery_required?.some(r=>!r.binding_matches||s.devices.includes(r.device_id))&&
+      !this.snapshot?.maintenance_holds?.some(r=>!r.binding_matches||s.devices.includes(r.device_id))&&
+      s.devices.every(id=>this.snapshot?.enrolled_devices?.includes(id)&&this.controlLights.some(l=>l.id===id&&l.available));
+  }
+  private liveStreamCurrent(stream:NonNullable<typeof this.liveStream>){
+    const s=this.snapshot?.sessions.find(row=>row.id===stream.session);
+    return this.liveStream===stream&&!!s&&this.entry===stream.entry&&this.snapshot?.instance_id===stream.instance&&
+      this.epoch===stream.epoch&&s.revision===stream.revision&&this.liveBindings(s)===stream.bindings&&this.liveScope(s)?s:undefined;
+  }
+  private liveStreamFor(s:Session){
+    const stream=this.liveStream;
+    return stream&&s.id===stream.session&&this.liveStreamCurrent(stream)?stream:undefined;
+  }
+  private cancelLiveStream(){if(this.liveStream){this.liveStream=undefined;this.requestUpdate();}}
+  private liveTargetEqual(a:{color:number[];brightness:number},b:{color:number[];brightness:number}){
+    return a.brightness===b.brightness&&a.color.length===3&&a.color.every((v,i)=>Math.abs(v-b.color[i])<1e-12);
+  }
+  private liveTarget(s:Session){
+    const stream=this.liveStreamFor(s);
+    return stream?(stream.next??stream.active):{color:s.effect.color!,brightness:s.effect.brightness!};
+  }
+  private async drainLiveStream(stream:NonNullable<typeof this.liveStream>){
+    try{
+      while(!this.busy&&this.liveStreamCurrent(stream)){
+        const sent=stream.active,revision=stream.revision,started=performance.now();
+        // Send only one revision-bound command. A failed/uncertain result
+        // cannot license the queued target, even if a later GET looks similar.
+        stream.epoch=this.epoch+1;
+        const response=await this.send({op:"live_static",instance_id:stream.instance,session_id:stream.session,revision,color:sent.color,brightness:sent.brightness});
+        const confirmed=response?.sessions.find(row=>row.id===stream.session);
+        if(this.liveStream!==stream||this.epoch!==stream.epoch||response?.instance_id!==stream.instance||!confirmed||
+           confirmed.revision!==revision+1||!confirmed.effect.color||confirmed.effect.brightness===undefined||
+           !this.liveTargetEqual(sent,{color:confirmed.effect.color,brightness:confirmed.effect.brightness}))return;
+        stream.revision=confirmed.revision;
+        if(!this.liveStreamCurrent(stream))return;
+        // Hold one latest-value slot during the cadence window as well as
+        // during the in-flight request. No parallel writer and no retry.
+        this.requestUpdate();
+        const remaining=200-(performance.now()-started);
+        if(remaining>0)await new Promise<void>(resolve=>window.setTimeout(resolve,remaining));
+        if(this.busy||!this.liveStreamCurrent(stream)||!stream.next)return;
+        const next=stream.next;stream.next=undefined;
+        if(this.liveTargetEqual(sent,next))return;
+        stream.active=next;
+      }
+    }finally{if(this.liveStream===stream)this.cancelLiveStream();}
+  }
+  private changeLiveStatic(s:Session,change:{hex?:string;brightness?:number}){
     const current=this.snapshot?.sessions.find(row=>row.id===s.id);
-    if(!current||current.revision!==s.revision||!this.liveStaticAvailable(current)||!this.online||this.busy||
-      this.pendingStart||this.pendingManual||!/^#[0-9a-f]{6}$/i.test(hex)||
-      !Number.isFinite(brightness)||brightness<.01||brightness>1||hex==="#000000")return;
-    const colourAllowed=current.devices.every(id=>{const tr=this.controlLights.find(l=>l.id===id)?.transport;return !!tr&&tr.kind!=="ha_reported_dimmer"&&tr.white_kelvin===undefined;});
-    if(!colourAllowed&&hex.toLowerCase()!==this.layerHex(current.effect.color!).toLowerCase())return;
-    void this.send({op:"live_static",instance_id:this.snapshot!.instance_id,session_id:s.id,revision:s.revision,
-      color:this.fromHex(hex),brightness});
+    if(!current||!this.liveScope(current)||!this.snapshot||!this.entry)return;
+    const stream=this.liveStreamFor(current);
+    if(!stream&&(this.busy||current.revision!==s.revision))return;
+    if(change.hex!==undefined&&(!/^#[0-9a-f]{6}$/i.test(change.hex)||change.hex==="#000000"||!this.liveColourAllowed(current)))return;
+    const target=this.liveTarget(current),brightness=change.brightness??target.brightness;
+    if(!Number.isFinite(brightness)||brightness<.01||brightness>1)return;
+    const next={color:change.hex===undefined?[...target.color]:this.fromHex(change.hex),brightness};
+    // Brightness-only edits preserve the exact native linear RGB target;
+    // no 8-bit round trip of an existing projected/fixed-white colour.
+    if(stream){
+      stream.next=this.liveTargetEqual(stream.active,next)?undefined:next;
+      this.requestUpdate();return;
+    }
+    if(this.liveTargetEqual(next,{color:current.effect.color!,brightness:current.effect.brightness!}))return;
+    this.cancelLiveStream();
+    const fresh={entry:this.entry,instance:this.snapshot.instance_id,session:current.id,bindings:this.liveBindings(current),revision:current.revision,epoch:this.epoch,active:next};
+    this.liveStream=fresh;void this.drainLiveStream(fresh);
   }
   // An output with a property binding has no Lit child-part marker to destroy.
   // Never replace textContent of a template-controlled dynamic child.
@@ -480,20 +547,17 @@ class LightCadencePanel extends LitElement {
   }
   private renderLiveStatic(s:Session){
     if(!this.liveStaticAvailable(s))return nothing;
-    const hex=this.layerHex(s.effect.color!),brightness=s.effect.brightness!;
-    const disabled=!this.online||this.busy||!!this.pendingStart||!!this.pendingManual;
-    const colourAllowed=s.devices.every(id=>{
-      const transport=this.controlLights.find(l=>l.id===id)?.transport;
-      return !!transport&&transport.kind!=="ha_reported_dimmer"&&transport.white_kelvin===undefined;
-    });
+    const target=this.liveTarget(s),hex=this.layerHex(target.color),brightness=target.brightness;
+    const disabled=!this.liveScope(s)||this.busy&&!this.liveStreamFor(s);
+    const colourAllowed=this.liveColourAllowed(s);
     return html`<section class="live-colour" aria-label="Live-Lichtregie">
       <div class="live-heading"><h3>Farbe und Helligkeit live ändern</h3><span class="live-label">Laufende Wiedergabe</span></div>
       <p>Änderungen wirken direkt auf diese Wiedergabe. Die gespeicherte Lichtstimmung und der ursprüngliche Lichtzustand bleiben erhalten.</p>
       <div class="live-colour-preview" style=${"background:"+hex}></div>
-      ${colourAllowed?html`<div class="colour-palette">${[["Rot","#ff0000"],["Orange","#ff8000"],["Warmweiß","#ffd1a0"],["Weiß","#ffffff"],["Grün","#00ff00"],["Türkis","#00ffff"],["Blau","#0000ff"],["Violett","#a000ff"]].map(([name,value])=>html`<button class="colour-choice" aria-label=${name} aria-pressed=${String(hex===value)} ?disabled=${disabled} @click=${()=>this.changeLiveStatic(s,value,Math.max(.01,brightness))}><span style=${"background:"+value}></span>${name}</button>`)}</div>
-      <label>Eigene Farbe <input aria-label="Live-Farbe" type="color" .value=${hex} ?disabled=${disabled} @change=${(e:Event)=>this.changeLiveStatic(s,(e.target as HTMLInputElement).value,Math.max(.01,brightness))}></label>`:nothing}
-      <label>Helligkeit <input aria-label="Live-Helligkeit" type="range" min="0.01" max="1" step=".01" .value=${String(brightness)} ?disabled=${disabled} @input=${(e:Event)=>this.previewRange(e,v=>Math.round(v*100)+"%")} @change=${(e:Event)=>this.changeLiveStatic(s,hex,(e.target as HTMLInputElement).valueAsNumber)}><output .value=${Math.round(brightness*100)+"%"}></output></label>
-      <small>Zielwerte – keine optische Bestätigung. Helligkeit wird beim Loslassen übernommen.</small>
+      ${colourAllowed?html`<div class="colour-palette">${[["Rot","#ff0000"],["Orange","#ff8000"],["Warmweiß","#ffd1a0"],["Weiß","#ffffff"],["Grün","#00ff00"],["Türkis","#00ffff"],["Blau","#0000ff"],["Violett","#a000ff"]].map(([name,value])=>html`<button class="colour-choice" aria-label=${name} aria-pressed=${String(hex===value)} ?disabled=${disabled} @click=${()=>this.changeLiveStatic(s,{hex:value})}><span style=${"background:"+value}></span>${name}</button>`)}</div>
+      <label>Eigene Farbe <input aria-label="Live-Farbe" type="color" .value=${hex} ?disabled=${disabled} @input=${(e:Event)=>this.changeLiveStatic(s,{hex:(e.target as HTMLInputElement).value})} @change=${(e:Event)=>this.changeLiveStatic(s,{hex:(e.target as HTMLInputElement).value})}></label>${this.renderColourWheel(hex,disabled,value=>this.changeLiveStatic(s,{hex:value}),"Live: ",true)}`:nothing}
+      <label>Helligkeit <input aria-label="Live-Helligkeit" type="range" min="0.01" max="1" step=".01" .value=${String(brightness)} ?disabled=${disabled} @input=${(e:Event)=>{this.previewRange(e,v=>Math.round(v*100)+"%");this.changeLiveStatic(s,{brightness:(e.target as HTMLInputElement).valueAsNumber});}} @change=${(e:Event)=>this.changeLiveStatic(s,{brightness:(e.target as HTMLInputElement).valueAsNumber})}><output .value=${Math.round(brightness*100)+"%"}></output></label>
+      <small>Zielwerte · Änderungen während der Bewegung, keine optische Bestätigung. Beim Beenden wird das gewählte Rückfallverhalten ausgeführt.</small>
     </section>`;
   }
   private renderMixer(s:Session) {
@@ -599,6 +663,7 @@ class LightCadencePanel extends LitElement {
       if(payload.op==="scene_start"){this.quickRequest=undefined;this.quickScene=undefined;this.quickRefusal=undefined;this.uncertainSceneRequest=undefined;this.quickDiscard=false;if(this.view==="play")this.jump("running");}
       if(payload.op==="start"){if(payload.request_id===this.groupRequest){this.groupRequest=undefined;this.groupSelection=[];this.groupMode="rgb";this.groupDiscard=false;if(this.primaryWorkspace)this.jump("running");}else if(payload.trial_fps)this.studioPrepared=undefined;else{this.setSelection([]); this.zone="";if(this.primaryWorkspace)this.jump("running");}}
       this.status=this.focused?this.commandStatus(payload,state):payload.op==="maintenance_hold"?"Local maintenance reserved — no restart sent":payload.op==="maintenance_cancel_unused"?"Unused reservation cancelled — not a reboot verification":payload.op==="effect_template_review"?"Effect template reviewed — no show started or saved":payload.op==="scene_review"?"Saved scene sample reviewed — no lamp commands":payload.op==="library_save"||payload.op==="library_delete"?"Library updated — no lamp commands sent":payload.op==="recover"?(state.manual_result==="confirmed"?"Recovery resolved after state readback":"Recovery unconfirmed — inspect the lamp before making a new decision"):manual?(state.manual_result==="confirmed"?"Manual state readback confirmed (not optical confirmation)":"Manual outcome unconfirmed — inspect device before another command"):state.physical_output_enabled?"Engine command accepted · not optical confirmation":"Preview command confirmed";
+      return state;
     } catch(error) {
       if(epoch===this.epoch) {
         const startRequest=payload.op==="start"||payload.op==="scene_start"||(this.primaryWorkspace&&payload.op==="calibration_start")?payload:undefined;

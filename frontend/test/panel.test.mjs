@@ -1934,7 +1934,7 @@ try {
             if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["primary"],physical_output_enabled:true,lights:structuredClone(ctx.lamps)};
             if(msg.payload){const p=msg.payload;ctx.calls.push(structuredClone(p));
               if(p.op==="start"){if(ctx.uncertain)throw {code:"engine_error"};state.sessions=[{id:"mixed-group",zone_id:p.zone_id,phase:"running",revision:1,generation:1,devices:p.devices,effect:p.effect}];}
-              if(p.op==="live_static"){const s=state.sessions[0];s.revision++;s.generation++;s.effect={...s.effect,color:p.color,brightness:p.brightness};}
+              if(p.op==="live_static"){if(ctx.liveHold)await new Promise(resolve=>ctx.liveRelease=resolve);if(ctx.liveUncertain)throw {code:"engine_error"};const s=state.sessions[0];s.revision++;s.generation++;s.effect={...s.effect,color:p.color,brightness:p.brightness};}
               if(p.op==="stop")state.sessions=[];
             }
             return structuredClone(state);
@@ -1960,11 +1960,28 @@ try {
         assert.equal(await live.getByLabel("Live-Farbe").count(),0);
         assert.deepEqual(await page.evaluate(()=>window.mixedGroup.calls[0].effect.color),[1,1,1]);
         assert.deepEqual(await page.evaluate(()=>window.mixedGroup.calls[0].devices),["a","b","c"]);
-        await live.getByLabel("Live-Helligkeit").evaluate(el=>{el.value="0.7";el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));});
+        const slider=live.getByLabel("Live-Helligkeit");
+        await page.evaluate(()=>window.mixedGroup.liveHold=true);
+        await slider.evaluate(el=>{el.value="0.51";el.dispatchEvent(new Event("input",{bubbles:true}));});
+        await page.waitForFunction(()=>window.mixedGroup.calls.length===2);
+        assert.equal(await slider.isDisabled(),false);
+        await slider.evaluate(el=>{for(const n of ["0.55","0.6","0.7"]){el.value=n;el.dispatchEvent(new Event("input",{bubbles:true}));}el.dispatchEvent(new Event("change",{bubbles:true}));});
         await live.getByText("70%",{exact:true}).waitFor();
+        assert.equal(await page.evaluate(()=>window.mixedGroup.calls.length),2);
+        await page.evaluate(()=>{window.mixedGroup.liveHold=false;window.mixedGroup.liveRelease();});
+        await page.waitForFunction(()=>window.mixedGroup.calls.length===3);
+        await main.locator(".toolbar").getByText("Live-Ziel übernommen.",{exact:false}).waitFor();
         await main.evaluate(el=>el.updateComplete);
-        assert.deepEqual(await page.evaluate(()=>window.mixedGroup.calls[1].color),[1,1,1]);
-        assert.equal(await page.evaluate(()=>window.mixedGroup.calls[1].brightness),.7);
+        assert.deepEqual(await page.evaluate(()=>window.mixedGroup.calls.slice(1).map(p=>[p.revision,p.color,p.brightness])),[[1,[1,1,1],.51],[2,[1,1,1],.7]]);
+        // An uncertain update may have reached the engine. Discard its
+        // queued value rather than silently sending a replacement.
+        await page.evaluate(()=>{window.mixedGroup.liveHold=true;window.mixedGroup.liveUncertain=true;});
+        await slider.evaluate(el=>{el.value="0.72";el.dispatchEvent(new Event("input",{bubbles:true}));});
+        await page.waitForFunction(()=>window.mixedGroup.calls.length===4);
+        await slider.evaluate(el=>{el.value="0.8";el.dispatchEvent(new Event("input",{bubbles:true}));});
+        await page.evaluate(()=>{window.mixedGroup.liveHold=false;window.mixedGroup.liveRelease();});
+        await page.waitForFunction(()=>{const el=document.querySelector("lightcadence-ha-panel");return !el.busy&&!el.liveStream;});
+        assert.equal(await page.evaluate(()=>window.mixedGroup.calls.length),4);
         await main.getByRole("button",{name:"Beenden: Gemeinsames Licht",exact:true}).click();
         await main.getByRole("heading",{name:"Aktive Wiedergaben · 0",exact:true}).waitFor();
         await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
@@ -1976,7 +1993,7 @@ try {
         await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
         await group.getByText(/früheren Lichtsteuerung/).waitFor();
         assert.equal(await group.getByRole("button",{name:"Gleiche Gruppenanfrage prüfen"}).isDisabled(),true);
-        assert.deepEqual(await page.evaluate(()=>window.mixedGroup.calls.map(p=>p.op)),["start","live_static","stop","start"]);
+        assert.deepEqual(await page.evaluate(()=>window.mixedGroup.calls.map(p=>p.op)),["start","live_static","live_static","live_static","stop","start"]);
       }finally{await page.close();}
     }
   });
@@ -2600,10 +2617,10 @@ try {
         await live.getByRole("button",{name:"Blau",exact:true}).click();
         await live.getByRole("button",{name:"Blau",exact:true,pressed:true}).waitFor();
         await live.getByLabel("Live-Helligkeit").evaluate(el=>{el.value="0.6";el.dispatchEvent(new Event("input",{bubbles:true}));});
-        assert.equal(await page.evaluate(()=>window.deviceCalls.filter(x=>x.payload?.op==="live_static").length),1);
-        await live.getByLabel("Live-Helligkeit").dispatchEvent("change");
         await live.getByText("60%",{exact:true}).waitFor();
-        await page.waitForFunction(()=>window.deviceCalls.filter(x=>x.payload?.op==="live_static").length>=2);
+        await live.getByLabel("Live-Helligkeit").dispatchEvent("change");
+        await page.waitForFunction(()=>window.deviceCalls.filter(x=>x.payload?.op==="live_static").length===2);
+        await main.locator(".toolbar").getByText("Live-Ziel übernommen.",{exact:false}).waitFor();
         await main.getByRole("button",{name:"Wiedergabe beenden",exact:true}).click();
         assert.deepEqual(await page.evaluate(()=>window.deviceCalls.filter(msg=>msg.payload).map(x=>x.payload.op)),["start","live_static","live_static","stop"]);
         assert.deepEqual(await page.evaluate(()=>window.deviceCalls.filter(x=>x.payload?.op==="live_static").map(x=>[x.payload.session_id,x.payload.revision,x.payload.color,x.payload.brightness])),[["live-one",1,[0,0,1],.3],["live-one",2,[0,0,1],.6]]);

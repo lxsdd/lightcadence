@@ -418,3 +418,7 @@ No automatic enrollment, credential extraction, device I/O, HA service calls
 or configuration writes are performed by this overview. A missing backend
 classification remains unknown, and an unavailable engine leaves the last
 received overview explicitly stale.
+
+
+## Installed-UI correction: direct device page and live static control
+The primary HA navigation exposes Devices as a permanent main destination and renders a normal page, not a collapsed diagnostic disclosure. Room shortcuts select the intended device search. The same panel bundle is registered at its SHA-256-specific module URL; the legacy no-cache URL remains for installer verification. This prevents a different build from reusing an identical module URL. A running static session exposes a colour palette, custom colour and brightness controls; changes use the same session revision, original lease and restoration journal. No saved preset is changed. Brightness is submitted on release, not every pointer event. Trial, comparison, stale revision, non-static and uncertain transport paths refuse the operation. Native target reports are not optical confirmation. This is a bounded first live-control implementation, not practical acceptance or the complete visual-design overhaul.

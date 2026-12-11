@@ -147,6 +147,44 @@ class TuyaTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await runtime.close()
 
+    async def test_live_static_keeps_original_lease_and_restore(self):
+        peer=SdkPeer()
+        original=dict(peer.dps)
+        with tempfile.TemporaryDirectory() as root:
+            journal=RecoveryJournal(root,{"tuya":"binding"})
+            runtime=compose_mixed_candidate([], [binding()],enabled=True,factory=peer,journal=journal)
+            try:
+                state=await runtime.command(start_body())
+                session=state["sessions"][0]
+                await runtime.physical.output.drain()
+                record=dict(journal.records["tuya"])
+                payload={"op":"live_static","session_id":session["id"],"revision":session["revision"],
+                         "color":[0,0,1],"brightness":.3}
+                result=await runtime.command(payload)
+                await runtime.physical.output.drain()
+                row=result["sessions"][0]
+                self.assertEqual(row["id"],session["id"])
+                self.assertEqual(row["generation"],session["generation"]+1)
+                self.assertEqual(row["revision"],session["revision"]+1)
+                self.assertEqual(runtime.manager.owner("tuya"),session["id"])
+                self.assertEqual(journal.records["tuya"],record)
+                self.assertEqual(peer.dps["24"],"00f003e8012c")
+                self.assertEqual(len(peer.connections),2)
+                self.assertEqual(runtime.state()["tuya_static_readback"]["tuya"]["outcome"],"confirmed")
+                with self.assertRaises(ValueError):
+                    await runtime.command(payload)
+                with self.assertRaises(ValueError):
+                    await runtime.command({**payload,"revision":row["revision"],"color":[0,0,0]})
+                same=await runtime.command({**payload,"revision":row["revision"]})
+                self.assertEqual(same["sessions"][0]["revision"],row["revision"])
+                await runtime.physical.output.drain()
+                self.assertEqual(len(peer.writes),2)
+                await runtime.command({"op":"stop","session_id":row["id"],"revision":row["revision"]})
+                self.assertEqual(peer.dps,original)
+                self.assertNotIn("tuya",journal.records)
+            finally:
+                await runtime.close()
+
     async def test_static_readback_refuses_ack_without_applied_target_and_no_dynamic_polling(self):
         peer=SdkPeer()
         original=dict(peer.dps)

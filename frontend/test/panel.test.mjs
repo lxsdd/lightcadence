@@ -1553,7 +1553,9 @@ try {
       await main.locator(".home-summary").getByText("Tresen",{exact:true}).waitFor();
       await main.locator(".home-summary").getByText("Noch nicht in LightCadence aufgenommen",{exact:true}).waitFor();
       await main.locator(".home-summary").getByRole("button",{name:"Geräteübersicht",exact:true}).click();
-      await main.locator("#devices").getByText("Tresen",{exact:true}).waitFor();
+      await main.locator(".device-page").getByText("Tresen",{exact:true}).waitFor();
+      assert.equal(await main.locator(".home-summary").count(),0);
+      assert.equal(await nav.getByRole("button",{name:"Geräte verwalten",exact:false}).getAttribute("aria-current"),"page");
       await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
       const sceneCard=main.locator(".home-summary .scene-card");
       await sceneCard.getByRole("button",{name:"Auswählen",exact:true}).click();
@@ -1696,6 +1698,7 @@ try {
       assert.equal(await cal.getByRole("button",{name:"Kalibrierungsprofil speichern / aktivieren"}).isDisabled(),false);
       assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-2).map(x=>x.payload.op)),["stop","stop"]);
       assert.equal(await main.locator("section[aria-labelledby=manual]").isVisible(),false);
+      if(!await nav.locator("details.expert-nav").evaluate(el=>el.open))await nav.getByText("Weitere Werkzeuge",{exact:true}).click();
       await nav.getByRole("button",{name:"Grundriss",exact:false}).click();
       assert.equal(await page.evaluate(()=>window.focusCalls.some(x=>x.workspace==="simulation")),false);
       await main.getByRole("button",{name:"Optionale virtuelle Vorschau"}).click();
@@ -2284,8 +2287,12 @@ try {
           const lamps=[row("a","Fixture A","Room One",true,null,["rgb"]),row("b","Fixture B","Room One",false,"tuya_native",["hs"]),row("c","Fixture C","Room Two",false,"ha_output",["onoff"],false),row("d","Dimmer D","Room Three",false,"ha_output",["brightness"]),row("e","Dimmer E","Room Three",false,"ha_output",["brightness"])];
           lamps[3].setup.ha_candidate_digest="d".repeat(64);lamps[4].setup.ha_candidate_digest="e".repeat(64);
           const state={schema_version:1,instance_id:"devices",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a"],sessions:[],targets:{},library:{revision:0,zones:[],scenes:[],persistent:true,fault:false}};
+          lamps[0].transport={kind:"tuya_v35",interval_seconds:1};
           panel.hass={callWS:async msg=>{
             window.deviceCalls.push(structuredClone(msg));
+            if(msg.payload?.op==="start"){const v=msg.payload;state.sessions=[{id:"live-one",zone_id:v.zone_id,phase:"running",revision:1,generation:1,devices:v.devices,effect:v.effect}];}
+            if(msg.payload?.op==="live_static"){const v=msg.payload;const row=state.sessions[0];row.revision++;row.generation++;row.effect={...row.effect,color:v.color,brightness:v.brightness};}
+            if(msg.payload?.op==="stop")state.sessions=[];
             if(msg.type==="lightcadence/prepare_ha_batch")return {instance_id:"devices",activated:false,device_io:false,hardware_qualified:false,document:{schema_version:1,owner_hardware_test:true,devices:msg.devices.map(x=>({ha_registry_id:x.id,binding_sha256:x.binding_sha256,transport:"ha_reported_dimmer",interval:1}))}};
             return msg.type==="lightcadence/catalog"?{schema_version:1,entries:["primary"],physical_output_enabled:true,lights:[lamps[0]],spatial_lights:lamps}:state;
           }};
@@ -2294,7 +2301,9 @@ try {
         const main=page.locator("lightcadence-ha-panel");
         await main.getByText("Verbunden",{exact:true}).waitFor();
         await main.getByRole("button",{name:"Geräte verwalten",exact:true}).click();
-        const devices=main.locator("#devices");
+        const devices=main.locator(".device-page");
+        await devices.getByRole("heading",{name:"Geräte verwalten",exact:true}).waitFor();
+        assert.equal(await main.locator(".home-summary").count(),0);
         await devices.getByText("5 sichtbare HA-Leuchten · 1 eingerichtet · 4 noch nicht eingerichtet",{exact:true}).waitFor();
         await devices.getByText("Tuya: lokales Profil prüfen",{exact:true}).waitFor();
         await devices.getByText("HA-Ausgabeweg noch nicht eingerichtet",{exact:true}).first().waitFor();
@@ -2318,14 +2327,23 @@ try {
         await devices.getByText("Tuya LAN 3.5",{exact:true}).waitFor();
         await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
         const nav=main.getByRole("navigation",{name:"Funktionsbereiche"});
-        const expert=nav.locator("details.expert-nav");
-        if(!await expert.evaluate(el=>el.open))await expert.locator("summary").click();
-        await nav.getByRole("button",{name:"Geräte",exact:false}).click();
+        assert.equal(await nav.locator("details.expert-nav").getByRole("button",{name:"Geräte verwalten",exact:false}).count(),0);
+        await nav.getByRole("button",{name:"Geräte verwalten",exact:false}).click();
         await devices.getByText("Tuya LAN 3.5",{exact:true}).waitFor();
         await devices.getByRole("button",{name:"Einzeltest vorbereiten: Fixture A"}).click();
         await main.locator("#setup").waitFor();
         await main.getByRole("button",{name:"Lichtshow starten",exact:true}).waitFor();
         assert.equal(await page.evaluate(()=>window.deviceCalls.filter(msg=>msg.payload).length),0);
+        await main.getByRole("button",{name:"Lichtshow starten",exact:true}).click();
+        const live=main.getByRole("region",{name:"Live-Lichtregie"});
+        await live.getByRole("button",{name:"Blau",exact:true}).click();
+        await live.getByRole("button",{name:"Blau",exact:true}).waitFor();
+        await live.getByLabel("Live-Helligkeit").fill(".6");
+        await live.getByLabel("Live-Helligkeit").dispatchEvent("change");
+        await page.waitForFunction(()=>window.deviceCalls.filter(x=>x.payload?.op==="live_static").length===2);
+        await main.getByRole("button",{name:"Wiedergabe beenden",exact:true}).click();
+        assert.deepEqual(await page.evaluate(()=>window.deviceCalls.filter(msg=>msg.payload).map(x=>x.payload.op)),["start","live_static","live_static","stop"]);
+        assert.deepEqual(await page.evaluate(()=>window.deviceCalls.filter(x=>x.payload?.op==="live_static").map(x=>[x.payload.session_id,x.payload.revision,x.payload.color,x.payload.brightness])),[["live-one",1,[0,0,1],.3],["live-one",2,[0,0,1],.6]]);
       }finally{await page.close();}
     }
   });

@@ -1235,6 +1235,19 @@ class PhysicalRuntime(PreviewRuntime):
                 self.scene_launches.finish(body, session, origin)
             self.tick()
             return self.state()
+        if isinstance(body,dict) and body.get("op")=="live_static":
+            fields(body,("op","session_id","revision","color","brightness"))
+            sid=identity(body["session_id"])
+            if sid in self.physical.trial_rates or sid in self._ending:
+                raise ValueError("fixed trial or ending session")
+            session=self.manager.snapshot(sid)
+            self.validate_primary_devices(session.devices)
+            if any(self.physical._adapters[d].terminal_failure() for d in session.devices):
+                raise ValueError("uncertain output; stop and restore first")
+            self.manager.live_static(sid,body["revision"],body["color"],body["brightness"],
+                                     self.require_effect_compatibility)
+            self.tick()
+            return self.state()
         if isinstance(body, dict) and body.get("op") == "mix_control":
             fields(body, ("op", "session_id", "revision", "action", "value"), ("index",))
             if (body["action"] != "master") != ("index" in body):

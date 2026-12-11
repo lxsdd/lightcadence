@@ -1709,10 +1709,15 @@ async def main():
                         panel = panels["result"]["lightcadence"]
                         assert panel["config"]["_panel_custom"]["name"] == "lightcadence-ha-panel"
                         assert "lightcadence-simulation" not in panels["result"]
-                        assert panel["config"]["_panel_custom"]["module_url"] == "/lightcadence_assets/panel.js"
+                        import hashlib
+                        module_url=panel["config"]["_panel_custom"]["module_url"]
                         async with session.get(f"http://127.0.0.1:{HA_PORT}/lightcadence_assets/panel.js") as asset:
                             assert asset.status == 200
-                            assert "lightcadence-panel" in await asset.text()
+                            bundle=await asset.read()
+                            assert b"lightcadence-panel" in bundle
+                        assert module_url==f"/lightcadence_assets/{hashlib.sha256(bundle).hexdigest()}/panel.js"
+                        async with session.get(f"http://127.0.0.1:{HA_PORT}{module_url}") as asset:
+                            assert asset.status==200 and await asset.read()==bundle
                         catalog = await command(ws, 2, "lightcadence/catalog")
                         assert catalog["success"], catalog
                         assert catalog["result"]["entries"] == [entry_id]

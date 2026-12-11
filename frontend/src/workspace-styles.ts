@@ -40,7 +40,20 @@ export const workspaceStyles=css`
   #devices>summary,#teststudio>summary{min-block-size:44px;align-content:center;font-weight:600;cursor:pointer}
   @container lightcadence (max-width:760px){.session-bar{position:static}.quick-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
   @container lightcadence (max-width:360px){.quick-grid{grid-template-columns:minmax(0,1fr)}}
-  .quick-tile[aria-current="page"]{border:2px solid var(--primary-color,#237db8);background:var(--card-background-color,#202735)}
+  .quick-tile[aria-current="page"]{border:2px solid var(--primary-color,#237db8);background:color-mix(in srgb,var(--primary-color,#237db8) 13%,var(--card-background-color,#202735));}
+  .primary-workspace .quickstart{background:var(--card-background-color,#202735)}
+  .primary-workspace .quick-tile{min-block-size:56px}
+  .primary-workspace .device-page{display:grid;gap:12px}
+  .primary-workspace .device-page h2{font-size:clamp(22px,3cqi,30px)}
+  .live-colour{display:grid;gap:10px;margin-block:12px}
+  .live-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+  .live-heading h3{margin:0}.live-label{font-size:.875rem;color:var(--secondary-text-color,#bec5cf)}
+  .live-colour-preview{min-block-size:64px;border-radius:12px;border:1px solid var(--divider-color,#596273)}
+  .colour-palette{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,5rem),1fr));gap:8px}
+  .colour-choice{display:grid;gap:6px;justify-items:center;align-content:center;padding:8px}
+  .colour-choice span{inline-size:100%;block-size:28px;border-radius:7px;border:1px solid var(--divider-color,#596273)}
+  .colour-choice[aria-pressed="true"]{outline:2px solid var(--primary-color,#237db8);outline-offset:1px}
+  .live-colour input[type=color]{min-block-size:56px}
   .expert-nav{margin-block-start:12px;border-top:1px solid var(--divider-color,#596273);padding-block-start:8px}
   .expert-nav>summary{font-weight:600;cursor:pointer;min-block-size:44px;align-content:center}
   .focused-nav .quick-grid{grid-template-columns:repeat(4,minmax(0,1fr))}

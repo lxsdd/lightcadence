@@ -383,6 +383,28 @@ class SessionManager:
             session.latest.pop(device, None)
         return session.snapshot()
 
+    def live_static(self,session_id,revision,color,brightness,validate):
+        """Revisioned update of the current target; never reacquire or resnapshot."""
+        session=self._revision(session_id,revision)
+        if session.phase is not Phase.RUNNING or session.comparison is not None or session.effect.kind is not EffectKind.STATIC:
+            raise SessionError("session is not a running static effect")
+        if (not isinstance(color,list) or len(color)!=3 or
+                any(type(v) not in (int,float) or not isfinite(v) or not 0<=v<=1 for v in color)
+                or not any(color) or type(brightness) not in (int,float)
+                or not isfinite(brightness) or not .01<=brightness<=1):
+            raise SessionError("invalid positive static target")
+        effect=replace(session.effect,color=tuple(color),brightness=float(brightness))
+        validate(effect,tuple(session.positions))
+        if effect==session.effect:
+            return session.snapshot()
+        session.effect=effect
+        session.revision+=1
+        session.generation+=1
+        for device in session.positions:
+            self.discard_latest(device)
+            session.latest.pop(device,None)
+        return session.snapshot()
+
     def mix_state(self, session_id):
         session = self._get(session_id)
         return {"master": session.master_gain, "groups": [

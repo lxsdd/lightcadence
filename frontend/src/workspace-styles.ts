@@ -66,6 +66,13 @@ export const workspaceStyles=css`
   .room-card[aria-pressed="true"]{border:2px solid var(--primary-color,#237db8)}
   .light-card,.scene-card{background:var(--secondary-background-color,#303948)}
   .light-card button,.scene-card button{margin-block-start:auto;inline-size:100%}
+  .home-group{display:grid;gap:8px;margin-block:12px;padding:12px;border:1px solid var(--divider-color,#888);border-radius:12px}
+  .home-group h3{margin:0}
+  .home-group p{margin:0}
+  .group-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+  .group-actions label{flex:1 1 130px;min-inline-size:0}
+  .group-actions button,.group-mark{min-block-size:44px}
+  .group-mark{display:flex;align-items:center;gap:6px}
   .home-light-actions{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;inline-size:100%;margin-block-start:auto}
   .home-light-actions button{min-block-size:44px;margin:0}
   .home-light-actions button:last-child{min-inline-size:44px}

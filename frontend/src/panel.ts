@@ -584,7 +584,7 @@ class LightCadencePanel extends LitElement {
         this.manualKnownTarget={mode:this.manualBasis,color:"rgb" in target?"#"+target.rgb.map(v=>v.toString(16).padStart(2,"0")).join(""):this.manualColor,kelvin:"kelvin" in target?target.kelvin:this.manualKelvin,brightness:target.brightness_pct};
       }}}
       if(payload.op==="scene_start"){this.quickRequest=undefined;this.quickScene=undefined;this.quickRefusal=undefined;this.uncertainSceneRequest=undefined;this.quickDiscard=false;if(this.view==="play")this.jump("running");}
-      if(payload.op==="start"){if(payload.trial_fps)this.studioPrepared=undefined;else{this.setSelection([]); this.zone="";if(this.primaryWorkspace)this.jump("running");}}
+      if(payload.op==="start"){if(payload.request_id===this.groupRequest){this.groupRequest=undefined;this.groupSelection=[];this.groupDiscard=false;if(this.primaryWorkspace)this.jump("running");}else if(payload.trial_fps)this.studioPrepared=undefined;else{this.setSelection([]); this.zone="";if(this.primaryWorkspace)this.jump("running");}}
       this.status=this.focused?this.commandStatus(payload,state):payload.op==="maintenance_hold"?"Local maintenance reserved — no restart sent":payload.op==="maintenance_cancel_unused"?"Unused reservation cancelled — not a reboot verification":payload.op==="effect_template_review"?"Effect template reviewed — no show started or saved":payload.op==="scene_review"?"Saved scene sample reviewed — no lamp commands":payload.op==="library_save"||payload.op==="library_delete"?"Library updated — no lamp commands sent":payload.op==="recover"?(state.manual_result==="confirmed"?"Recovery resolved after state readback":"Recovery unconfirmed — inspect the lamp before making a new decision"):manual?(state.manual_result==="confirmed"?"Manual state readback confirmed (not optical confirmation)":"Manual outcome unconfirmed — inspect device before another command"):state.physical_output_enabled?"Engine command accepted · not optical confirmation":"Preview command confirmed";
     } catch(error) {
       if(epoch===this.epoch) {
@@ -988,6 +988,62 @@ class LightCadencePanel extends LitElement {
     this.stageQuickScene(id);
     if(this.quickScene?.id===id&&this.quickScene.instance===instance&&this.quickScene.revision===revision&&!this.quickProblem())this.playQuickScene();
   }
+  private groupSelection:{id:string;entity:string;instance:string}[]=[];
+  private groupColour="#ffd1a0";
+  private groupBrightness=50;
+  private groupRequest?:string;
+  private groupDiscard=false;
+  private groupLampAllowed(l:Light){
+    const c=this.controlLights.find(row=>row.id===l.id),tr=c?.transport;
+    return this.homeManualAvailable(l)&&!!tr&&tr.kind!=="ha_reported_dimmer"&&tr.white_kelvin===undefined;
+  }
+  private groupToggle(l:Light,checked:boolean){
+    if(this.busy||this.pendingStart||this.pendingManual)return;
+    const instance=this.snapshot?.instance_id;
+    if(checked&&(!instance||!this.groupLampAllowed(l)))return;
+    this.groupSelection=this.groupSelection.filter(x=>x.id!==l.id);
+    if(checked&&instance)this.groupSelection=[...this.groupSelection,{id:l.id,entity:l.entity_id,instance}];
+    this.requestUpdate();
+  }
+  private groupSelectRoom(lamps:Light[]){
+    if(this.busy||this.pendingStart||this.pendingManual||!this.snapshot)return;
+    const instance=this.snapshot.instance_id;
+    this.groupSelection=lamps.filter(l=>this.groupLampAllowed(l)).map(l=>({id:l.id,entity:l.entity_id,instance}));
+    this.requestUpdate();
+  }
+  private groupProblem(){
+    const s=this.snapshot;
+    if(!s||!this.online||this.busy||this.pendingStart||this.pendingManual)return "Laufende Anfrage oder Verbindung zuerst prüfen.";
+    if(this.groupSelection.length<2)return "Mindestens zwei Farbleuchten auswählen.";
+    if(this.groupSelection.some(x=>x.instance!==s.instance_id||!this.controlLights.some(l=>l.id===x.id&&l.entity_id===x.entity&&this.groupLampAllowed(l))))return "Mindestens eine ausgewählte Leuchte ist nicht mehr frei oder ihre Zuordnung hat sich geändert. Auswahl erneuern.";
+    if(!/^#[0-9a-f]{6}$/i.test(this.groupColour)||this.groupColour==="#000000"||!Number.isInteger(this.groupBrightness)||this.groupBrightness<1||this.groupBrightness>100)return "Gültige Farbe und Helligkeit auswählen.";
+    return "";
+  }
+  private groupStart(){
+    if(this.groupProblem()||!this.snapshot)return;
+    const payload:Start={op:"start",request_id:requestId(),instance_id:this.snapshot.instance_id,zone_id:"Gemeinsames Licht",devices:this.groupSelection.map(x=>x.id),
+      effect:{kind:"static",period_seconds:4,brightness:this.groupBrightness/100,color:this.fromHex(this.groupColour),width:.25},stop_policy:"restore"};
+    this.groupRequest=payload.request_id;this.groupDiscard=false;this.pendingStart=payload;void this.send(payload);
+  }
+  private renderGroup(shown:Light[]){
+    const pending=this.pendingStart?.op==="start"&&this.pendingStart.request_id===this.groupRequest?this.pendingStart:undefined;
+    const eligible=shown.filter(l=>this.groupLampAllowed(l));
+    const problem=this.groupProblem();
+    return html`<section class="home-group" aria-label="Leuchten gemeinsam steuern">
+      <div class="home-heading"><h3>Gemeinsam steuern</h3><span>${this.groupSelection.length} ausgewählt</span></div>
+      ${pending?html`<p role="alert">Gruppenstart noch nicht bestätigt: ${pending.devices.map(id=>this.name(id)).join(" / ")}. Keine neue Startanfrage senden.</p>
+        <button ?disabled=${!this.online||this.busy||pending.instance_id!==this.snapshot?.instance_id} @click=${()=>{if(this.pendingStart===pending)void this.send(pending);}}>Gleiche Gruppenanfrage prüfen</button>
+        <button @click=${()=>this.jump("running")}>Wiedergaben prüfen</button>
+        <details><summary>Offene Gruppenanfrage verwerfen</summary><label><input type="checkbox" .checked=${this.groupDiscard} @change=${(e:Event)=>{this.groupDiscard=(e.target as HTMLInputElement).checked;this.requestUpdate();}}> Ich habe die betroffenen Leuchten und Wiedergaben geprüft.</label><button ?disabled=${this.busy||!this.online||!this.groupDiscard} @click=${()=>{if(this.pendingStart===pending&&this.groupDiscard&&!this.busy&&this.online){this.pendingStart=undefined;this.groupRequest=undefined;this.groupDiscard=false;this.groupSelection=[];this.status="Gruppenanfrage verworfen. Keine neue Lichtänderung angefordert.";void this.refresh(true);}}}>Gruppenanfrage bewusst verwerfen</button></details>`:
+        html`<p>Leuchten auf den Karten markieren oder alle freien Farbleuchten der aktuellen Ansicht auswählen. Auswahl verändert kein Licht.</p>
+        <div class="group-actions"><button ?disabled=${eligible.length<2} @click=${()=>this.groupSelectRoom(shown)}>Alle freien Farbleuchten (${eligible.length})</button>
+        <button ?disabled=${!this.groupSelection.length||this.busy||!!this.pendingStart||!!this.pendingManual} @click=${()=>{this.groupSelection=[];this.requestUpdate();}}>Gruppenauswahl leeren</button></div>
+        ${this.groupSelection.length?html`<p>${this.groupSelection.map(x=>this.name(x.id)).join(" · ")}</p>
+          <div class="group-actions"><label>Gemeinsame Farbe <input aria-label="Gruppenfarbe" type="color" .value=${this.groupColour} @input=${(e:Event)=>{this.groupColour=(e.target as HTMLInputElement).value;this.requestUpdate();}}></label>
+          <label>Gemeinsame Helligkeit <input aria-label="Gruppenhelligkeit" type="range" min="1" max="100" step="1" .value=${String(this.groupBrightness)} @input=${(e:Event)=>{this.groupBrightness=(e.target as HTMLInputElement).valueAsNumber;this.requestUpdate();}}><output>${this.groupBrightness}%</output></label></div>
+          ${problem?html`<p role="status">${problem}</p>`:nothing}
+          <button class="primary" ?disabled=${!!problem} @click=${()=>this.groupStart()}>Gemeinsames Licht einschalten</button><small>Farbe und Helligkeit danach live ändern. Beim Beenden wird das vorherige Licht wiederhergestellt.</small>`:nothing}`}</section>`;
+  }
   private homeManualAvailable(l:Light){
     const s=this.snapshot,c=this.controlLights.find(row=>row.id===l.id);
     return this.primaryWorkspace&&this.online&&!this.busy&&!this.pendingManual&&!this.pendingStart&&
@@ -1109,7 +1165,9 @@ class LightCadencePanel extends LitElement {
       <div class="room-grid"><button class="room-card" aria-pressed=${String(this.homeArea==="")} @click=${()=>this.homeArea=""}><strong>Alle Leuchten</strong><small>${lamps.length} Leuchten</small></button>
       ${[...areas.entries()].filter(([id])=>id!==null).sort((a,b)=>a[1].name.localeCompare(b[1].name,"de")).map(([id,row])=>html`<button class="room-card" aria-pressed=${String(this.homeArea===id)} @click=${()=>this.homeArea=id}><strong>${row.name}</strong><small>${row.lamps.filter(l=>enrolled.has(l.id)).length} / ${row.lamps.length} aufgenommen</small></button>`)}</div>
       ${this.homeArea!==null?html`<h3>${selected?.name??"Leuchten"}</h3>`:nothing}
+      ${physical?this.renderGroup(shown):nothing}
       ${shown.length?html`<div class="room-grid">${shown.map(l=>{const power=this.homePower(l),instance=this.snapshot?.instance_id??"";return html`<article class="light-card"><strong>${l.name}</strong>
+      ${physical&&enrolled.has(l.id)?html`<label class="group-mark"><input type="checkbox" aria-label=${"Gemeinsam steuern: "+l.name} .checked=${this.groupSelection.some(x=>x.id===l.id)} ?disabled=${this.busy||!!this.pendingStart||!!this.pendingManual||(!this.groupSelection.some(x=>x.id===l.id)&&!this.groupLampAllowed(l))} @change=${(e:Event)=>this.groupToggle(l,(e.target as HTMLInputElement).checked)}> Gemeinsam</label>`:nothing}
       <small>${this.online&&!this.busy?"":"Zuletzt bekannt: "}${!l.available?"HA meldet nicht verfügbar":power===true?(l.observation?.power===true?"Ein (HA-Status)":"Ein · Rücklesen bestätigt"):power===false?(l.observation?.power===false?"Aus (HA-Status)":"Aus · Rücklesen bestätigt"):"Zustand nicht bestätigt"}</small>
       ${physical&&enrolled.has(l.id)?html`<div class="home-light-actions"><button ?disabled=${locked||!ready.has(l.id)} @click=${()=>{this.selectManual(l.id);this.jump("manual");}}>Licht einstellen</button>
       ${power!==undefined?html`<button aria-label=${(power?"Ausschalten: ":"Einschalten: ")+l.name} ?disabled=${!this.homeManualAvailable(l)} @click=${()=>this.homeSwitch(l.id,l.entity_id,instance,power===true)}>${power?"Aus":"Ein"}</button>`:nothing}</div>`:html`<small>${physical?"Noch nicht in LightCadence aufgenommen":"Keine physische Ausgabe"}</small><button @click=${()=>{this.deviceSearch=l.name;this.deviceFilter="all";this.jump("devices");}}>Geräteübersicht</button>`}</article>`;})}</div>`:this.homeArea!==null?html`<p>Keine Leuchten in dieser Auswahl.</p>`:nothing}
@@ -1300,6 +1358,7 @@ class LightCadencePanel extends LitElement {
           ${this.focused&&this.pendingStart?.request_id===this.quickRequest&&this.quickRequest?html`<button @click=${()=>this.jump("play")}>Offene Lichtstimmungsanfrage prüfen</button>`:nothing}
           ${this.focused&&this.pendingStart?.op==="calibration_start"?html`<button @click=${()=>this.jump("calibration-title")}>Offenen Lichtabgleich prüfen</button>`:nothing}
           ${this.focused&&this.pendingManual?html`<button @click=${()=>this.jump("manual")}>Offene Lichtänderung prüfen</button>`:nothing}
+          ${this.focused&&this.pendingStart?.request_id===this.groupRequest&&this.groupRequest?html`<button @click=${()=>this.jump("home")}>Offene Gruppenanfrage prüfen</button>`:nothing}
           ${this.focused&&active.length?html`<button @click=${()=>this.jump("running")}>Wiedergaben verwalten</button>`:nothing}
           ${this.simulationOpened?html`<button @click=${()=>this.jump("simulation")}>Virtuelle Vorschau</button>`:nothing}
           ${active.map(row=>html`<button ?disabled=${!this.online||this.busy||row.timeline?.ending===true} @click=${()=>this.send({op:"stop",session_id:row.id,revision:row.revision})}>${this.focused&&row.phase==="stopping"?"Beenden erneut prüfen":"Beenden"}: ${row.scene_origin?.scene_name??row.zone_id}</button>`)}
@@ -1383,7 +1442,7 @@ class LightCadencePanel extends LitElement {
             ${lib?this.renderEffectTemplateReview(libraryLocked):nothing}
             ${this.focused&&lib?html`<section aria-label="Show speichern und prüfen"><h3>Show speichern und prüfen</h3><p>Speichern ändert kein Licht. Wähle zuerst eine feste Gruppe, speichere die Show und prüfe dann die gespeicherte Definition.</p><label>Vorhandene Gruppe <select aria-label="Showgruppe laden" .value=${this.selectedZone} ?disabled=${libraryLocked} @change=${(e:Event)=>{const id=(e.target as HTMLSelectElement).value;if(id)this.loadZone(id);}}><option value="">Gruppe auswählen</option>${lib.zones.map(z=>html`<option value=${z.id}>${z.name}</option>`)}</select></label><button ?disabled=${libraryLocked||!validZone} @click=${()=>this.libraryWrite("zones",false,true)}>Auswahl als neue Gruppe speichern</button><label>Gespeicherte Show <select aria-label="Show laden" .value=${this.selectedScene} ?disabled=${libraryLocked} @change=${(e:Event)=>{const id=(e.target as HTMLSelectElement).value;if(id)this.loadScene(id);}}><option value="">Show auswählen</option>${lib.scenes.map(s=>html`<option value=${s.id}>${s.name}</option>`)}</select></label><label>Showname <input aria-label="Showname" .value=${this.sceneName} ?disabled=${libraryLocked} @input=${(e:Event)=>this.sceneName=(e.target as HTMLInputElement).value}></label><button ?disabled=${libraryLocked||!validScene} @click=${()=>this.libraryWrite("scenes",false,true)}>Als neue Show speichern</button><button ?disabled=${libraryLocked||!validScene||!this.selectedScene} @click=${()=>this.libraryWrite("scenes")}>Gespeicherte Show aktualisieren</button>${this.selectedScene&&physical?this.renderSavedReview(libraryLocked):nothing}</section>`:nothing}
             <button class="primary" ?disabled=${!this.online||this.busy||fault||this.chosen.some(id=>blocked.has(id))||(!this.pendingStart&&(!!this.selectionIssue||!!this.startProblem(this.chosen)||!this.zone.trim()||!this.chosen.length||this.chosen.some(id=>locked.has(id))||!(this.period>0)||!this.validWhite()||(this.needsAudio()&&!sources.some(s=>s.id===this.audioSource))||(this.effect==="layered"&&!this.validLayers())||(this.effect==="timeline"&&!this.validTimeline())))} @click=${()=>this.start()}>${this.pendingStart?this.ui("Gleiche Anfrage prüfen","Retry same start"):simulated?"Start simulated show":physical?this.ui("Lichtshow starten","Start hardware test"):this.ui("Vorschau starten","Start preview")}</button>
-            ${this.pendingStart&&!this.busy&&this.pendingStart.op!=="calibration_start"&&this.pendingStart.request_id!==this.quickRequest?html`<button @click=${()=>{this.pendingStart=undefined;this.status="Start retry cleared; refresh server state before a new start.";void this.refresh(true);this.requestUpdate();}}>Clear retry</button>`:nothing}
+            ${this.pendingStart&&!this.busy&&this.pendingStart.op!=="calibration_start"&&this.pendingStart.request_id!==this.quickRequest&&this.pendingStart.request_id!==this.groupRequest?html`<button @click=${()=>{this.pendingStart=undefined;this.status="Start retry cleared; refresh server state before a new start.";void this.refresh(true);this.requestUpdate();}}>Clear retry</button>`:nothing}
           </section>
           <div class="right-stack" ?hidden=${this.focused&&this.view==="setup"}>
           ${lib?html`<section ?hidden=${!this.visible("library")} aria-labelledby="library"><h2 id="library" tabindex="-1">${this.ui("Szenen und Gruppen","Zones and scenes")}</h2>${this.focused?html`<p>Gestalte eine neue Lichtstimmung oder bearbeite einen bestehenden Entwurf. Die Wiedergabe gespeicherter Lichtstimmungen findest du auf der Übersicht.</p>`:nothing}

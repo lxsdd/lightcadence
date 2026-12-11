@@ -391,7 +391,7 @@ class LightCadencePanel extends LitElement {
   private accept(s: Snapshot) {
     const physical=this.catalog?.physical_output_enabled===true;
     if((s.simulation_only===true)!==(this.catalog?.simulation_only===true)||s.schema_version!==1 || s.output_mode!==(this.catalog?.native_simulation?"simulation":physical?"physical_candidate":"preview") || s.physical_output_enabled!==physical || (this.candidateMode && (s.hardware_qualified!==false || !Array.isArray(s.enrolled_devices)))) throw new Error("incompatible engine API");
-    if(this.snapshot && this.snapshot.instance_id!==s.instance_id) {if(this.chosen.length)this.selectionIssue=this.ui("Lichtsteuerung neu gestartet. Teilnehmer erneut bestätigen.","Engine restarted. Confirm selected lamps again.");if(this.pendingStart?.op!=="calibration_start")this.pendingStart=undefined;this.calibrationDiscard=false;this.quickRequest=undefined;this.quickScene=undefined;this.quickRefusal=undefined;this.uncertainSceneRequest=undefined;this.manualDiscard=false;this.nativeInspection=undefined;this.nativeFence=undefined;this.quotaReview=undefined;this.quotaMessage="";this.maintenanceCancelId=undefined;this.studioPrepared=undefined;this.studioReview=undefined;this.studioResult=undefined;this.studioHistory=undefined;}
+    if(this.snapshot && this.snapshot.instance_id!==s.instance_id) {if(this.chosen.length)this.selectionIssue=this.ui("Lichtsteuerung neu gestartet. Teilnehmer erneut bestätigen.","Engine restarted. Confirm selected lamps again.");if(this.pendingStart?.op!=="calibration_start"&&(!this.groupRequest||this.pendingStart?.request_id!==this.groupRequest))this.pendingStart=undefined;this.calibrationDiscard=false;this.quickRequest=undefined;this.quickScene=undefined;this.quickRefusal=undefined;this.uncertainSceneRequest=undefined;this.manualDiscard=false;this.nativeInspection=undefined;this.nativeFence=undefined;this.quotaReview=undefined;this.quotaMessage="";this.maintenanceCancelId=undefined;this.studioPrepared=undefined;this.studioReview=undefined;this.studioResult=undefined;this.studioHistory=undefined;}
     this.snapshot=s;
     this.lastStateRefresh=performance.now();this.lastStateAt=this.receiptTime();
     const allowed=new Set(this.controlLights.map(l=>l.id));
@@ -463,6 +463,8 @@ class LightCadencePanel extends LitElement {
     if(!current||current.revision!==s.revision||!this.liveStaticAvailable(current)||!this.online||this.busy||
       this.pendingStart||this.pendingManual||!/^#[0-9a-f]{6}$/i.test(hex)||
       !Number.isFinite(brightness)||brightness<.01||brightness>1||hex==="#000000")return;
+    const colourAllowed=current.devices.every(id=>{const tr=this.controlLights.find(l=>l.id===id)?.transport;return !!tr&&tr.kind!=="ha_reported_dimmer"&&tr.white_kelvin===undefined;});
+    if(!colourAllowed&&hex.toLowerCase()!=="#ffffff")return;
     void this.send({op:"live_static",instance_id:this.snapshot!.instance_id,session_id:s.id,revision:s.revision,
       color:this.fromHex(hex),brightness});
   }
@@ -524,6 +526,7 @@ class LightCadencePanel extends LitElement {
   }
   private async send(payload: Command) {
     if(!this.hass || !this.entry || !this.online || this.busy) return;
+    if(payload.op==="start"&&payload.request_id===this.groupRequest&&payload.instance_id!==this.snapshot?.instance_id){this.status="Die Gruppenanfrage gehört zu einer früheren Lichtsteuerung. Prüfe Leuchten und Wiedergaben.";return;}
     if((payload.op==="manual_set"||payload.op==="manual_off")&&payload.instance_id!==this.snapshot?.instance_id){this.status=this.ui("Die alte Anfrage gehört zu einer früheren Engine. Prüfe die Leuchte und verwerfe die Anfrage bewusst.","Old instance request: inspect the lamp and explicitly discard.");return;}
     if(this.primaryWorkspace&&this.pendingStart?.op==="calibration_start"&&payload!==this.pendingStart&&payload.op!=="stop"&&payload.op!=="recover"){
       this.status="Offenen Lichtabgleich zuerst prüfen.";return;
@@ -584,7 +587,7 @@ class LightCadencePanel extends LitElement {
         this.manualKnownTarget={mode:this.manualBasis,color:"rgb" in target?"#"+target.rgb.map(v=>v.toString(16).padStart(2,"0")).join(""):this.manualColor,kelvin:"kelvin" in target?target.kelvin:this.manualKelvin,brightness:target.brightness_pct};
       }}}
       if(payload.op==="scene_start"){this.quickRequest=undefined;this.quickScene=undefined;this.quickRefusal=undefined;this.uncertainSceneRequest=undefined;this.quickDiscard=false;if(this.view==="play")this.jump("running");}
-      if(payload.op==="start"){if(payload.request_id===this.groupRequest){this.groupRequest=undefined;this.groupSelection=[];this.groupDiscard=false;if(this.primaryWorkspace)this.jump("running");}else if(payload.trial_fps)this.studioPrepared=undefined;else{this.setSelection([]); this.zone="";if(this.primaryWorkspace)this.jump("running");}}
+      if(payload.op==="start"){if(payload.request_id===this.groupRequest){this.groupRequest=undefined;this.groupSelection=[];this.groupMode="rgb";this.groupDiscard=false;if(this.primaryWorkspace)this.jump("running");}else if(payload.trial_fps)this.studioPrepared=undefined;else{this.setSelection([]); this.zone="";if(this.primaryWorkspace)this.jump("running");}}
       this.status=this.focused?this.commandStatus(payload,state):payload.op==="maintenance_hold"?"Local maintenance reserved — no restart sent":payload.op==="maintenance_cancel_unused"?"Unused reservation cancelled — not a reboot verification":payload.op==="effect_template_review"?"Effect template reviewed — no show started or saved":payload.op==="scene_review"?"Saved scene sample reviewed — no lamp commands":payload.op==="library_save"||payload.op==="library_delete"?"Library updated — no lamp commands sent":payload.op==="recover"?(state.manual_result==="confirmed"?"Recovery resolved after state readback":"Recovery unconfirmed — inspect the lamp before making a new decision"):manual?(state.manual_result==="confirmed"?"Manual state readback confirmed (not optical confirmation)":"Manual outcome unconfirmed — inspect device before another command"):state.physical_output_enabled?"Engine command accepted · not optical confirmation":"Preview command confirmed";
     } catch(error) {
       if(epoch===this.epoch) {
@@ -624,7 +627,7 @@ class LightCadencePanel extends LitElement {
     } finally {if(epoch===this.epoch) {this.busy=false; void this.refresh();}}
   }
   private start() {
-    if(this.pendingStart) {if(this.pendingStart.op==="scene_start"){this.jump("play");return;}if(this.pendingStart.op==="calibration_start"){this.jump("calibration-title");return;}void this.send(this.pendingStart); return;}
+    if(this.pendingStart) {if(this.pendingStart.request_id===this.groupRequest){this.jump("home");return;}if(this.pendingStart.op==="scene_start"){this.jump("play");return;}if(this.pendingStart.op==="calibration_start"){this.jump("calibration-title");return;}void this.send(this.pendingStart); return;}
     if(this.selectionIssue||this.startProblem(this.chosen)){this.status=this.selectionIssue||this.startProblem(this.chosen);return;}
     if(!this.validWhite())return;
     if(!this.zone.trim() || !this.chosen.length || !Number.isFinite(this.period) || this.period<=0 || !Number.isFinite(this.brightness) || this.brightness<0 || this.brightness>1) return;
@@ -990,12 +993,20 @@ class LightCadencePanel extends LitElement {
   }
   private groupSelection:{id:string;entity:string;instance:string}[]=[];
   private groupColour="#ffd1a0";
+  private groupMode:"rgb"|"white"="rgb";
   private groupBrightness=50;
   private groupRequest?:string;
   private groupDiscard=false;
   private groupLampAllowed(l:Light){
     const c=this.controlLights.find(row=>row.id===l.id),tr=c?.transport;
-    return this.homeManualAvailable(l)&&!!tr&&tr.kind!=="ha_reported_dimmer"&&tr.white_kelvin===undefined;
+    return this.homeManualAvailable(l)&&!!tr&&["chroma_v2","yeelight_tcp","tuya_v35","ha_reported_dimmer"].includes(tr.kind)&&
+      (tr.kind!=="ha_reported_dimmer"||c?.setup?.ha_channel_connected===true&&c.setup.ha_channel_retired!==true);
+  }
+  private get groupColourAllowed(){
+    return this.groupSelection.length>0&&this.groupSelection.every(x=>{
+      const c=this.controlLights.find(l=>l.id===x.id&&l.entity_id===x.entity),tr=c?.transport;
+      return !!tr&&tr.kind!=="ha_reported_dimmer"&&tr.white_kelvin===undefined;
+    });
   }
   private groupToggle(l:Light,checked:boolean){
     if(this.busy||this.pendingStart||this.pendingManual)return;
@@ -1003,26 +1014,29 @@ class LightCadencePanel extends LitElement {
     if(checked&&(!instance||!this.groupLampAllowed(l)))return;
     this.groupSelection=this.groupSelection.filter(x=>x.id!==l.id);
     if(checked&&instance)this.groupSelection=[...this.groupSelection,{id:l.id,entity:l.entity_id,instance}];
+    if(this.groupSelection.length&&!this.groupColourAllowed)this.groupMode="white";
     this.requestUpdate();
   }
   private groupSelectRoom(lamps:Light[]){
     if(this.busy||this.pendingStart||this.pendingManual||!this.snapshot)return;
     const instance=this.snapshot.instance_id;
     this.groupSelection=lamps.filter(l=>this.groupLampAllowed(l)).map(l=>({id:l.id,entity:l.entity_id,instance}));
+    if(this.groupSelection.length&&!this.groupColourAllowed)this.groupMode="white";
     this.requestUpdate();
   }
   private groupProblem(){
     const s=this.snapshot;
     if(!s||!this.online||this.busy||this.pendingStart||this.pendingManual)return "Laufende Anfrage oder Verbindung zuerst prüfen.";
-    if(this.groupSelection.length<2)return "Mindestens zwei Farbleuchten auswählen.";
+    if(this.groupSelection.length<2)return "Mindestens zwei Leuchten auswählen.";
     if(this.groupSelection.some(x=>x.instance!==s.instance_id||!this.controlLights.some(l=>l.id===x.id&&l.entity_id===x.entity&&this.groupLampAllowed(l))))return "Mindestens eine ausgewählte Leuchte ist nicht mehr frei oder ihre Zuordnung hat sich geändert. Auswahl erneuern.";
-    if(!/^#[0-9a-f]{6}$/i.test(this.groupColour)||this.groupColour==="#000000"||!Number.isInteger(this.groupBrightness)||this.groupBrightness<1||this.groupBrightness>100)return "Gültige Farbe und Helligkeit auswählen.";
+    if(this.groupMode==="rgb"&&(!this.groupColourAllowed||!/^#[0-9a-f]{6}$/i.test(this.groupColour)||this.groupColour==="#000000"))return "Diese Auswahl benötigt Weißlicht oder eine gültige gemeinsame Farbe.";
+    if(!Number.isInteger(this.groupBrightness)||this.groupBrightness<1||this.groupBrightness>100)return "Gültige Helligkeit auswählen.";
     return "";
   }
   private groupStart(){
     if(this.groupProblem()||!this.snapshot)return;
     const payload:Start={op:"start",request_id:requestId(),instance_id:this.snapshot.instance_id,zone_id:"Gemeinsames Licht",devices:this.groupSelection.map(x=>x.id),
-      effect:{kind:"static",period_seconds:4,brightness:this.groupBrightness/100,color:this.fromHex(this.groupColour),width:.25},stop_policy:"restore"};
+      effect:{kind:"static",period_seconds:4,brightness:this.groupBrightness/100,color:this.groupMode==="white"?[1,1,1]:this.fromHex(this.groupColour),width:.25},stop_policy:"restore"};
     this.groupRequest=payload.request_id;this.groupDiscard=false;this.pendingStart=payload;void this.send(payload);
   }
   private renderGroup(shown:Light[]){
@@ -1031,18 +1045,20 @@ class LightCadencePanel extends LitElement {
     const problem=this.groupProblem();
     return html`<section class="home-group" aria-label="Leuchten gemeinsam steuern">
       <div class="home-heading"><h3>Gemeinsam steuern</h3><span>${this.groupSelection.length} ausgewählt</span></div>
-      ${pending?html`<p role="alert">Gruppenstart noch nicht bestätigt: ${pending.devices.map(id=>this.name(id)).join(" / ")}. Keine neue Startanfrage senden.</p>
+      ${pending?html`<p role="alert">Gruppenstart noch nicht bestätigt: ${pending.devices.map(id=>this.name(id)).join(" / ")}. Keine neue Startanfrage senden.</p>${pending.instance_id!==this.snapshot?.instance_id?html`<p role="alert">Die Anfrage gehört zu einer früheren Lichtsteuerung und wird nicht erneut gesendet.</p>`:nothing}
         <button ?disabled=${!this.online||this.busy||pending.instance_id!==this.snapshot?.instance_id} @click=${()=>{if(this.pendingStart===pending)void this.send(pending);}}>Gleiche Gruppenanfrage prüfen</button>
         <button @click=${()=>this.jump("running")}>Wiedergaben prüfen</button>
-        <details><summary>Offene Gruppenanfrage verwerfen</summary><label><input type="checkbox" .checked=${this.groupDiscard} @change=${(e:Event)=>{this.groupDiscard=(e.target as HTMLInputElement).checked;this.requestUpdate();}}> Ich habe die betroffenen Leuchten und Wiedergaben geprüft.</label><button ?disabled=${this.busy||!this.online||!this.groupDiscard} @click=${()=>{if(this.pendingStart===pending&&this.groupDiscard&&!this.busy&&this.online){this.pendingStart=undefined;this.groupRequest=undefined;this.groupDiscard=false;this.groupSelection=[];this.status="Gruppenanfrage verworfen. Keine neue Lichtänderung angefordert.";void this.refresh(true);}}}>Gruppenanfrage bewusst verwerfen</button></details>`:
-        html`<p>Leuchten auf den Karten markieren oder alle freien Farbleuchten der aktuellen Ansicht auswählen. Auswahl verändert kein Licht.</p>
-        <div class="group-actions"><button ?disabled=${eligible.length<2} @click=${()=>this.groupSelectRoom(shown)}>Alle freien Farbleuchten (${eligible.length})</button>
-        <button ?disabled=${!this.groupSelection.length||this.busy||!!this.pendingStart||!!this.pendingManual} @click=${()=>{this.groupSelection=[];this.requestUpdate();}}>Gruppenauswahl leeren</button></div>
+        <details><summary>Offene Gruppenanfrage verwerfen</summary><label><input type="checkbox" .checked=${this.groupDiscard} @change=${(e:Event)=>{this.groupDiscard=(e.target as HTMLInputElement).checked;this.requestUpdate();}}> Ich habe die betroffenen Leuchten und Wiedergaben geprüft.</label><button ?disabled=${this.busy||!this.online||!this.groupDiscard} @click=${()=>{if(this.pendingStart===pending&&this.groupDiscard&&!this.busy&&this.online){this.pendingStart=undefined;this.groupRequest=undefined;this.groupDiscard=false;this.groupSelection=[];this.groupMode="rgb";this.status="Gruppenanfrage verworfen. Keine neue Lichtänderung angefordert.";void this.refresh(true);}}}>Gruppenanfrage bewusst verwerfen</button></details>`:
+        html`<p>Leuchten markieren oder alle geeigneten freien Leuchten der aktuellen Ansicht auswählen. Auswahl verändert kein Licht.</p>
+        <div class="group-actions"><button ?disabled=${eligible.length<2} @click=${()=>this.groupSelectRoom(shown)}>Alle freien Leuchten (${eligible.length})</button>
+        <button ?disabled=${!this.groupSelection.length||this.busy||!!this.pendingStart||!!this.pendingManual} @click=${()=>{this.groupSelection=[];this.groupMode="rgb";this.requestUpdate();}}>Gruppenauswahl leeren</button></div>
         ${this.groupSelection.length?html`<p>${this.groupSelection.map(x=>this.name(x.id)).join(" · ")}</p>
-          <div class="group-actions"><label>Gemeinsame Farbe <input aria-label="Gruppenfarbe" type="color" .value=${this.groupColour} @input=${(e:Event)=>{this.groupColour=(e.target as HTMLInputElement).value;this.requestUpdate();}}></label>
+          <div class="mode-switch" role="group" aria-label="Gemeinsamer Lichtmodus"><button aria-pressed=${this.groupMode==="rgb"} ?disabled=${!this.groupColourAllowed||this.busy||!!this.pendingStart||!!this.pendingManual} @click=${()=>{this.groupMode="rgb";this.requestUpdate();}}>Farbe</button><button aria-pressed=${this.groupMode==="white"} ?disabled=${this.busy||!!this.pendingStart||!!this.pendingManual} @click=${()=>{this.groupMode="white";this.requestUpdate();}}>Weißlicht</button></div>
+          ${!this.groupColourAllowed?html`<small>Diese Auswahl enthält reine Weißlichtleuchten oder Dimmer. Gemeinsames Weißlicht nutzt die jeweilige native Lichtfarbe; keine gemeinsame Farbtemperatur garantiert.</small>`:nothing}
+          <div class="group-actions">${this.groupMode==="rgb"?html`<label>Gemeinsame Farbe <input aria-label="Gruppenfarbe" type="color" .value=${this.groupColour} @input=${(e:Event)=>{this.groupColour=(e.target as HTMLInputElement).value;this.requestUpdate();}}></label>`:nothing}
           <label>Gemeinsame Helligkeit <input aria-label="Gruppenhelligkeit" type="range" min="1" max="100" step="1" .value=${String(this.groupBrightness)} @input=${(e:Event)=>{this.groupBrightness=(e.target as HTMLInputElement).valueAsNumber;this.requestUpdate();}}><output>${this.groupBrightness}%</output></label></div>
           ${problem?html`<p role="status">${problem}</p>`:nothing}
-          <button class="primary" ?disabled=${!!problem} @click=${()=>this.groupStart()}>Gemeinsames Licht einschalten</button><small>Farbe und Helligkeit danach live ändern. Beim Beenden wird das vorherige Licht wiederhergestellt.</small>`:nothing}`}</section>`;
+          <button class="primary" ?disabled=${!!problem} @click=${()=>this.groupStart()}>Gemeinsames Licht einschalten</button><small>${this.groupMode==="white"?"Helligkeit danach live ändern.":"Farbe und Helligkeit danach live ändern."} Beim Beenden wird das vorherige Licht wiederhergestellt.</small>`:nothing}`}</section>`;
   }
   private homeManualAvailable(l:Light){
     const s=this.snapshot,c=this.controlLights.find(row=>row.id===l.id);

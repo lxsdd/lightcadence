@@ -69,6 +69,8 @@ export const workspaceStyles=css`
   .home-group{display:grid;gap:8px;margin-block:12px;padding:12px;border:1px solid var(--divider-color,#888);border-radius:12px}
   .home-group h3{margin:0}
   .home-group p{margin:0}
+  .home-group .mode-switch button{min-block-size:44px}
+  .home-group small{overflow-wrap:anywhere}
   .group-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
   .group-actions label{flex:1 1 130px;min-inline-size:0}
   .group-actions button,.group-mark{min-block-size:44px}

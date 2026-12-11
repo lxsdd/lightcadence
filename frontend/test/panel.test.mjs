@@ -1812,6 +1812,69 @@ try {
       await page.close();
     }
   });
+  await test("mixed room group uses native static white and blocks rebound or unresolved replay",async()=>{
+    for(const viewport of [{width:1280,height:850},{width:390,height:844}]){
+      const page=await browser.newPage({viewport});
+      try{
+        await page.goto(origin);
+        await page.evaluate(async()=>{
+          await customElements.whenDefined("lightcadence-ha-panel");
+          document.querySelector("lightcadence-panel")?.remove();
+          const el=document.createElement("lightcadence-ha-panel");
+          const a={id:"a",name:"Farblicht",entity_id:"light.a",available:true,area_id:"room",area_name:"Wohnzimmer",transport:{kind:"chroma_v2",interval_seconds:.1}};
+          const b={id:"b",name:"Weißlicht",entity_id:"light.b",available:true,area_id:"room",area_name:"Wohnzimmer",transport:{kind:"yeelight_tcp",interval_seconds:.1,white_kelvin:3000}};
+          const c={id:"c",name:"Dimmer",entity_id:"light.c",available:true,area_id:"room",area_name:"Wohnzimmer",transport:{kind:"ha_reported_dimmer",interval_seconds:1},setup:{configured:true,configured_transport:"ha_reported_dimmer",ha_channel_connected:true,capabilities:{source:"ha_state",color_modes:["brightness"]}}};
+          const state={schema_version:1,instance_id:"mixed",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a","b","c"],sessions:[],targets:{},library:{revision:1,zones:[],scenes:[],persistent:true,fault:false}};
+          const ctx=window.mixedGroup={state,lamps:[a,b,c],calls:[],uncertain:false};
+          el.hass={callWS:async msg=>{
+            if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["primary"],physical_output_enabled:true,lights:structuredClone(ctx.lamps)};
+            if(msg.payload){const p=msg.payload;ctx.calls.push(structuredClone(p));
+              if(p.op==="start"){if(ctx.uncertain)throw {code:"engine_error"};state.sessions=[{id:"mixed-group",zone_id:p.zone_id,phase:"running",revision:1,generation:1,devices:p.devices,effect:p.effect}];}
+              if(p.op==="live_static"){const s=state.sessions[0];s.revision++;s.generation++;s.effect={...s.effect,color:p.color,brightness:p.brightness};}
+              if(p.op==="stop")state.sessions=[];
+            }
+            return structuredClone(state);
+          }};
+          document.body.append(el);
+        });
+        const main=page.locator("lightcadence-ha-panel"),group=main.getByRole("region",{name:"Leuchten gemeinsam steuern"});
+        await main.getByText("Verbunden",{exact:true}).waitFor();
+        await group.getByRole("button",{name:"Alle freien Leuchten (3)",exact:true}).click();
+        assert.equal(await group.getByRole("button",{name:"Farbe",exact:true}).isDisabled(),true);
+        assert.equal(await group.getByRole("button",{name:"Weißlicht",exact:true}).getAttribute("aria-pressed"),"true");
+        assert.equal(await group.getByLabel("Gruppenfarbe").count(),0);
+        await group.getByLabel("Gruppenhelligkeit").evaluate(el=>{el.value="45";el.dispatchEvent(new Event("input",{bubbles:true}));});
+        assert.deepEqual(await page.evaluate(()=>window.mixedGroup.calls),[]);
+        await page.evaluate(()=>window.mixedGroup.lamps[1].entity_id="light.rebound");
+        await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
+        await group.getByText(/Zuordnung hat sich geändert/).waitFor();
+        assert.equal(await group.getByRole("button",{name:"Gemeinsames Licht einschalten"}).isDisabled(),true);
+        await group.getByRole("button",{name:"Alle freien Leuchten (3)",exact:true}).click();
+        await group.getByRole("button",{name:"Gemeinsames Licht einschalten"}).click();
+        const live=main.getByRole("region",{name:"Live-Lichtregie"});
+        await live.waitFor();
+        assert.equal(await live.getByLabel("Live-Farbe").count(),0);
+        assert.deepEqual(await page.evaluate(()=>window.mixedGroup.calls[0].effect.color),[1,1,1]);
+        assert.deepEqual(await page.evaluate(()=>window.mixedGroup.calls[0].devices),["a","b","c"]);
+        await live.getByLabel("Live-Helligkeit").evaluate(el=>{el.value="0.7";el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));});
+        await live.getByText("70%",{exact:true}).waitFor();
+        assert.deepEqual(await page.evaluate(()=>window.mixedGroup.calls[1].color),[1,1,1]);
+        assert.equal(await page.evaluate(()=>window.mixedGroup.calls[1].brightness),.7);
+        await main.getByRole("button",{name:"Beenden: Gemeinsames Licht",exact:true}).click();
+        await main.getByRole("heading",{name:"Aktive Wiedergaben · 0",exact:true}).waitFor();
+        await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
+        await group.getByRole("button",{name:"Alle freien Leuchten (3)",exact:true}).click();
+        await page.evaluate(()=>window.mixedGroup.uncertain=true);
+        await group.getByRole("button",{name:"Gemeinsames Licht einschalten"}).click();
+        await group.getByRole("button",{name:"Gleiche Gruppenanfrage prüfen"}).waitFor();
+        await page.evaluate(()=>window.mixedGroup.state.instance_id="replacement");
+        await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
+        await group.getByText(/früheren Lichtsteuerung/).waitFor();
+        assert.equal(await group.getByRole("button",{name:"Gleiche Gruppenanfrage prüfen"}).isDisabled(),true);
+        assert.deepEqual(await page.evaluate(()=>window.mixedGroup.calls.map(p=>p.op)),["start","live_static","stop","start"]);
+      }finally{await page.close();}
+    }
+  });
   await test("primary saved show retains path and reviewed content across explicit playback",async()=>{
     for(const viewport of [{width:1280,height:850},{width:390,height:844}]){
       const page=await browser.newPage({viewport});

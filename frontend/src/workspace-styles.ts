@@ -86,6 +86,13 @@ export const workspaceStyles=css`
   .overview-grid article{margin:0}
   .overview-grid strong{font-size:clamp(24px,3cqi,38px)}
   .system-details{display:grid;gap:12px}
+  .manual-wheel-layout{display:grid;grid-template-columns:minmax(0,220px) minmax(0,1fr);align-items:center;gap:16px;margin-block:12px}
+  .manual-wheel{position:relative;inline-size:100%;aspect-ratio:1;border-radius:50%;cursor:crosshair;background:radial-gradient(circle,#fff 0%,transparent 70%),conic-gradient(red,#ff0,#0f0,#0ff,#00f,#f0f,red)}
+  .manual-wheel::after{content:"";position:absolute;left:var(--wheel-x);top:var(--wheel-y);transform:translate(-50%,-50%);inline-size:16px;block-size:16px;border:3px solid white;box-shadow:0 0 0 2px #333;border-radius:50%;pointer-events:none}
+  .manual-wheel-controls{display:grid;gap:8px;min-inline-size:0}
+  .manual-wheel-controls input{inline-size:100%}
+  .manual-color-chip{min-block-size:24px;border:1px solid var(--divider-color,#888);border-radius:8px}
+  @container lightcadence (max-width:480px){.manual-wheel-layout{grid-template-columns:minmax(0,1fr)}.manual-wheel{max-inline-size:200px;justify-self:center}}
   .manual-swatches{display:flex;flex-wrap:wrap;gap:8px;margin-block:8px}
   .manual-swatches button{min-inline-size:44px;min-block-size:44px;border:2px solid var(--primary-text-color);border-radius:50%}
   .manual-swatches button[aria-pressed="true"]{outline:2px solid var(--primary-color);outline-offset:3px}

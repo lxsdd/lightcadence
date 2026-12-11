@@ -1623,7 +1623,7 @@ try {
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       assert.deepEqual(await page.evaluate(()=>window.focusCalls.find(x=>x.payload?.op==="manual_set").payload.state),{power:true,kelvin:2700,brightness_pct:50});
       await page.evaluate(()=>window.focusManualResult="unconfirmed");
-      await main.getByRole("button",{name:"Weißlicht anwenden"}).click();
+      await main.getByLabel("Weißlichtregler",{exact:true}).evaluate(el=>{el.value="2800";el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));});
       await main.getByRole("status").filter({hasText:"Gerätezustand nicht bestätigt. Prüfe die Leuchte vor einer neuen Änderung."}).waitFor();
       // Even a delivered but unconfirmed write must not permit an overlapping show.
       const editor=main.locator("section[aria-labelledby=setup]");
@@ -1741,6 +1741,7 @@ try {
       await main.getByRole("button",{name:"Beenden: Identitätsprüfung",exact:true}).click();
       assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="start").map(x=>x.payload.devices)),[["a"],["a","b"]]);
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="manual_off").length),1);
+      await page.evaluate(()=>window.focusManualResult="confirmed");
       // Start on the real overview: all lamps are already visible; selection is read-only.
       await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
       await main.getByRole("button",{name:/Alle Leuchten/}).click();
@@ -1756,14 +1757,19 @@ try {
       await main.getByLabel("Leuchtenfarbe",{exact:true}).fill("#22aa44");
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload.state),{power:true,rgb:[34,170,68],brightness_pct:40});
+      const wheel=main.locator(".manual-wheel");
+      await wheel.click({position:{x:100,y:20}});
+      await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
+      const wheelTarget=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload.state.rgb);
+      assert.equal(wheelTarget.length,3);assert.notDeepEqual(wheelTarget,[34,170,68]);
       await page.evaluate(()=>window.focusManualResult="unconfirmed");
       await main.getByLabel("Leuchtenhelligkeit (%)",{exact:true}).evaluate(el=>{el.value="60";el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));});
       await main.getByRole("button",{name:"Gleiche Lichtänderung prüfen",exact:true}).waitFor();
       assert.equal(await main.getByLabel("Leuchtenfarbe",{exact:true}).isDisabled(),true);
       assert.equal(await main.getByRole("group",{name:"Direkte Farbauswahl"}).count(),0);
       const last=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload);
-      assert.deepEqual(last.state,{power:true,rgb:[34,170,68],brightness_pct:60});
-      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),before+3);
+      assert.deepEqual(last.state,{power:true,rgb:wheelTarget,brightness_pct:60});
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),before+4);
       await page.close();
     }
   });

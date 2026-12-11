@@ -87,7 +87,7 @@ class PreviewRuntime:
         if self._calibration_cache[0] != key:
             self._calibration_cache = (key, compile_profiles(lib.data["calibrations"]))
         binding = self.device_bindings.get(device)
-        if binding is None:
+        if binding is None or binding["transport"]=="ha_reported_dimmer":
             return None
         profiles = self._calibration_cache[1]
         return profiles.get(selector({**binding, "device_id": device})) or profiles.get(selector(binding))
@@ -98,7 +98,7 @@ class PreviewRuntime:
             return True
         self.correction(device)  # refresh the existing revision-keyed cache
         binding = self.device_bindings.get(device)
-        if binding is None:
+        if binding is None or binding["transport"]=="ha_reported_dimmer":
             return False
         profiles = self._calibration_cache[1]
         return not any(profile.blocks_ct(command) for key in (selector(binding), selector({**binding, "device_id": device}))
@@ -572,7 +572,7 @@ class PhysicalRuntime(PreviewRuntime):
     """
 
     def __init__(self, profiles, state_port, *, enabled=False, clock=monotonic, journal=None,
-                 transport_factory=None, wall_clock=time):
+                 transport_factory=None, wall_clock=time, ha_authority=None):
         if enabled is not True:
             raise ValueError("physical candidate requires explicit opt-in")
         self.clock = clock
@@ -580,7 +580,7 @@ class PhysicalRuntime(PreviewRuntime):
         self.instance_id = str(uuid4())
         profiles = tuple(profiles)
         self.physical = PhysicalSessions(profiles, state_port, enabled=True, clock=clock, journal=journal,
-                                         transport_factory=transport_factory)
+                                         transport_factory=transport_factory, ha_authority=ha_authority)
         self.manager = self.physical.manager
         self.library = ProjectLibrary()
         self.scene_launches = SceneLaunches()
@@ -588,7 +588,8 @@ class PhysicalRuntime(PreviewRuntime):
         self.manager.audio_provider = self.audio.levels
         self.manager.target_correction = lambda d, t: self.calibrate(d, t, allow_dim=True)
         self._calibration_cache = (None, {})
-        self.device_bindings = {p.device_id: {"model":p.model,"firmware":p.firmware,"transport":p.transport} for p in profiles}
+        self.device_bindings = {p.device_id: ({"model":"ha_dimmer","firmware":"unreported","transport":p.transport}
+            if p.transport=="ha_reported_dimmer" else {"model":p.model,"firmware":p.firmware,"transport":p.transport}) for p in profiles}
         self.targets = {}
         self.physical.white_preflight = self.validate_white_goals
         self.physical.effect_preflight = self.require_effect_compatibility
@@ -598,9 +599,9 @@ class PhysicalRuntime(PreviewRuntime):
         self.enrolled_devices = tuple(sorted(p.device_id for p in profiles))
         self.device_transports = {p.device_id: {"kind": p.transport, "interval_seconds": p.interval,
             **({"white_kelvin": p.white_kelvin, "ct_min_kelvin": p.ct_min_kelvin, "ct_max_kelvin": p.ct_max_kelvin}
-               if p.white_kelvin is not None else
+               if getattr(p,"white_kelvin",None) is not None else
                 {"dual_mode": True, "ct_min_kelvin": p.ct_min_kelvin, "ct_max_kelvin": p.ct_max_kelvin}
-                if p.dual_mode else {})} for p in profiles}
+                if getattr(p,"dual_mode",False) else {})} for p in profiles}
         self.physical.output.frame_allowed = self.output_allowed
         self.physical.state_allowed = self.state_allowed
         if hasattr(state_port, "set_ct_guard"):
@@ -707,6 +708,8 @@ class PhysicalRuntime(PreviewRuntime):
         """One native projection path for pair and full-scene proposals."""
         from .chroma import scene_parameters
         from .tuya_lan import project_state
+        if self.device_bindings[d]["transport"]=="ha_reported_dimmer":
+            raise ValueError("HA dimmer scene projection not yet supported")
         if nominal.brightness == 0 or max(nominal.red,nominal.green,nominal.blue) == 0:
             raise ValueError("native export requires nonblack on targets")
         if not isinstance(nominal, KelvinTarget):
@@ -773,6 +776,11 @@ class PhysicalRuntime(PreviewRuntime):
             rows[device] = row
             if device not in self.device_bindings:
                 row.update(status="incompatible",reasons=["Device not enrolled"])
+                continue
+            if self.device_bindings[device]["transport"]=="ha_reported_dimmer":
+                if (effect.kind is not EffectKind.STATIC or effect.color!=(1.,1.,1.)
+                        or round(effect.brightness*255)<1):
+                    row.update(status="incompatible",reasons=["HA dimmer requires positive static white brightness"])
                 continue
             if effect.kind is EffectKind.MIXED_STATIC:
                 try:
@@ -911,6 +919,9 @@ class PhysicalRuntime(PreviewRuntime):
         rows = {}
         matched = set()
         for device, binding in self.device_bindings.items():
+            if binding["transport"]=="ha_reported_dimmer":
+                # No native RGB/CT calibration coverage is asserted.
+                continue
             model = by_selector.get(selector(binding))
             individual = by_selector.get(selector({**binding,"device_id":device}))
             for row in (model,individual):

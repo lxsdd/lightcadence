@@ -334,3 +334,27 @@ bridge or automatic enrollment. It does not expose a new API or change the
 startup parser, native transports or existing owner configuration. General
 HA colour modes, off-state fidelity, explicit recovery reconciliation,
 runtime bridge, UI activation and physical acceptance remain open.
+
+
+## General HA output: explicit loopback channel
+
+The existing authenticated engine HTTP server may now be composed explicitly
+with an HAChannel and a distinct local channel token. No route is registered
+by the normal startup parser. The HA peer initiates a single WebSocket to the
+existing loopback listener; it must declare the exact prebound registry
+identities and can neither select arbitrary HA service targets nor submit
+engine commands through that channel. The worker accepts only monotonic
+request IDs and the narrow brightness read/apply contract. The original
+PhysicalSessions reservation/owner is checked before and after each request.
+Only one operation is outstanding, with a bounded response window and no
+replay or reconnect on peer loss; an unconfirmed restore retains the original
+lease and recovery journal. No public listener or production credentials are
+introduced.
+
+PhysicalRuntime can now be explicitly composed with these dimmer profiles;
+native RGB/CT calibration and scene projection are deliberately not asserted
+for them. The real HA test uses the same server and actual loopback WebSocket
+with synthetic binding and disposable journal. This is a network-boundary
+regression in the existing isolated test container, not yet separate-process
+deployment or practical hardware acceptance. Startup configuration, HA
+entry lifecycle connection and owner-facing enrollment remain open.

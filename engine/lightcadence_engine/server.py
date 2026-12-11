@@ -27,7 +27,8 @@ def error(code, status, **extra):
     return web.json_response({"error": code, **extra}, status=status)
 
 
-def create_app(token, runtime=None, *, maintenance_authority_token=None, maintenance_clock=None):
+def create_app(token, runtime=None, *, maintenance_authority_token=None, maintenance_clock=None,
+               ha_channel=None, ha_channel_token=None):
     if not valid_token(token):
         raise ValueError("configure a local random token of at least 32 URL-safe characters")
     runtime = runtime if runtime is not None else PreviewRuntime()
@@ -40,6 +41,10 @@ def create_app(token, runtime=None, *, maintenance_authority_token=None, mainten
         if (not physical or not valid_token(maintenance_authority_token)
                 or maintenance_authority_token == token or not callable(maintenance_clock)):
             raise ValueError("explicit separate physical maintenance authority required")
+    if ha_channel is not None or ha_channel_token is not None:
+        if (not physical or ha_channel is None or not valid_token(ha_channel_token)
+                or ha_channel_token==token or ha_channel_token==maintenance_authority_token):
+            raise ValueError("explicit separate physical HA channel authority required")
     expected = ("Bearer " + token).encode("ascii")
 
     @web.middleware
@@ -138,6 +143,9 @@ def create_app(token, runtime=None, *, maintenance_authority_token=None, mainten
     if maintenance_authority_token is not None:
         from .maintenance_bridge import register_authority
         register_authority(app,runtime,maintenance_authority_token,maintenance_clock)
+    if ha_channel is not None:
+        from .ha_channel import register_ha_channel
+        register_ha_channel(app,runtime,ha_channel,ha_channel_token)
     # Separate route is registered only by explicit physical composition.
     # No mode switch at runtime.
     app.router.add_post("/v1/simulation" if simulated else "/v1/physical" if physical else "/v1/preview", command)

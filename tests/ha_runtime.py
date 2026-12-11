@@ -656,10 +656,78 @@ async def ha_service_authority_regression(hass,registry,entry_id):
             records=RecoveryJournal.read_records(Path(directory)/"recovery-v1.json")
             assert device_id in records
         print("HA_RUNTIME_DIMMER_SHARED_ENGINE_SESSION=PASS")
+        # Repeat through the real loopback HTTP/WebSocket boundary with
+        # the original PhysicalRuntime and an explicit, separate HA channel.
+        from engine.lightcadence_engine.ha_channel import HAChannel
+        from custom_components.lightcadence.ha_channel import HAChannelWorker
+        state(100)
+        control["mode"]="normal"
+        with tempfile.TemporaryDirectory(prefix="ha-channel-session-") as directory:
+            journal=RecoveryJournal(directory,{profile.device_id:"synthetic-dimmer-binding"})
+            channel=HAChannel(timeout=2.)
+            runtime=PhysicalRuntime([profile],None,enabled=True,journal=journal,ha_authority=channel)
+            channel_token="synthetic_channel_"+uuid4().hex
+            app=create_app(TOKEN,runtime,ha_channel=channel,ha_channel_token=channel_token)
+            host=web.AppRunner(app,access_log=None)
+            await host.setup()
+            site=web.TCPSite(host,"127.0.0.1",0)
+            await site.start()
+            port=host.addresses[0][1]
+            url=f"http://127.0.0.1:{port}/v1/ha-channel"
+            task=None
+            try:
+                async with ClientSession() as client:
+                    headers={"Authorization":"Bearer "+TOKEN,"X-LightCadence-HA-Channel":channel_token}
+                    async with client.get(url,headers={"Authorization":"Bearer "+TOKEN}) as denied:
+                        assert denied.status==401
+                    assert runtime.state()["device_transports"][profile.device_id]["kind"]=="ha_reported_dimmer"
+                    before_channel=len(calls)
+                    try:
+                        await runtime.physical.start("no-peer","zone",[profile.device_id],effect)
+                        assert False,"no channel must refuse admission"
+                    except OSError:
+                        pass
+                    assert len(calls)==before_channel and not journal.records
+                    async with client.ws_connect(url,headers=headers,max_msg_size=4096) as socket:
+                        worker=HAChannelWorker(hass,[binding],confirmation_timeout=.2)
+                        ready=asyncio.Event()
+                        task=asyncio.create_task(worker.run(socket,ready))
+                        await asyncio.wait_for(ready.wait(),2)
+                        async with client.get(url,headers=headers) as duplicate:
+                            assert duplicate.status==409
+                        show=await runtime.physical.start("channel","zone",[profile.device_id],effect)
+                        runtime.tick()
+                        await runtime.physical.output.drain()
+                        assert calls[before_channel:]==[140]
+                        stopped=await runtime.physical.stop(show.id,show.revision)
+                        assert stopped.phase is Phase.STOPPED and calls[before_channel:]==[140,100]
+                        assert not journal.records
+                        show=await runtime.physical.start("channel-loss","zone",[profile.device_id],effect)
+                        runtime.tick()
+                        await runtime.physical.output.drain()
+                        assert calls[before_channel:]==[140,100,140]
+                        # Stop cannot confirm the restore after peer loss.
+                        # The engine retains the existing lease and journal.
+                        await socket.close()
+                        await asyncio.wait_for(task,2)
+                    assert channel.retired and not channel.connected
+                    stopped=await runtime.physical.stop(show.id,show.revision)
+                    assert stopped.phase is Phase.STOPPING
+                    assert runtime.manager.owner(profile.device_id)==show.id and profile.device_id in journal.records
+                    async with client.get(url,headers=headers) as denied:
+                        assert denied.status==409
+                    assert calls[before_channel:]==[140,100,140]
+            finally:
+                if task is not None and not task.done():
+                    task.cancel()
+                    await asyncio.gather(task,return_exceptions=True)
+                await host.cleanup()
+            assert profile.device_id in RecoveryJournal.read_records(Path(directory)/"recovery-v1.json")
+        print("HA_RUNTIME_DIMMER_LOOPBACK_CHANNEL=PASS")
         control["owned"]=True
         registry.async_update_entity(row.entity_id,disabled_by=er.RegistryEntryDisabler.USER)
         assert await authority.apply(binding,"fixture-lease",new,old)=="refused"
-        assert len(calls)==before+3
+        assert len(calls)==before_channel+3
     finally:
         release.set()
         await hass.async_block_till_done()

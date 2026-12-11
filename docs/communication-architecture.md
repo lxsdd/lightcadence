@@ -407,3 +407,23 @@ actual configured server, local HA entry connection helper and native
 synthetic LightEntity; checks missing/wrong token, idle re-setup, mixed
 enrollment and active loss. This does not auto-enroll new lights or qualify
 physical hardware, and does not change any installed owner configuration.
+
+
+## Owner workflow: device batch preparation and single-light test
+
+The primary device overview can select multiple eligible, not-yet-enrolled
+HA brightness-only lights. The administrator-only preparation command
+re-reads the current engine instance and exact registry bindings; it refuses
+duplicates, changed identities and an existing HA extension. The result is
+an inactive private profile document, with explicit counts and no service
+calls or active configuration changes. Saving the candidate is optional and
+does not authorize installation. The same registry binding validator is
+used for connection and preparation. An existing extension is never
+implicitly replaced.
+
+Already enrolled and available lights can explicitly prepare a single-light
+static test in the existing effect editor, choosing RESTORE by default and
+30 percent brightness. Preparation does not start output, change saved
+scenes or create a separate writer. The existing editor start/stop paths
+retain their admission and recovery checks. Unsaved editor selection is
+explicitly replaced. Native hardware and visual acceptance remain separate.

@@ -239,6 +239,51 @@ def declared_light_modes(state, entry):
     return {"source":"unknown","color_modes":[]}
 
 
+def dimmer_binding(hass,entry,entries):
+    """One exact identity/capability fence for preparation and connection."""
+    from .ha_service_authority import HABinding
+    if (entry is None or entry.domain!="light" or entry.hidden or entry.disabled
+            or not entry.device_id or entry.platform=="group"
+            or any(other.domain=="light" and other.device_id==entry.device_id
+                   and other.id!=entry.id for other in entries)):
+        raise ValueError("HA dimmer identity unavailable")
+    if declared_light_modes(hass.states.get(entry.entity_id),entry)["color_modes"]!=["brightness"]:
+        raise ValueError("HA dimmer capabilities not declared")
+    return HABinding(entry.id,entry.entity_id,entry.device_id,entry.platform,entry.unique_id,("brightness",))
+
+
+def prepare_dimmer_batch(hass,state,selected):
+    """Prepare a new inactive extension; never overwrite an existing extension."""
+    if (state.get("ha_channel") is not None or state.get("physical_output_enabled") is not True
+            or state.get("simulation_only") is True):
+        raise ValueError("new HA extension requires physical mode without existing extension")
+    enrolled=state.get("enrolled_devices")
+    transports=state.get("device_transports")
+    if (not isinstance(enrolled,(tuple,list)) or not all(isinstance(d,str) for d in enrolled)
+            or not isinstance(transports,dict) or any(isinstance(v,dict) and
+                v.get("kind")=="ha_reported_dimmer" for v in transports.values())):
+        raise ValueError("invalid or existing HA extension")
+    if (not isinstance(selected,list) or not selected or len(selected)>256
+            or not all(isinstance(x,dict) and set(x)=={"id","binding_sha256"}
+                       and isinstance(x["id"],str) and isinstance(x["binding_sha256"],str) for x in selected)
+            or len({x["id"] for x in selected})!=len(selected)):
+        raise ValueError("explicit distinct selection required")
+    entries=tuple(er.async_get(hass).entities.values())
+    by_id={e.id:e for e in entries}
+    rows=[]
+    for choice in selected:
+        identity=choice["id"]
+        if identity in enrolled:
+            raise ValueError("already enrolled")
+        entry=by_id.get(identity)
+        binding=dimmer_binding(hass,entry,entries)
+        if binding.binding_sha256!=choice["binding_sha256"]:
+            raise ValueError("HA binding changed")
+        rows.append({"ha_registry_id":identity,"transport":"ha_reported_dimmer",
+                     "binding_sha256":binding.binding_sha256,"interval":1.0})
+    return {"schema_version":1,"owner_hardware_test":True,"devices":rows}
+
+
 def device_setup_catalog(hass, lights, enrolled, transports, *, ha_channel=None):
     """Classify visible HA lights using only registry and cache, not credentials.
 
@@ -267,10 +312,18 @@ def device_setup_catalog(hass, lights, enrolled, transports, *, ha_channel=None)
         kind=transport.get("kind") if isinstance(transport,dict) else None
         kind=kind if isinstance(kind,str) and kind in _TRANSPORTS else None
         capabilities=declared_light_modes(state,entry)
+        candidate=None
+        if not configured and ha_channel is None:
+            try:
+                binding=dimmer_binding(hass,entry,entries.values())
+                candidate=binding.binding_sha256
+            except ValueError:
+                pass
         result.append({**light,"available":state is not None and state.state in ("on","off"),
             "observation":cached_light_state(state),"setup":{
                 "configured":configured,
                 "configured_transport":kind if configured else None,
+                "ha_candidate_digest":candidate,
                 **({"ha_channel_connected":isinstance(ha_channel,dict) and ha_channel.get("connected") is True,
                     "ha_channel_retired":isinstance(ha_channel,dict) and ha_channel.get("retired") is True}
                    if configured and kind=="ha_reported_dimmer" else {}),

@@ -7,7 +7,7 @@ import asyncio
 import re
 from aiohttp import WSMsgType, ClientSession, ClientTimeout, TraceConfig
 from homeassistant.helpers import entity_registry as er
-from .catalog import declared_light_modes
+from .catalog import dimmer_binding
 from .ha_service_authority import HABinding,HAServiceAuthority
 from .ha_output import ReportedLight
 
@@ -85,17 +85,7 @@ def enrolled_dimmer_bindings(hass,state):
     by_id={entry.id:entry for entry in entries}
     bindings=[]
     for identity in sorted(selected):
-        entry=by_id.get(identity)
-        if (entry is None or entry.domain!="light" or entry.hidden or entry.disabled
-                or not entry.device_id or entry.platform=="group"
-                or any(other.domain=="light" and other.device_id==entry.device_id
-                       and other.id!=identity for other in entries)):
-            raise ValueError("HA dimmer identity unavailable")
-        modes=declared_light_modes(hass.states.get(entry.entity_id),entry)["color_modes"]
-        if modes!=["brightness"]:
-            raise ValueError("HA dimmer capabilities not declared")
-        bindings.append(HABinding(entry.id,entry.entity_id,entry.device_id,
-                                  entry.platform,entry.unique_id,("brightness",)))
+        bindings.append(dimmer_binding(hass,by_id.get(identity),entries))
     return tuple(bindings)
 
 

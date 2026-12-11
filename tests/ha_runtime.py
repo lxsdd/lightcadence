@@ -718,6 +718,19 @@ async def ha_service_authority_regression(hass,registry,entry_id):
                     snapshot=await engine_client.state()
                     assert snapshot["ha_channel"]=={"configured":True,"connected":False,"retired":False}
                     assert enrolled_dimmer_bindings(hass,snapshot)==(binding,)
+                    from custom_components.lightcadence.catalog import prepare_dimmer_batch
+                    selection=[{"id":binding.registry_id,"binding_sha256":binding.binding_sha256}]
+                    empty={**snapshot,"enrolled_devices":["fixture-native"],"device_transports":{"fixture-native":{"kind":"chroma_v2"}}}
+                    empty.pop("ha_channel")
+                    proposal=prepare_dimmer_batch(hass,empty,selection)
+                    assert proposal["devices"]==[{"ha_registry_id":binding.registry_id,"transport":"ha_reported_dimmer","binding_sha256":binding.binding_sha256,"interval":1.}]
+                    for bad_state,bad_rows in ((snapshot,selection),(empty,selection*2),(empty,[{**selection[0],"binding_sha256":"0"*64}])):
+                        try:
+                            prepare_dimmer_batch(hass,bad_state,bad_rows)
+                            assert False,"invalid batch must be refused"
+                        except ValueError:
+                            pass
+                    print("HA_RUNTIME_DIMMER_BATCH_PREPARE=PASS")
                     await start_entry_ha_channel(hass,entry,engine_client,snapshot)
                     assert engine_client.ha_channel is None and engine_client.ha_channel_status=="not_configured"
                     entry.options={"ha_channel_token":"wrong_"+"a"*32}
@@ -894,6 +907,14 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             assert cap=={"source":"ha_registry","color_modes":["brightness"]},cap
             assert declared_light_modes(None,SimpleNamespace(capabilities={}))=={"source":"unknown","color_modes":[]}
             assert device_setup_catalog(hass,[{**all_lights[c.id],"entity_id":"light.stale"}],set(),{})==[]
+            from custom_components.lightcadence.catalog import prepare_dimmer_batch
+            for selection in ([],[{"id":a.id,"binding_sha256":"a"*64}],
+                              [{"id":c.id,"binding_sha256":"a"*64}]):
+                try:
+                    prepare_dimmer_batch(hass,runtime.state(),selection)
+                    assert False,"invalid enrollment must be refused"
+                except ValueError:
+                    pass
             assert not fixture.chroma_messages and not authority.writes
             print("HA_RUNTIME_DEVICE_SETUP_CATALOG=PASS")
             from custom_components.lightcadence.ha_output import (

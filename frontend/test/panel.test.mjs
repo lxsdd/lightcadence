@@ -2281,10 +2281,12 @@ try {
           window.deviceCalls=[];
           const row=(id,name,area,configured,route,modes,available=true)=>({id,name,entity_id:"light."+id,area_id:area,area_name:area,available,
             setup:{configured,configured_transport:configured?"tuya_v35":null,suggested_route:configured?null:route,shared_ha_device:false,capabilities:{source:"ha_state",color_modes:modes}}});
-          const lamps=[row("a","Fixture A","Room One",true,null,["rgb"]),row("b","Fixture B","Room One",false,"tuya_native",["hs"]),row("c","Fixture C","Room Two",false,"ha_output",["onoff"],false)];
+          const lamps=[row("a","Fixture A","Room One",true,null,["rgb"]),row("b","Fixture B","Room One",false,"tuya_native",["hs"]),row("c","Fixture C","Room Two",false,"ha_output",["onoff"],false),row("d","Dimmer D","Room Three",false,"ha_output",["brightness"]),row("e","Dimmer E","Room Three",false,"ha_output",["brightness"])];
+          lamps[3].setup.ha_candidate_digest="d".repeat(64);lamps[4].setup.ha_candidate_digest="e".repeat(64);
           const state={schema_version:1,instance_id:"devices",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a"],sessions:[],targets:{},library:{revision:0,zones:[],scenes:[],persistent:true,fault:false}};
           panel.hass={callWS:async msg=>{
             window.deviceCalls.push(structuredClone(msg));
+            if(msg.type==="lightcadence/prepare_ha_batch")return {instance_id:"devices",activated:false,device_io:false,hardware_qualified:false,document:{schema_version:1,owner_hardware_test:true,devices:msg.devices.map(x=>({ha_registry_id:x.id,binding_sha256:x.binding_sha256,transport:"ha_reported_dimmer",interval:1}))}};
             return msg.type==="lightcadence/catalog"?{schema_version:1,entries:["primary"],physical_output_enabled:true,lights:[lamps[0]],spatial_lights:lamps}:state;
           }};
           document.body.append(panel);
@@ -2293,9 +2295,16 @@ try {
         await main.getByText("Verbunden",{exact:true}).waitFor();
         await main.getByRole("button",{name:"Geräte verwalten",exact:true}).click();
         const devices=main.locator("#devices");
-        await devices.getByText("3 sichtbare HA-Leuchten · 1 eingerichtet · 2 noch nicht eingerichtet",{exact:true}).waitFor();
+        await devices.getByText("5 sichtbare HA-Leuchten · 1 eingerichtet · 4 noch nicht eingerichtet",{exact:true}).waitFor();
         await devices.getByText("Tuya: lokales Profil prüfen",{exact:true}).waitFor();
-        await devices.getByText("HA-Ausgabeweg noch nicht eingerichtet",{exact:true}).waitFor();
+        await devices.getByText("HA-Ausgabeweg noch nicht eingerichtet",{exact:true}).first().waitFor();
+        await devices.getByLabel("Aufnahme auswählen: Dimmer D").check();
+        await devices.getByLabel("Aufnahme auswählen: Dimmer E").check();
+        await devices.getByRole("button",{name:"Auswahl gemeinsam vorbereiten"}).click();
+        await devices.getByText("Aufnahme vorbereitet – noch keine Leuchte aktiviert.").waitFor();
+        await devices.getByRole("button",{name:"Inaktiven Aufnahmekandidaten speichern"}).waitFor();
+        assert.equal(await page.evaluate(()=>window.deviceCalls.filter(msg=>msg.type==="lightcadence/prepare_ha_batch")[0].devices.length),2);
+        await devices.getByRole("button",{name:"Auswahl leeren"}).click();
         await devices.getByLabel("Gerätestatus filtern").selectOption("missing");
         assert.equal(await devices.getByRole("heading",{name:"Fixture A",exact:true}).count(),0);
         await devices.getByRole("heading",{name:"Fixture B",exact:true}).waitFor();
@@ -2313,6 +2322,9 @@ try {
         if(!await expert.evaluate(el=>el.open))await expert.locator("summary").click();
         await nav.getByRole("button",{name:"Geräte",exact:false}).click();
         await devices.getByText("Tuya LAN 3.5",{exact:true}).waitFor();
+        await devices.getByRole("button",{name:"Einzeltest vorbereiten: Fixture A"}).click();
+        await main.locator("#setup").waitFor();
+        await main.getByRole("button",{name:"Lichtshow starten",exact:true}).waitFor();
         assert.equal(await page.evaluate(()=>window.deviceCalls.filter(msg=>msg.payload).length),0);
       }finally{await page.close();}
     }

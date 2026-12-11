@@ -14,7 +14,9 @@ import type {Track,Timing} from "./timeline";
 import type {Plan,SpatialPath,SceneReview} from "./floorplan";
 
 type HA = { callWS<T>(message: Record<string, unknown>): Promise<T>; states?: Readonly<Record<string,unknown>> };
-type DeviceSetup={configured:boolean;configured_transport:string|null;suggested_route:string|null;shared_ha_device:boolean;ha_channel_connected?:boolean;ha_channel_retired?:boolean;capabilities:{source:string;color_modes:string[]};ha_reported_review?:{status:string;reason:string|null}};
+type HAProfileSelection={id:string;binding_sha256:string};
+type HAProfileReview={instance_id:string;document:{schema_version:1;owner_hardware_test:true;devices:{ha_registry_id:string;transport:string;binding_sha256:string;interval:number}[]};activated:false;device_io:false;hardware_qualified:false};
+type DeviceSetup={ha_candidate_digest?:string|null;configured:boolean;configured_transport:string|null;suggested_route:string|null;shared_ha_device:boolean;ha_channel_connected?:boolean;ha_channel_retired?:boolean;capabilities:{source:string;color_modes:string[]};ha_reported_review?:{status:string;reason:string|null}};
 type Light = {setup?:DeviceSetup;id: string; entity_id: string; name: string; area_id: string | null; area_name?:string|null; platform?:string; available: boolean; transport?: {kind:string;interval_seconds:number;white_kelvin?:number;ct_min_kelvin?:number;ct_max_kelvin?:number}|null; observation?: {source: "ha_cache"; status: string; power: boolean | null; color_mode: string | null; rgb: number[] | null; brightness: number | null; kelvin?:number|null;hs?:number[]|null}};
 type Enrollment = {id:string;entity_id:string|null;name:string|null;status:string;shared_ha_device:boolean;observation?:Light["observation"]|null};
 type Catalog = {native_simulation?:boolean;simulation_only?:boolean;private_reference?:boolean;schema_version: 1; entries: string[]; lights: Light[]; physical_output_enabled: boolean; enrollment?:Enrollment[]; spatial_lights?:Light[]};
@@ -115,7 +117,7 @@ function color(t: RGB | undefined): string {
 }
 class LightCadencePanel extends LitElement {
   static properties = {
-    deviceFilter:{state:true},deviceSearch:{state:true},selectionIssue:{state:true},view:{state:true},simulationOpened:{state:true},manualMode:{state:true},homeArea:{state:true},quickScene:{state:true},quickRequest:{state:true},quickDiscard:{state:true},quickRefusal:{state:true},calibrationDiscard:{state:true},
+    haBatch:{state:true},haBatchReview:{state:true},haBatchMessage:{state:true},deviceFilter:{state:true},deviceSearch:{state:true},selectionIssue:{state:true},view:{state:true},simulationOpened:{state:true},manualMode:{state:true},homeArea:{state:true},quickScene:{state:true},quickRequest:{state:true},quickDiscard:{state:true},quickRefusal:{state:true},calibrationDiscard:{state:true},
     studioDevices:{state:true},studioTemplate:{state:true},studioPrepared:{state:true},studioReview:{state:true},studioNote:{state:true},studioRating:{state:true},studioResult:{state:true},studioHistory:{state:true},studioRestore:{state:true},
     hass:{attribute:false}, catalog:{state:true}, snapshot:{state:true}, chosen:{state:true},quotaReview:{state:true},quotaMessage:{state:true},maintenanceCancelId:{state:true},
     zone:{state:true}, effect:{state:true},effectKelvin:{state:true},layers:{state:true}, tracks:{state:true},timing:{state:true},timelineLoop:{state:true},timelineAutoEnd:{state:true}, audioSource:{state:true}, selectedZone:{state:true},spatialPath:{state:true},floorplanOpen:{state:true},selectedScene:{state:true},sceneName:{state:true}, period:{state:true}, brightness:{state:true},
@@ -260,6 +262,9 @@ class LightCadencePanel extends LitElement {
   private nativeFence?:{revision:number;instance:string};
   declare hass?: HA;
   declare catalog?: Catalog;
+  declare haBatch:HAProfileSelection[];
+  declare haBatchReview?:HAProfileReview;
+  declare haBatchMessage:string;
   declare deviceFilter:string;
   declare deviceSearch:string;
   declare snapshot?: Snapshot;
@@ -358,7 +363,7 @@ class LightCadencePanel extends LitElement {
     this.selectedZone=zone?.id??"";this.loadedLibraryRevision=this.snapshot?.library?.revision??-1;
   }
   constructor() {
-    super(); this.deviceFilter="all";this.deviceSearch="";this.selectionIssue="";this.homeArea=null;this.view="all";this.simulationOpened=false;this.manualMode="rgb";this.studioDevices=[];this.studioTemplate="";this.studioNote="";this.studioRating="not_rated";this.studioRestore=false;this.localCandidateId="";this.localCandidateMessage="";this.quotaMessage="";this.reviewSource="native";this.reviewElapsed=0;this.templateSample="";this.calibrationOpen=false; this.nativeScenes=[];this.nativeSelected="";this.nativeName="";this.chosen=[]; this.zone=""; this.effect="rainbow"; this.effectKelvin=3000; this.layers=[];this.tracks=[];this.timing={};this.timelineLoop=true;this.timelineAutoEnd=false; this.audioSource=""; this.selectedZone="";this.spatialPath="";this.floorplanOpen=false;this.selectedScene="";this.sceneName=""; this.period=4;
+    super(); this.haBatch=[];this.haBatchMessage="";this.deviceFilter="all";this.deviceSearch="";this.selectionIssue="";this.homeArea=null;this.view="all";this.simulationOpened=false;this.manualMode="rgb";this.studioDevices=[];this.studioTemplate="";this.studioNote="";this.studioRating="not_rated";this.studioRestore=false;this.localCandidateId="";this.localCandidateMessage="";this.quotaMessage="";this.reviewSource="native";this.reviewElapsed=0;this.templateSample="";this.calibrationOpen=false; this.nativeScenes=[];this.nativeSelected="";this.nativeName="";this.chosen=[]; this.zone=""; this.effect="rainbow"; this.effectKelvin=3000; this.layers=[];this.tracks=[];this.timing={};this.timelineLoop=true;this.timelineAutoEnd=false; this.audioSource=""; this.selectedZone="";this.spatialPath="";this.floorplanOpen=false;this.selectedScene="";this.sceneName=""; this.period=4;
     this.brightness=1; this.stopPolicy="restore"; this.manualDevice=""; this.manualColor="#ffffff"; this.manualBrightness=50; this.manualKelvin=4000; this.busy=false; this.status="Connecting to local engine…"; this.online=false;
   }
   connectedCallback() {
@@ -1023,6 +1028,60 @@ class LightCadencePanel extends LitElement {
     if(!this.chosen.length)this.selectionIssue="";
     this.checkSelection();
   }
+  private get haBatchCurrent(){
+    const lights=this.catalog?.spatial_lights??[];
+    return this.haBatch.length>0&&this.haBatch.every(x=>lights.some(l=>l.id===x.id&&!l.setup?.configured&&l.setup?.ha_candidate_digest===x.binding_sha256&&!this.relatedLights.has(l.id)));
+  }
+  private toggleHABatch(l:Light,checked:boolean){
+    this.haBatchReview=undefined;this.haBatchMessage="";
+    this.haBatch=this.haBatch.filter(x=>x.id!==l.id);
+    if(checked&&l.setup?.ha_candidate_digest&&!l.setup.configured&&!this.relatedLights.has(l.id))
+      this.haBatch=[...this.haBatch,{id:l.id,binding_sha256:l.setup.ha_candidate_digest}];
+  }
+  private async prepareHABatch(){
+    const state=this.snapshot,entry=this.entry;
+    if(!this.primaryWorkspace||!this.hass||!entry||!state?.physical_output_enabled||!this.online||this.busy||!this.haBatchCurrent||this.pendingStart||this.pendingManual)return;
+    const selection=structuredClone(this.haBatch),epoch=++this.epoch;
+    this.refreshing=false;this.busy=true;this.haBatchReview=undefined;this.haBatchMessage="";
+    try{
+      const result=await this.hass.callWS<HAProfileReview>({type:"lightcadence/prepare_ha_batch",entry_id:entry,instance_id:state.instance_id,devices:selection});
+      if(epoch!==this.epoch)return;
+      if(result.instance_id!==state.instance_id||result.activated!==false||result.device_io!==false||result.hardware_qualified!==false||
+        result.document.schema_version!==1||result.document.owner_hardware_test!==true||result.document.devices.length!==selection.length||
+        !selection.every(x=>result.document.devices.some(r=>r.ha_registry_id===x.id&&r.binding_sha256===x.binding_sha256&&r.transport==="ha_reported_dimmer"&&r.interval===1)))throw new Error("invalid preparation");
+      this.haBatchReview=result;
+      this.haBatchMessage="Aufnahme vorbereitet – noch keine Leuchte aktiviert.";
+    }catch{if(epoch===this.epoch)this.haBatchMessage="Auswahl oder Gerätezuordnung geändert. Bitte aktualisieren und erneut auswählen.";}
+    finally{if(epoch===this.epoch)this.busy=false;}
+  }
+  private exportHABatch(){
+    const review=this.haBatchReview;
+    if(!review||!this.haBatchCurrent||!this.online||this.busy||review.instance_id!==this.snapshot?.instance_id)return;
+    const url=URL.createObjectURL(new Blob([JSON.stringify(review.document,null,2)+"\n"],{type:"application/json"}));
+    const link=document.createElement("a");link.href=url;link.download="LightCadence-HA-Aufnahmekandidat.json";link.click();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }
+  private deviceTestAllowed(l:Light){
+    const s=this.snapshot;
+    return !!s?.physical_output_enabled&&this.online&&!this.busy&&!this.pendingStart&&!this.pendingManual&&
+      !s.recovery_journal_fault&&!s.recovery_required?.some(r=>!r.binding_matches||r.device_id===l.id)&&
+      !s.maintenance_holds?.some(r=>!r.binding_matches||r.device_id===l.id)&&
+      !s.sessions.some(row=>row.phase!=="stopped"&&row.devices.includes(l.id))&&
+      !!l.setup?.configured&&!l.setup.shared_ha_device&&!this.relatedLights.has(l.id)&&
+      ["tuya_v35","chroma_v2","yeelight_tcp","ha_reported_dimmer"].includes(l.setup.configured_transport??"")&&
+      (l.setup.configured_transport!=="ha_reported_dimmer"||l.setup.ha_channel_connected===true)&&
+      this.controlLights.some(row=>row.id===l.id&&row.entity_id===l.entity_id&&row.available);
+  }
+  private prepareDeviceTest(l:Light){
+    if(!this.deviceTestAllowed(l))return;
+    // The existing editor, start and stop paths remain the only writers.
+    // This explicit selection replaces only the unsaved effect editor values.
+    this.selectedZone="";this.selectedScene="";this.spatialPath="";this.loadedLibraryRevision=-1;
+    this.setSelection([l.id]);this.zone="Einzeltest: "+l.name;
+    this.effect="static";this.effectColor=[1,1,1];this.brightness=.3;this.period=4;
+    this.stopPolicy="restore";this.audioSource="";this.templateSample="";
+    this.jump("setup");
+  }
   private renderDeviceCatalog(){
     const lights=this.catalog?.spatial_lights??this.catalog?.lights??[];
     const configured=(l:Light)=>l.setup?.configured??this.snapshot?.enrolled_devices?.includes(l.id)??false;
@@ -1045,6 +1104,7 @@ class LightCadencePanel extends LitElement {
       <p>${this.lastCatalogAt?"HA-Katalog empfangen um "+this.lastCatalogAt+". ":""}${!this.online||this.busy?"Zuletzt bekannter Stand. ":""}HA meldet Fähigkeiten und Zustand; das ist keine physische Prüfung. Eingerichtet bedeutet nicht hardwarequalifiziert. Ausgeblendete und deaktivierte Leuchten erscheinen bei Bedarf unter Systemdiagnose.</p>
       <label>Leuchten suchen <input type="search" aria-label="Leuchten suchen" .value=${this.deviceSearch} @input=${(e:Event)=>this.deviceSearch=(e.target as HTMLInputElement).value}></label>
       <label>Anzeige <select aria-label="Gerätestatus filtern" .value=${this.deviceFilter} @change=${(e:Event)=>this.deviceFilter=(e.target as HTMLSelectElement).value}><option value="all">Alle Leuchten</option><option value="configured">Eingerichtet</option><option value="missing">Noch nicht eingerichtet</option><option value="unavailable">HA meldet nicht verfügbar</option></select></label>
+      ${this.haBatch.length?html`<section aria-label="Gemeinsame Aufnahme"><h3>${this.haBatch.length} HA-Dimmer ausgewählt</h3><p>Nur Aufnahmevorbereitung, keine Aktivierung. Bereits bestehende HA-Erweiterungen werden nicht ersetzt.</p><button ?disabled=${!this.haBatchCurrent||!this.online||this.busy||!!this.pendingStart||!!this.pendingManual} @click=${()=>this.prepareHABatch()}>Auswahl gemeinsam vorbereiten</button><button ?disabled=${this.busy} @click=${()=>{this.haBatch=[];this.haBatchReview=undefined;this.haBatchMessage="";}}>Auswahl leeren</button>${this.haBatchMessage?html`<p role="status">${this.haBatchMessage}</p>`:nothing}${this.haBatchReview&&this.haBatchCurrent&&this.haBatchReview.instance_id===this.snapshot?.instance_id?html`<p>${this.haBatchReview.document.devices.length} Profile geprüft. Lokale Aktivierung ist ein separater Schritt.</p><button ?disabled=${!this.online||this.busy} @click=${()=>this.exportHABatch()}>Inaktiven Aufnahmekandidaten speichern</button>`:nothing}</section>`:nothing}
       ${!sorted.length?html`<p role="status">Keine Leuchten passen zur Auswahl.</p>`:nothing}
       ${sorted.map(group=>html`<section aria-label=${group.name}><h3>${group.name} · ${group.rows.length}</h3>
         ${group.rows.map(l=>html`<article><h4>${l.name}</h4>
@@ -1054,11 +1114,13 @@ class LightCadencePanel extends LitElement {
           <p>Gemeldete Fähigkeiten: ${l.setup?.capabilities.color_modes.map(m=>modeLabels[m]).filter(Boolean).join(" · ")||"Nicht bekannt"}</p>
           ${!configured(l)&&l.setup?.suggested_route==="ha_output"&&l.setup.ha_reported_review?html`<p>HA-Zustandsprüfung: ${l.setup.ha_reported_review.status==="reported_snapshot"?"Gemeldeter Zustand auswertbar – Ausgabeweg noch nicht aktiv":reportReasons[l.setup.ha_reported_review.reason??""]??"Nicht auswertbar"}</p>`:nothing}
           ${l.setup?.shared_ha_device?html`<p>Mehrere Lichtentitäten am selben HA-Gerät – Zuordnung vor separater Aufnahme prüfen.</p>`:nothing}
+          ${!configured(l)&&l.setup?.ha_candidate_digest&&!this.relatedLights.has(l.id)?html`<label><input type="checkbox" aria-label=${"Aufnahme auswählen: "+l.name} .checked=${this.haBatch.some(x=>x.id===l.id&&x.binding_sha256===l.setup?.ha_candidate_digest)} ?disabled=${!this.online||this.busy} @change=${(e:Event)=>this.toggleHABatch(l,(e.target as HTMLInputElement).checked)}> HA-Dimmer aufnehmen (vorbereiten)</label>`:nothing}
+          ${configured(l)&&!this.relatedLights.has(l.id)?html`<button ?disabled=${!this.deviceTestAllowed(l)} @click=${()=>this.prepareDeviceTest(l)}>Einzeltest vorbereiten: ${l.name}</button><small>Ersetzt nur den ungespeicherten Effektentwurf; Licht ändert sich erst beim Start. Beim Beenden wird Wiederherstellung gewählt.</small>`:nothing}
           <details><summary>Technische Details</summary><p>${l.entity_id} · ${l.platform??"HA-Integration unbekannt"} · ${observationLabel(l)}</p>
           <p>Fähigkeitsquelle: ${l.setup?.capabilities.source==="ha_state"?"HA-Zustandsattribute":l.setup?.capabilities.source==="ha_registry"?"HA-Geräteregister":"Nicht gemeldet"}</p></details>
         </article>`)}
       </section>`)}
-      <p>Die Übersicht ändert keine Leuchten. Eine direkte Aufnahme über diese Ansicht ist noch nicht verfügbar.</p>`;
+      <p>Die Übersicht ändert keine Leuchten. Geeignete HA-Dimmer können gemeinsam vorbereitet werden; native Profile und Aktivierung bleiben separat geprüft.</p>`;
   }
   private name(id:string) {return this.catalog?.lights.find(l=>l.id===id)?.name ?? id;}
   render() {

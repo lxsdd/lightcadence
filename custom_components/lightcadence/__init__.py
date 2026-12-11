@@ -7,7 +7,7 @@ from homeassistant.components import websocket_api
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .catalog import light_catalog, validate_preview_selection, enrollment_report, validate_floor_identity_review, device_setup_catalog
+from .catalog import light_catalog, validate_preview_selection, enrollment_report, validate_floor_identity_review, device_setup_catalog, prepare_dimmer_batch
 from .client import EngineClient, EngineError, active_clients
 from .const import DOMAIN, CONF_PORT, CONF_TOKEN, CONF_PHYSICAL, CONF_SIMULATION, CONF_HA_CHANNEL_TOKEN
 from .panel import register_panel
@@ -22,6 +22,7 @@ async def async_setup(hass, config):
     websocket_api.async_register_command(hass, ws_quota_maintenance)
     websocket_api.async_register_command(hass, ws_preview)
     websocket_api.async_register_command(hass, ws_catalog)
+    websocket_api.async_register_command(hass, ws_prepare_ha_batch)
     websocket_api.async_register_command(hass, ws_physical)
     websocket_api.async_register_command(hass, ws_simulation)
     websocket_api.async_register_command(hass, ws_ha_scenes)
@@ -378,3 +379,27 @@ async def ws_catalog(hass, connection, msg):
         "physical_output_enabled": physical,
         **({"enrollment": enrollment, "spatial_lights": spatial_lights} if enrollment is not None else {}),
     })
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({"type":"lightcadence/prepare_ha_batch",
+                                  vol.Required("entry_id"):str,
+                                  vol.Required("instance_id"):str,
+                                  vol.Required("devices"):[{"id":str,"binding_sha256":str}]})
+@websocket_api.async_response
+async def ws_prepare_ha_batch(hass,connection,msg):
+    client=active_clients(hass).get(msg["entry_id"])
+    if client is None or not client.physical or client.simulation:
+        connection.send_error(msg["id"],"invalid_request","Physical workspace unavailable")
+        return
+    try:
+        state=await client.state()
+        if (state.get("instance_id")!=msg["instance_id"] or
+                active_clients(hass).get(msg["entry_id"]) is not client):
+            raise ValueError("workspace changed")
+        document=prepare_dimmer_batch(hass,state,msg["devices"])
+    except (ValueError,EngineError):
+        connection.send_error(msg["id"],"invalid_request","Selection or workspace changed; refresh and review")
+        return
+    connection.send_result(msg["id"],{"instance_id":state["instance_id"],"document":document,
+        "activated":False,"device_io":False,"hardware_qualified":False})

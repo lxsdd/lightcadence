@@ -704,6 +704,11 @@ class PhysicalRuntime(PreviewRuntime):
         channel=getattr(self,"ha_channel",None)
         if channel is not None:
             result["ha_channel"]=channel.status()
+            # Exact existing non-secret profile rows, not reconstructed from HA
+            # cache. An additive offline candidate must retain every old row.
+            result["ha_extension_profiles"]=[{"ha_registry_id":d,"transport":"ha_reported_dimmer",
+                "binding_sha256":channel.bindings[d],"interval":self.device_transports[d]["interval_seconds"]}
+                for d in sorted(channel.bindings)]
         journal = self.physical.journal
         result.update(recovery_required=journal.snapshot() if journal is not None else [],
                       recovery_journal_fault=journal.fault if journal is not None else False,

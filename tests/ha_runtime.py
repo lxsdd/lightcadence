@@ -718,10 +718,12 @@ async def ha_service_authority_regression(hass,registry,entry_id):
                     snapshot=await engine_client.state()
                     assert snapshot["ha_channel"]=={"configured":True,"connected":False,"retired":False}
                     assert enrolled_dimmer_bindings(hass,snapshot)==(binding,)
+                    assert snapshot["ha_extension_profiles"]==[{"ha_registry_id":binding.registry_id,"transport":"ha_reported_dimmer","binding_sha256":binding.binding_sha256,"interval":profile.interval}]
                     from custom_components.lightcadence.catalog import prepare_dimmer_batch
                     selection=[{"id":binding.registry_id,"binding_sha256":binding.binding_sha256}]
                     empty={**snapshot,"enrolled_devices":["fixture-native"],"device_transports":{"fixture-native":{"kind":"chroma_v2"}}}
                     empty.pop("ha_channel")
+                    empty.pop("ha_extension_profiles")
                     proposal=prepare_dimmer_batch(hass,empty,selection)
                     assert proposal["devices"]==[{"ha_registry_id":binding.registry_id,"transport":"ha_reported_dimmer","binding_sha256":binding.binding_sha256,"interval":1.}]
                     for bad_state,bad_rows in ((snapshot,selection),(empty,selection*2),(empty,[{**selection[0],"binding_sha256":"0"*64}])):
@@ -948,6 +950,21 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             with patch("custom_components.lightcadence.catalog.er.async_get",return_value=fake_registry):
                 proposal=prepare_dimmer_batch(fake,{"physical_output_enabled":True,"enrolled_devices":[],"device_transports":{}},selection)
                 assert len(proposal["devices"])==300
+                retained={**proposal["devices"][0],"interval":2.}
+                baseline={"physical_output_enabled":True,"enrolled_devices":[retained["ha_registry_id"]],
+                          "device_transports":{retained["ha_registry_id"]:{"kind":"ha_reported_dimmer","interval_seconds":2.}},
+                          "ha_channel":{"configured":True},"ha_extension_profiles":[retained]}
+                appended=prepare_dimmer_batch(fake,baseline,selection[1:])
+                assert appended["devices"]==[retained,*proposal["devices"][1:]]
+                for bad in ({**baseline,"ha_extension_profiles":[]},
+                            {**baseline,"ha_extension_profiles":[{**retained,"binding_sha256":"0"*64}]},
+                            {**baseline,"ha_extension_profiles":[{**retained,"interval":1.}]},
+                            {**baseline,"library":{"floorplans":[{"features":[{"related_device_ids":[selection[1]["id"]]}]}]}}):
+                    try:
+                        prepare_dimmer_batch(fake,bad,selection[1:])
+                        assert False,"unsafe extension must be refused"
+                    except ValueError:
+                        pass
                 hidden=SimpleNamespace(**{**vars(fixtures[0]),"id":"hidden-sibling","hidden":True})
                 fake_registry.entities[hidden.id]=hidden
                 try:

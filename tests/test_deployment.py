@@ -410,8 +410,18 @@ class DeploymentTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(runtime.physical.journal.keys["synthetic"],keys["synthetic"])
                 old_key=runtime.physical.journal.keys["fixture-ha"]
                 self.assertEqual(runtime.ha_channel.bindings,{"fixture-ha":"a"*64})
+                self.assertEqual(runtime.state()["ha_extension_profiles"],[row])
                 self.assertFalse(runtime.ha_channel.connected)
                 self.assertTrue(any(r.resource.canonical=="/v1/ha-channel" for r in app.router.routes()))
+            finally:
+                await runtime.close()
+            added={**row,"ha_registry_id":"fixture-ha-second","binding_sha256":"c"*64,"interval":2.}
+            extension.write_text(json.dumps({**document,"devices":[row,added]}))
+            runtime=configured_runtime(env)
+            try:
+                self.assertEqual(runtime.physical.journal.keys["fixture-ha"],old_key)
+                self.assertEqual(runtime.physical.journal.keys["synthetic"],keys["synthetic"])
+                self.assertEqual(runtime.state()["ha_extension_profiles"],[row,added])
             finally:
                 await runtime.close()
             extension.write_text(json.dumps({**document,"devices":[{**row,"binding_sha256":"b"*64}]}))

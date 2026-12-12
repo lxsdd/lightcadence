@@ -2911,6 +2911,7 @@ try {
           const lamps=[row("a","Fixture A","Room One",true,null,["rgb"]),row("b","Fixture B","Room One",false,"tuya_native",["hs"]),row("c","Fixture C","Room Two",false,"ha_output",["onoff"],false),row("d","Dimmer D","Room Three",false,"ha_output",["brightness"]),row("e","Dimmer E","Room Three",false,"ha_output",["brightness"])];
           lamps[3].setup.ha_candidate_digest="d".repeat(64);lamps[4].setup.ha_candidate_digest="e".repeat(64);
           const state={schema_version:1,instance_id:"devices",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a"],sessions:[],targets:{},library:{revision:0,zones:[],scenes:[],persistent:true,fault:false}};
+          window.deviceState=state;
           lamps[0].transport={kind:"tuya_v35",interval_seconds:1};
           // HA may not report a colour mode while the known enrolled RGB
           // contract remains available. Do not invent a fresh HA observation.
@@ -2921,7 +2922,7 @@ try {
             if(msg.payload?.op==="start"){const v=msg.payload;state.sessions=[{id:"live-one",zone_id:v.zone_id,phase:"running",revision:1,generation:1,devices:v.devices,effect:v.effect}];}
             if(msg.payload?.op==="live_static"){const v=msg.payload;const row=state.sessions[0];row.revision++;row.generation++;row.effect={...row.effect,color:v.color,brightness:v.brightness};}
             if(msg.payload?.op==="stop")state.sessions=[];
-            if(msg.type==="lightcadence/prepare_ha_batch")return {instance_id:"devices",activated:false,device_io:false,hardware_qualified:false,document:{schema_version:1,owner_hardware_test:true,devices:msg.devices.map(x=>({ha_registry_id:x.id,binding_sha256:x.binding_sha256,transport:"ha_reported_dimmer",interval:1}))}};
+            if(msg.type==="lightcadence/prepare_ha_batch")return {instance_id:"devices",activated:false,device_io:false,hardware_qualified:false,document:{schema_version:1,owner_hardware_test:true,devices:[...(state.ha_extension_profiles??[]),...msg.devices.map(x=>({ha_registry_id:x.id,binding_sha256:x.binding_sha256,transport:"ha_reported_dimmer",interval:1}))]}};
             return msg.type==="lightcadence/catalog"?{schema_version:1,entries:["primary"],physical_output_enabled:true,lights:[lamps[0]],spatial_lights:lamps}:state;
           }};
           document.body.append(panel);
@@ -2943,6 +2944,16 @@ try {
         await devices.getByText("Aufnahme vorbereitet – noch keine Leuchte aktiviert.").waitFor();
         await devices.getByRole("button",{name:"Inaktiven Aufnahmekandidaten speichern"}).waitFor();
         assert.equal(await page.evaluate(()=>window.deviceCalls.filter(msg=>msg.type==="lightcadence/prepare_ha_batch")[0].devices.length),2);
+        await devices.getByRole("button",{name:"Auswahl leeren"}).click();
+        await page.evaluate(()=>{window.deviceState.ha_extension_profiles=[{ha_registry_id:"old",transport:"ha_reported_dimmer",binding_sha256:"a".repeat(64),interval:2}];});
+        await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
+        await devices.getByLabel("Aufnahme auswählen: Dimmer D").check();
+        await devices.getByRole("button",{name:"Auswahl gemeinsam vorbereiten"}).click();
+        await devices.getByText("1 neue · 1 erhaltene Profile. Lokale Aktivierung ist ein separater Schritt.",{exact:true}).waitFor();
+        await devices.getByRole("button",{name:"Inaktiven Aufnahmekandidaten speichern"}).waitFor();
+        await page.evaluate(()=>{window.deviceState.ha_extension_profiles[0].interval=3;});
+        await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
+        await devices.getByRole("button",{name:"Inaktiven Aufnahmekandidaten speichern"}).waitFor({state:"detached"});
         await devices.getByRole("button",{name:"Auswahl leeren"}).click();
         await devices.getByLabel("Gerätestatus filtern").selectOption("missing");
         assert.equal(await devices.getByRole("heading",{name:"Fixture A",exact:true}).count(),0);

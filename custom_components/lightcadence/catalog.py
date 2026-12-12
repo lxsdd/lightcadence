@@ -4,6 +4,7 @@ Do not infer physical identity, LAN credentials, or transport readiness from
 an entity registry entry. Multi-channel devices and groups need later mapping.
 """
 from math import isfinite
+import re
 
 from .ha_output import MODES, reported_setup_review
 
@@ -277,17 +278,44 @@ def dimmer_binding(hass,entry,entries, *, counts=None, modes=None):
     return HABinding(entry.id,entry.entity_id,entry.device_id,entry.platform,entry.unique_id,("brightness",))
 
 
-def prepare_dimmer_batch(hass,state,selected):
-    """Prepare a new inactive extension; never overwrite an existing extension."""
-    if (state.get("ha_channel") is not None or state.get("physical_output_enabled") is not True
-            or state.get("simulation_only") is True):
-        raise ValueError("new HA extension requires physical mode without existing extension")
+def retained_dimmer_profiles(state):
+    """Return exact engine-bound rows or refuse an incomplete baseline."""
     enrolled=state.get("enrolled_devices")
     transports=state.get("device_transports")
     if (not isinstance(enrolled,(tuple,list)) or not all(isinstance(d,str) for d in enrolled)
-            or not isinstance(transports,dict) or any(isinstance(v,dict) and
-                v.get("kind")=="ha_reported_dimmer" for v in transports.values())):
-        raise ValueError("invalid or existing HA extension")
+            or len(set(enrolled))!=len(enrolled) or not isinstance(transports,dict)):
+        raise ValueError("invalid enrollment")
+    existing={d for d in enrolled if isinstance(transports.get(d),dict)
+              and transports[d].get("kind")=="ha_reported_dimmer"}
+    channel=state.get("ha_channel")
+    rows=state.get("ha_extension_profiles",[])
+    if not isinstance(rows,list) or bool(existing)!=(channel is not None):
+        raise ValueError("incomplete HA extension baseline")
+    seen=set()
+    for row in rows:
+        if not isinstance(row,dict) or set(row)!={"ha_registry_id","transport","binding_sha256","interval"}:
+            raise ValueError("invalid retained HA row")
+        d=row["ha_registry_id"]
+        digest=row["binding_sha256"]
+        interval=row["interval"]
+        if (not isinstance(d,str) or d not in existing or d in seen
+                or row["transport"]!="ha_reported_dimmer"
+                or not isinstance(digest,str) or re.fullmatch(r"[a-f0-9]{64}",digest) is None
+                or type(interval) not in (int,float) or not isfinite(interval) or interval<1
+                or interval!=transports[d].get("interval_seconds")):
+            raise ValueError("retained HA profile mismatch")
+        seen.add(d)
+    if seen!=existing:
+        raise ValueError("incomplete retained HA profile set")
+    return [dict(row) for row in rows]
+
+
+def prepare_dimmer_batch(hass,state,selected):
+    """Prepare an inactive complete additive extension, retaining old rows."""
+    if state.get("physical_output_enabled") is not True or state.get("simulation_only") is True:
+        raise ValueError("physical workspace required")
+    rows=retained_dimmer_profiles(state)
+    enrolled=state["enrolled_devices"]
     # The actual registry, not an arbitrary participant limit, bounds a batch.
     entries=tuple(er.async_get(hass).entities.values())
     if (not isinstance(selected,list) or not selected or len(selected)>len(entries)
@@ -298,11 +326,17 @@ def prepare_dimmer_batch(hass,state,selected):
     by_id={e.id:e for e in entries}
     counts=light_device_counts(entries)
     enrolled=set(enrolled)
-    rows=[]
+    related={d for floor in state.get("library",{}).get("floorplans",[])
+             for feature in floor["features"] for d in feature.get("related_device_ids",[])}
+    # Retain exact old bindings; never silently refresh a changed digest.
+    for row in rows:
+        binding=dimmer_binding(hass,by_id.get(row["ha_registry_id"]),entries,counts=counts)
+        if binding.binding_sha256!=row["binding_sha256"]:
+            raise ValueError("existing HA binding changed")
     for choice in selected:
         identity=choice["id"]
-        if identity in enrolled:
-            raise ValueError("already enrolled")
+        if identity in enrolled or identity in related:
+            raise ValueError("already enrolled or related light")
         entry=by_id.get(identity)
         binding=dimmer_binding(hass,entry,entries,counts=counts)
         if binding.binding_sha256!=choice["binding_sha256"]:
@@ -339,7 +373,7 @@ def configured_light_controls(transport):
     return result
 
 
-def device_setup_catalog(hass, lights, enrolled, transports, *, ha_channel=None, entries=None, states=None):
+def device_setup_catalog(hass, lights, enrolled, transports, *, ha_channel=None, additive_ready=False, entries=None, states=None):
     """Classify visible HA lights using only registry and cache, not credentials.
 
     Route hints identify a supported integration family, not a compatible
@@ -365,7 +399,7 @@ def device_setup_catalog(hass, lights, enrolled, transports, *, ha_channel=None,
         kind=kind if isinstance(kind,str) and kind in _TRANSPORTS else None
         capabilities=declared_light_modes(state,entry)
         candidate=None
-        if not configured and ha_channel is None and capabilities["color_modes"]==["brightness"]:
+        if not configured and (ha_channel is None or additive_ready) and capabilities["color_modes"]==["brightness"]:
             try:
                 binding=dimmer_binding(hass,entry,entries.values(),counts=counts,modes=capabilities["color_modes"])
                 candidate=binding.binding_sha256
@@ -399,8 +433,13 @@ def physical_catalog(hass, state):
     entries={entry.id:entry for entry in er.async_get(hass).entities.values()}
     states={entry.id:hass.states.get(entry.entity_id) for entry in entries.values()
             if entry.id in enrolled or (entry.domain=="light" and not entry.hidden and not entry.disabled)}
+    try:
+        retained_dimmer_profiles(state)
+        additive_ready=True
+    except ValueError:
+        additive_ready=False
     spatial=device_setup_catalog(hass,light_catalog(hass,entries=entries.values(),states=states),
-        enrolled,transports,ha_channel=state.get("ha_channel"),entries=entries,states=states)
+        enrolled,transports,ha_channel=state.get("ha_channel"),additive_ready=additive_ready,entries=entries,states=states)
     lights=[dict(light,physical_output_enabled=True,transport=transports.get(light["id"]))
             for light in spatial if light["id"] in enrolled]
     return lights,spatial,enrollment_report(hass,enrolled,entries=entries,states=states)

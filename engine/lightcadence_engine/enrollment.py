@@ -582,10 +582,10 @@ class PhysicalSessions:
             # No await or hidden reacquisition before session publication.
             if any(self._adapters[d].terminal_failure() for d in selected if d not in off):
                 raise SessionError("acquired transport unavailable at batch admission")
-            # A static non-comparison Tuya target changes infrequently. Verify
-            # each changed positive target once on the existing socket; do not
-            # turn dynamic output or calibration adjustments into status polling.
-            if effect.kind is EffectKind.STATIC and comparison is None:
+            # Static light and explicit reference-lamp calibration targets
+            # change only through owner gestures. Verify each changed positive
+            # Tuya target once; scene A/B and dynamic output remain unchanged.
+            if effect.kind is EffectKind.STATIC and (comparison is None or reference is not None):
                 for d in acquiring:
                     adapter=self._adapters[d]
                     if adapter.profile.transport=="tuya_v35":

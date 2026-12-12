@@ -2,6 +2,7 @@
 import asyncio
 import json
 from pathlib import Path
+from dataclasses import replace
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -182,6 +183,54 @@ class TuyaTests(unittest.IsolatedAsyncioTestCase):
                 await runtime.command({"op":"stop","session_id":row["id"],"revision":row["revision"]})
                 self.assertEqual(peer.dps,original)
                 self.assertNotIn("tuya",journal.records)
+            finally:
+                await runtime.close()
+
+    async def test_reference_calibration_readback_and_unchanged_peer_evidence(self):
+        a,b=SdkPeer(),SdkPeer()
+        original_a,original_b=dict(a.dps),dict(b.dps)
+        first=binding()
+        second=replace(first,profile=replace(first.profile,device_id="other",ha_registry_id="ha-other",host="127.0.0.3"),lan_id="synthetic-other")
+        with tempfile.TemporaryDirectory() as root:
+            journal=RecoveryJournal(root,{"tuya":"binding","other":"other-binding"})
+            runtime=compose_mixed_candidate([], [first,second],enabled=True,
+                factory=lambda profile,timeout:(a if profile.profile.device_id=="tuya" else b)(profile,timeout),journal=journal)
+            try:
+                targets={"tuya":{"rgb":[255,0,0],"brightness":.5},"other":{"rgb":[255,0,0],"brightness":.5}}
+                start=await runtime.command({"op":"calibration_start","request_id":"cal","devices":["tuya","other"],"reference":"other","targets":targets})
+                row=start["sessions"][0]
+                await runtime.physical.output.drain()
+                reports=runtime.state()["tuya_static_readback"]
+                self.assertEqual(set(reports),{"tuya","other"})
+                self.assertTrue(all(v["outcome"]=="confirmed" for v in reports.values()))
+                reads_a,reads_b=len(a.status_reads),len(b.status_reads)
+                # Change only the comparison lamp; reference evidence is retained, no fresh read.
+                targets["tuya"]={"rgb":[0,0,255],"brightness":.4}
+                adjusted=await runtime.command({"op":"calibration_adjust","session_id":row["id"],"revision":row["revision"],"targets":targets})
+                row=adjusted["sessions"][0]
+                await runtime.physical.output.drain()
+                reports=runtime.state()["tuya_static_readback"]
+                self.assertEqual(len(a.status_reads),reads_a+1)
+                self.assertEqual(len(b.status_reads),reads_b)
+                self.assertEqual(reports["other"]["generation"],row["generation"])
+                self.assertLess(reports["other"]["readback_generation"],row["generation"])
+                self.assertEqual(reports["tuya"]["outcome"],"confirmed")
+                # ACK without applied colour must fail the current point; retain recovery.
+                a.apply=False
+                targets["tuya"]={"rgb":[0,255,0],"brightness":.6}
+                adjusted=await runtime.command({"op":"calibration_adjust","session_id":row["id"],"revision":row["revision"],"targets":targets})
+                row=adjusted["sessions"][0]
+                await runtime.physical.output.drain()
+                self.assertEqual(runtime.state()["tuya_static_readback"]["tuya"]["outcome"],"unconfirmed")
+                self.assertEqual(runtime.state()["transport_status"]["tuya"]["outcome"],"transport_error")
+                self.assertIn("tuya",journal.records)
+                writes=len(a.writes)
+                runtime.tick();await runtime.physical.output.drain()
+                self.assertEqual(len(a.writes),writes)
+                a.apply=True
+                await runtime.command({"op":"stop","session_id":row["id"],"revision":row["revision"]})
+                self.assertEqual(a.dps,original_a);self.assertEqual(b.dps,original_b)
+                self.assertFalse(journal.records)
             finally:
                 await runtime.close()
 

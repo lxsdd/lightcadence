@@ -2677,9 +2677,9 @@ try {
         document.querySelector("lightcadence-panel")?.remove();
         const p=document.createElement("lightcadence-ha-panel");
         const lamps=[{id:"a",name:"Referenz",entity_id:"light.a",available:true,transport:{kind:"yeelight_tcp",ct_min_kelvin:2700,ct_max_kelvin:6500}},
-          {id:"b",name:"Tresen",entity_id:"light.b",available:true,transport:{kind:"tuya_v35"}}].map(l=>({...l,area_id:"living",area_name:"Wohnzimmer"}));
+          {id:"b",name:"Tresen",entity_id:"light.b",available:true,transport:{kind:"tuya_v35"}}].map(l=>({...l,area_id:"living",area_name:"Wohnzimmer",setup:{configured:true,configured_transport:l.transport.kind,shared_ha_device:false,capabilities:{source:"ha_state",color_modes:["rgb"]}}}));
         const s={schema_version:1,instance_id:"calibration-one",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,
-          enrolled_devices:["a","b"],sessions:[],targets:{},transport_status:{},calibration_bindings:{a:{model:"synthetic",firmware:"1",transport:"yeelight_tcp"},b:{model:"synthetic",firmware:"1",transport:"tuya_v35"}},
+          enrolled_devices:["a","b"],sessions:[],targets:{},transport_status:{},tuya_static_readback:{},calibration_bindings:{a:{model:"synthetic",firmware:"1",transport:"yeelight_tcp"},b:{model:"synthetic",firmware:"1",transport:"tuya_v35"}},
           library:{revision:1,zones:[],scenes:[],calibrations:[],calibration_drafts:[],persistent:true,fault:false}};
         const f=window.calibrationPending={calls:[],state:s,mode:"lost"};
         const linear=v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;};
@@ -2699,13 +2699,15 @@ try {
       });
       const main=page.locator("lightcadence-ha-panel"),nav=main.getByRole("navigation",{name:"Funktionsbereiche"});
       await main.getByText("Verbunden",{exact:true}).waitFor();
-      await nav.getByText("Weitere Werkzeuge",{exact:true}).click();
-      await nav.getByRole("button",{name:"Kalibrierung",exact:false}).click();
+      await nav.getByRole("button",{name:"Geräte verwalten",exact:true}).click();
+      await main.getByRole("button",{name:"Farbe und Helligkeit abgleichen: Tresen",exact:true}).click();
       const cal=main.locator("lightcadence-calibration");
+      await cal.getByRole("button",{name:"Als Vergleichsleuchte übernehmen",exact:true}).click();
+      assert.equal(await cal.getByLabel("Vergleichsleuchte",{exact:true}).inputValue(),"b");
       await cal.getByLabel("Weißlichtvergleich (Kelvin)",{exact:true}).check();
       await cal.getByLabel("Referenzleuchte",{exact:true}).selectOption("a");
-      await cal.getByLabel("Vergleichsleuchte",{exact:true}).selectOption("b");
-      await cal.getByRole("button",{name:"Weißlicht 2700 K",exact:true}).click();
+      await cal.getByRole("button",{name:"Weißlicht: Warmweiß (1)",exact:true}).click();
+      await cal.getByRole("button",{name:"Referenz: Warmweiß",exact:true}).click();
       await cal.getByText("Vergleich · Tresen",{exact:true}).waitFor();
       await cal.getByText("RGB-Weißlichtabgleich",{exact:true}).waitFor();
       await cal.getByRole("button",{name:"+ 5 %",exact:true}).click();
@@ -2727,7 +2729,12 @@ try {
       await page.evaluate(()=>window.calibrationPending.mode="confirmed");
       await pending.getByRole("button",{name:"Gleiche Vergleichsanfrage prüfen"}).click();
       await pending.waitFor({state:"detached"});
+      await cal.getByText("Tresen: Native Rücklesung ausstehend. Keine optische Bestätigung.",{exact:true}).waitFor();
+      assert.equal(await cal.getByRole("button",{name:"Weißlichtpunkt festhalten"}).isDisabled(),true);
+      await page.evaluate(()=>window.calibrationPending.state.tuya_static_readback={b:{session_id:"compare",generation:1,outcome:"confirmed"}});
+      await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
       await cal.getByText("Ausgabe gesendet – beide Leuchten visuell prüfen, erst dann Messpunkt festhalten.",{exact:true}).waitFor();
+      assert.equal(await cal.getByRole("button",{name:"Weißlichtpunkt festhalten"}).isDisabled(),false);
       const calls=await page.evaluate(()=>window.calibrationPending.calls);
       assert.equal(calls.length,3);assert.deepEqual(calls[0],calls[1]);assert.deepEqual(calls[1],calls[2]);
       assert.deepEqual(calls[0].targets,{a:{kelvin:2700,brightness:.5},b:{rgb:[255,192,144],brightness:.55}});

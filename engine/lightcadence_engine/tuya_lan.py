@@ -304,6 +304,16 @@ class TuyaOutput:
         values = (_commands(b, state) if int(state.native_hsv[8:], 16)
                   else {str(b.power_dp): False})
         if values == self.last:
+            # A reference-only adjustment can change the session generation
+            # without changing this quantized device target. Preserve the
+            # original readback evidence, explicitly not a new native read.
+            report=self.static_readback
+            if (report is not None and report["outcome"]=="confirmed"
+                    and report["session_id"]==frame.session_id
+                    and report["generation"]!=frame.generation):
+                self.static_readback={**report,
+                    "readback_generation":report.get("readback_generation",report["generation"]),
+                    "generation":frame.generation}
             return False
         verify=self.verify_static and int(state.native_hsv[8:],16)>0
         self.static_readback=None

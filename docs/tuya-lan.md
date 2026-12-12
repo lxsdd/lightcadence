@@ -126,3 +126,5 @@ proof of exclusive control against external Tuya clients. The synthetic
 SDK regression covers matching readback, successful ACK without changed
 state, no repeat/reconnect after uncertainty, journal retention and
 restore, and unchanged dynamic status-read count.
+
+The static verification path also covers explicit two-lamp reference calibration (not scene A/B or dynamic effects). Changed positive quantized targets are read once. An unchanged target in a new comparison generation carries its prior confirmed readback generation, with no extra status call, and is labelled as previously confirmed. The calibration UI gates anchor recording on this evidence for Tuya, while still requiring visual judgment. Failure leaves the existing recovery path intact. Actual Tresen acceptance remains separate.

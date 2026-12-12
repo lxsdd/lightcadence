@@ -6,6 +6,7 @@ import "./timeline";
 import "./calibration";
 import "./scene-drafts";
 import "./local-audio";
+import {whiteTone,whiteTones} from "./white-light";
 import type {DraftValue,DraftRow,DraftReview,DraftSeed,DraftSource,SceneDraftCommand,LightCadenceSceneDrafts} from "./scene-drafts";
 import type {CalibrationCommand, CalibrationRow, CalibrationDraft, Projection, Coverage, CalibrationSelection} from "./calibration";
 import {validCalibrationGoal} from "./calibration";
@@ -57,7 +58,7 @@ type TestHistory={persistent:boolean;invalid_count:number;results:{id:string;req
 type TrialTemplate={id:string;fps:number;brightness:number;duration_seconds:number;curve:string};
 type AdmissionRow={device_id:string;phase:string;reason:string;power?:boolean;mode?:string};
 type TrialPreparation={template:string;request:Start;library_revision:number;device_io:false};
-type Snapshot = {tuya_static_readback?:Record<string,{session_id:string;generation:number;sequence:number;outcome:"confirmed"|"unconfirmed";expected_hsv:string;reported_hsv:string|null;reported_power:boolean|null}>;published_scene_id?:string;trial_result?:TrialResult;test_history?:TestHistory;trial_templates?:TrialTemplate[];trial_preparation?:TrialPreparation;admission_review?:{devices:AdmissionRow[];state_read_only:true;hardware_qualified:false};trial_frame_rates?:Record<string,number>;trial_evidence?:Record<string,{positions:Record<string,number>;stop_reason:string|null;active_seconds:number|null}>;maintenance_holds?:MaintenanceHold[];maintenance_supported_devices?:string[];quota_monitor?:QuotaMonitor;simulation_only?:boolean;effect_template_review?:EffectTemplateReview;prepared_scene_draft?:DraftValue;scene_draft_review?:DraftReview;communication_budgets?:Record<string,CommunicationBudget>;saved_scene_review?:SavedReview;calibration_coverage?:Coverage;transport_metrics?:Record<string,TransportMetrics>;transport_status?:Record<string,{session_id:string;generation:number;outcome:string;sequence?:number|null}>;calibration_projection?:Projection;calibration_bindings?:Record<string,{model:string;firmware:string;transport:string}>;library?:Library;audio_sources?:AudioSource[];recovery_required?:Recovery[]; recovery_journal_fault?:boolean; schema_version: 1; instance_id: string; output_mode: "preview" | "physical_candidate" | "simulation"; physical_output_enabled: boolean; hardware_qualified?: boolean; enrolled_devices?: string[]; manual_result?: "confirmed" | "unconfirmed"; sessions: Session[]; targets: Record<string, {target: RGB}>};
+type Snapshot = {tuya_static_readback?:Record<string,{session_id:string;generation:number;readback_generation?:number;sequence:number;outcome:"confirmed"|"unconfirmed";expected_hsv:string;reported_hsv:string|null;reported_power:boolean|null}>;published_scene_id?:string;trial_result?:TrialResult;test_history?:TestHistory;trial_templates?:TrialTemplate[];trial_preparation?:TrialPreparation;admission_review?:{devices:AdmissionRow[];state_read_only:true;hardware_qualified:false};trial_frame_rates?:Record<string,number>;trial_evidence?:Record<string,{positions:Record<string,number>;stop_reason:string|null;active_seconds:number|null}>;maintenance_holds?:MaintenanceHold[];maintenance_supported_devices?:string[];quota_monitor?:QuotaMonitor;simulation_only?:boolean;effect_template_review?:EffectTemplateReview;prepared_scene_draft?:DraftValue;scene_draft_review?:DraftReview;communication_budgets?:Record<string,CommunicationBudget>;saved_scene_review?:SavedReview;calibration_coverage?:Coverage;transport_metrics?:Record<string,TransportMetrics>;transport_status?:Record<string,{session_id:string;generation:number;outcome:string;sequence?:number|null}>;calibration_projection?:Projection;calibration_bindings?:Record<string,{model:string;firmware:string;transport:string}>;library?:Library;audio_sources?:AudioSource[];recovery_required?:Recovery[]; recovery_journal_fault?:boolean; schema_version: 1; instance_id: string; output_mode: "preview" | "physical_candidate" | "simulation"; physical_output_enabled: boolean; hardware_qualified?: boolean; enrolled_devices?: string[]; manual_result?: "confirmed" | "unconfirmed"; sessions: Session[]; targets: Record<string, {target: RGB}>};
 type StopPolicy = "restore" | "hold" | "off";
 type Start = {trial_fps?:number;stop_policy?: StopPolicy; instance_id?: string; op: "start"; request_id: string; zone_id: string; devices: string[]; positions?:Record<string,number>; effect: Timing & {kind: string; period_seconds: number; brightness: number; color?:number[];width?:number;kelvin?:number;audio_source?:string;layers?:Layer[];tracks?:Track[];loop?:boolean;auto_end?:boolean}};
 type CalibrationStartRequest=Extract<CalibrationCommand,{op:"calibration_start"}>&{trial_fps?:never};
@@ -1120,10 +1121,10 @@ class LightCadencePanel extends LitElement {
   }
   // Approximate screen swatches; the native lamp determines emitted colour.
   private whiteTone(k:number){
-    return k<2400?"Kerzenlicht":k<3300?"Warmweiß":k<4500?"Neutralweiß":k<5700?"Tageslicht":"Kühlweiß";
+    return whiteTone(k);
   }
   private renderWhiteChoice(k:number,min:number,max:number,disabled:boolean,apply:(k:number)=>void,prefix="",rangeLabel="Weißlichtregler",continuous=false){
-    const tones=[{name:"Kerzenlicht",k:2000,hex:"#ffb35a"},{name:"Warmweiß",k:2700,hex:"#ffd19a"},{name:"Neutralweiß",k:4000,hex:"#fff0d9"},{name:"Tageslicht",k:5000,hex:"#f6f7ff"},{name:"Kühlweiß",k:6500,hex:"#d5e5ff"}].filter(t=>t.k>=min&&t.k<=max);
+    const tones=whiteTones.filter(t=>t.k>=min&&t.k<=max);
     if(!Number.isFinite(min)||!Number.isFinite(max)||min>=max)return nothing;
     return html`<div class="white-choice" role="group" aria-label=${prefix+"Weißlichtfarben"}>
       <div class="white-swatches">${tones.map(t=>html`<button aria-label=${prefix+t.name} aria-pressed=${String(k===t.k)} ?disabled=${disabled} @click=${()=>apply(t.k)}><span aria-hidden="true" style=${"background:"+t.hex}></span>${t.name}</button>`)}</div>
@@ -1629,6 +1630,18 @@ class LightCadencePanel extends LitElement {
       (l.setup.configured_transport!=="ha_reported_dimmer"||l.setup.ha_channel_connected===true)&&
       this.controlLights.some(row=>row.id===l.id&&row.entity_id===l.entity_id&&row.available);
   }
+  private deviceCalibrationAllowed(l:Light){
+    return this.deviceTestAllowed(l)&&!!this.snapshot?.library?.calibrations&&
+      !!this.snapshot?.calibration_bindings?.[l.id]&&!this.snapshot?.library?.fault&&
+      l.setup?.configured_transport!=="ha_reported_dimmer"&&
+      this.controlLights.find(row=>row.id===l.id)?.transport?.white_kelvin===undefined;
+  }
+  private prepareDeviceCalibration(l:Light){
+    const s=this.snapshot;
+    if(!s?.library||!this.deviceCalibrationAllowed(l))return;
+    this.floorSelection={device:l.id,entity:l.entity_id,instance:s.instance_id,revision:s.library.revision,from:"devices"};
+    this.calibrationOpen=true;this.jump("calibration-title");
+  }
   private prepareDeviceTest(l:Light){
     if(!this.deviceTestAllowed(l))return;
     // The existing editor, start and stop paths remain the only writers.
@@ -1642,7 +1655,7 @@ class LightCadencePanel extends LitElement {
   private staticTuyaReport(s:Session,id:string){
     const row=this.snapshot?.tuya_static_readback?.[id];
     if(!row||row.session_id!==s.id||row.generation!==s.generation)return nothing;
-    return html`<small role="status"> · ${!this.online?"Zuletzt gemeldet: ":""}${row.outcome==="confirmed"?"Farbe und Helligkeit nativ zurückgelesen (keine optische Bestätigung)":"Farb-/Helligkeitsrücklesung nicht bestätigt – Beenden und Wiederherstellung prüfen"}</small>`;
+    return html`<small role="status"> · ${!this.online?"Zuletzt gemeldet: ":""}${row.outcome==="confirmed"?(row.readback_generation===undefined?"Farbe und Helligkeit nativ zurückgelesen (keine optische Bestätigung)":"Unverändertes Ziel – zuletzt nativ zurückgelesen (keine neue Messung)"):"Farb-/Helligkeitsrücklesung nicht bestätigt – Beenden und Wiederherstellung prüfen"}</small>`;
   }
   private renderDeviceCatalog(){
     const lights=this.catalog?.spatial_lights??this.catalog?.lights??[];
@@ -1677,7 +1690,7 @@ class LightCadencePanel extends LitElement {
           ${!configured(l)&&l.setup?.suggested_route==="ha_output"&&l.setup.ha_reported_review?html`<p>HA-Zustandsprüfung: ${l.setup.ha_reported_review.status==="reported_snapshot"?"Gemeldeter Zustand auswertbar – Ausgabeweg noch nicht aktiv":reportReasons[l.setup.ha_reported_review.reason??""]??"Nicht auswertbar"}</p>`:nothing}
           ${l.setup?.shared_ha_device?html`<p>Mehrere Lichtentitäten am selben HA-Gerät – Zuordnung vor separater Aufnahme prüfen.</p>`:nothing}
           ${!configured(l)&&l.setup?.ha_candidate_digest&&!this.relatedLights.has(l.id)?html`<label><input type="checkbox" aria-label=${"Aufnahme auswählen: "+l.name} .checked=${this.haBatch.some(x=>x.id===l.id&&x.binding_sha256===l.setup?.ha_candidate_digest)} ?disabled=${!this.online||this.busy} @change=${(e:Event)=>this.toggleHABatch(l,(e.target as HTMLInputElement).checked)}> HA-Dimmer aufnehmen (vorbereiten)</label>`:nothing}
-          ${configured(l)&&!this.relatedLights.has(l.id)?html`<button ?disabled=${!this.deviceTestAllowed(l)} @click=${()=>this.prepareDeviceTest(l)}>Einzeltest vorbereiten: ${l.name}</button><small>Ersetzt nur den ungespeicherten Effektentwurf; Licht ändert sich erst beim Start. Beim Beenden wird Wiederherstellung gewählt.</small>`:nothing}
+          ${configured(l)&&!this.relatedLights.has(l.id)?html`<button ?disabled=${!this.deviceTestAllowed(l)} @click=${()=>this.prepareDeviceTest(l)}>Einzeltest vorbereiten: ${l.name}</button><small>Ersetzt nur den ungespeicherten Effektentwurf; Licht ändert sich erst beim Start. Beim Beenden wird Wiederherstellung gewählt.</small>${this.snapshot?.calibration_bindings?.[l.id]?html`<button ?disabled=${!this.deviceCalibrationAllowed(l)} @click=${()=>this.prepareDeviceCalibration(l)}>Farbe und Helligkeit abgleichen: ${l.name}</button>`:nothing}`:nothing}
           <details><summary>Technische Details</summary><p>${l.entity_id} · ${l.platform??"HA-Integration unbekannt"} · ${observationLabel(l)}</p>
           <p>Fähigkeitsquelle: ${l.setup?.capabilities.source==="ha_state"?"HA-Zustandsattribute":l.setup?.capabilities.source==="ha_registry"?"HA-Geräteregister":"Nicht gemeldet"}</p></details>
         </article>`)}

@@ -480,3 +480,7 @@ binding is local editor/checkpoint provenance, not retroactive proof of older
 active profiles. No native mode expansion, new light commands, inferred
 Tuya parameters, calibration measurements, or scene writes. Actual UI visual
 acceptance and optical calibration remain separate.
+
+## Practical native device calibration
+
+In the primary device management view an enrolled, independent supported lamp can be staged directly as the comparison lamp. The same saved revision, engine identity and HA entity binding fence apply. Staging and selecting named approximate white tones do not send commands. Existing measurement anchors must be explicitly preserved or cleared before changing the comparison lamp. Native white reference/adjustment uses the shared palette and capability-bounded gradient; exact Kelvin remains in advanced details. RGB-only counterpart colours are still chosen visually, never guessed. For explicitly started reference-lamp calibration, changed positive Tuya targets now use one separate exact native status read after command submission on the existing socket. The editor only enables recording when the current target has been natively confirmed on Tuya; unchanged quantized targets carry prior readback generation, not a new measurement. Other transport submission states are not upgraded to optical confirmation. A mismatch fences further transport output and retains restoration. No background scan, dynamic-effect polling or additional device ownership path.

@@ -616,6 +616,52 @@ try {
     await page.close();
   });
 
+  await test("primary overview opens native scene review directly without activation",async()=>{
+    for(const viewport of [{width:1280,height:850},{width:390,height:844}]){
+      const page=await browser.newPage({viewport});
+      const errors=[];page.on("pageerror",e=>errors.push(e.message));
+      await page.goto(origin);
+      await page.evaluate(async()=>{
+        await customElements.whenDefined("lightcadence-ha-panel");
+        document.querySelector("lightcadence-panel")?.remove();
+        const el=document.createElement("lightcadence-ha-panel");
+        const state={schema_version:1,instance_id:"native-primary",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a"],sessions:[],targets:{},library:{revision:1,zones:[],scenes:[],persistent:true,fault:false}};
+        const ctx=window.nativePrimary={calls:[],state};
+        const lamp={id:"a",name:"Reference A",entity_id:"light.a",available:true,transport:{kind:"chroma_v2",interval_seconds:.1}};
+        el.hass={callWS:async msg=>{
+          if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["primary"],physical_output_enabled:true,lights:[lamp]};
+          if(msg.type==="lightcadence/ha_scenes"){ctx.calls.push(structuredClone(msg));return [{id:"native-a",name:"Reference scene",entity_id:"scene.reference",native:true},{id:"external",name:"External",entity_id:"scene.external",native:false}];}
+          if(msg.type==="lightcadence/ha_scene_inspect"){ctx.calls.push(structuredClone(msg));return {scene_id:"native-a",entity_id:"scene.reference",name:"Reference scene",fingerprint:"reference",importable:true,targets:[{device_id:"a",entity_id:"light.a",rgb:[32,64,128],brightness:100}],problems:[]};}
+          if(msg.type==="lightcadence/ha_scene_import"){ctx.calls.push(structuredClone(msg));state.library.revision++;return structuredClone(state);}
+          if(msg.payload)ctx.calls.push(structuredClone(msg));
+          return structuredClone(state);
+        }};
+        document.body.append(el);
+      });
+      const main=page.locator("lightcadence-ha-panel");
+      await main.getByText("Verbunden",{exact:true}).waitFor();
+      const nav=main.getByRole("navigation",{name:"Funktionsbereiche"});
+      assert.equal(await nav.getByRole("button",{name:"Musik",exact:true}).isVisible(),true);
+      assert.equal(await nav.getByRole("button",{name:"Kalibrierung",exact:true}).isVisible(),true);
+      await main.getByRole("button",{name:"HA-Szenen anzeigen",exact:true}).click();
+      const review=main.locator("#native-ha-scenes");
+      await review.getByLabel("Home-Assistant-Szene",{exact:true}).locator('option[value="native-a"]').waitFor({state:"attached"});
+      assert.equal(await review.isVisible(),true);
+      assert.equal(await review.locator('option[value="external"]').isDisabled(),true);
+      assert.deepEqual(await page.evaluate(()=>window.nativePrimary.calls.map(x=>x.type)),["lightcadence/ha_scenes"]);
+      await review.getByLabel("Home-Assistant-Szene",{exact:true}).selectOption("native-a");
+      await review.getByRole("button",{name:"Gespeicherte Lichtwerte prüfen",exact:true}).click();
+      await review.getByText("Alle Ziele unterstützt",{exact:true}).waitFor();
+      assert.deepEqual(await page.evaluate(()=>window.nativePrimary.calls.map(x=>x.type)),["lightcadence/ha_scenes","lightcadence/ha_scene_inspect"]);
+      await review.getByLabel("Name der neuen Lichtstimmung",{exact:true}).fill("Independent copy");
+      await review.getByRole("button",{name:"Als Lichtstimmung übernehmen",exact:true}).click();
+      await page.waitForFunction(()=>window.nativePrimary.calls.length===3);
+      assert.deepEqual(await page.evaluate(()=>window.nativePrimary.calls[2]),{type:"lightcadence/ha_scene_import",entry_id:"primary",scene_id:"native-a",fingerprint:"reference",name:"Independent copy",revision:1,instance_id:"native-primary"});
+      assert.deepEqual(errors,[]);
+      await page.close();
+    }
+  });
+
   await test("full native scene review preserves off and blocks partial export",async()=>{
     const page=await browser.newPage({viewport:{width:390,height:844}});
     await page.goto(origin);

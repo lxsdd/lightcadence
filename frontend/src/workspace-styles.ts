@@ -93,6 +93,9 @@ export const workspaceStyles=css`
   .home-dimmer output{font-variant-numeric:tabular-nums}
   .lights-heading span{color:var(--secondary-text-color,#aab2bf);font-size:.875rem}
   .light-card,.scene-card{background:var(--card-background-color,#202735)}
+  .home-scene-actions{display:flex;flex-wrap:wrap;gap:8px;margin-block-start:12px}
+  #native-ha-scenes{margin-block:12px;padding:12px;border:1px solid var(--divider-color,#888);border-radius:12px}
+  #native-ha-scenes>summary{cursor:pointer;font-weight:600;min-block-size:32px}
   .home-unconfigured-heading{grid-column:1/-1;margin:8px 0 0!important;font-size:1rem}
   .light-card[data-enrolled="false"]{background:transparent;gap:4px;padding-block:9px;border-style:dashed}
   .home-mode-choices{inline-size:100%;margin:0;box-sizing:border-box}

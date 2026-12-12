@@ -1457,7 +1457,9 @@ class LightCadencePanel extends LitElement {
   }
   private homeSwitch(id:string,entity:string,instance:string,off:boolean){
     const l=this.controlLights.find(row=>row.id===id);
-    if(!l||l.entity_id!==entity||this.snapshot?.instance_id!==instance||!this.homeManualAvailable(l)||this.homePower(l)!==off)return;
+    if(!l||l.entity_id!==entity||this.snapshot?.instance_id!==instance||!this.homeManualAvailable(l))return;
+    const power=this.homePower(l);
+    if(power!==undefined&&power!==off)return;
     const same=this.manualDevice===id&&this.manualSelectionMatches&&this.manualObservation===this.manualObservationKey;
     // Keep a previously read-back target for switching back on; never guess one silently.
     if(!same)this.selectManual(id);
@@ -1587,7 +1589,7 @@ class LightCadencePanel extends LitElement {
       ${physical&&enrolled.has(l.id)?this.renderHomeModeChoices(l):nothing}
       ${physical&&enrolled.has(l.id)&&l.transport?.kind==="ha_reported_dimmer"?html`<small>HA-Dimmer: derzeit gemeinsam dimmbar, Einzelsteuerung noch nicht unterstützt.</small>`:nothing}
       ${physical&&enrolled.has(l.id)?html`<div class="home-light-actions"><button ?disabled=${locked||!ready.has(l.id)||l.transport?.kind==="ha_reported_dimmer"} @click=${()=>{this.selectManual(l.id);this.jump("manual");}}>Licht einstellen</button>
-      ${power!==undefined&&l.transport?.kind!=="ha_reported_dimmer"?html`<button aria-label=${(power?"Ausschalten: ":"Einschalten: ")+l.name} ?disabled=${!this.homeManualAvailable(l)} @click=${()=>this.homeSwitch(l.id,l.entity_id,instance,power===true)}>${power?"Aus":"Ein"}</button>`:nothing}</div>`:html`<small>${physical?"Noch nicht in LightCadence aufgenommen":"Keine physische Ausgabe"}</small><button @click=${()=>{this.deviceSearch=l.name;this.deviceFilter="all";this.jump("devices");}}>Geräteübersicht</button>`}</article>`;})}</div>`:this.homeArea!==null?html`<p>Keine Leuchten in dieser Auswahl.</p>`:nothing}
+      ${l.transport&&l.transport.kind!=="ha_reported_dimmer"?html`${power!==true?html`<button aria-label=${"Einschalten: "+l.name} ?disabled=${!this.homeManualAvailable(l)} @click=${()=>this.homeSwitch(l.id,l.entity_id,instance,false)}>Ein</button>`:nothing}${power!==false?html`<button aria-label=${"Ausschalten: "+l.name} ?disabled=${!this.homeManualAvailable(l)} @click=${()=>this.homeSwitch(l.id,l.entity_id,instance,true)}>Aus</button>`:nothing}`:nothing}</div>`:html`<small>${physical?"Noch nicht in LightCadence aufgenommen":"Keine physische Ausgabe"}</small><button @click=${()=>{this.deviceSearch=l.name;this.deviceFilter="all";this.jump("devices");}}>Geräteübersicht</button>`}</article>`;})}</div>`:this.homeArea!==null?html`<p>Keine Leuchten in dieser Auswahl.</p>`:nothing}
       <div class="home-heading"><h3 id="home-scenes" tabindex="-1">Lichtstimmungen</h3><button @click=${()=>this.jump("library")}>Lichtstimmung gestalten</button></div>
       ${lib?.scenes.length?html`<div class="room-grid">${lib.scenes.map(s=>{
         const zone=lib.zones.find(z=>z.id===s.zone_id),available=!!zone&&zone.devices.length>0&&zone.devices.every(d=>ready.has(d)),instance=this.snapshot?.instance_id??"",revision=lib.revision;

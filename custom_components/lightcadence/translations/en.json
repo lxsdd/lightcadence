@@ -1,0 +1,46 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to LightCadence",
+        "description": "Configure one primary engine (preview or separately authorized physical candidate) and optionally one isolated simulation on a different local port. Choose exactly one explicit mode, or neither for primary preview.",
+        "data": {
+          "port": "Local engine port",
+          "token": "Local engine token",
+          "physical_candidate": "Enable physical candidate (unqualified hardware test)",
+          "simulation": "Enable isolated native simulation (no real lamp output)"
+        }
+      }
+    },
+    "error": {
+      "invalid_config": "Invalid port, token or mutually exclusive mode",
+      "invalid_auth": "Authentication failed",
+      "cannot_connect": "Cannot connect to the compatible local engine",
+      "duplicate_port": "The local port is already used by another LightCadence workspace"
+    },
+    "abort": {
+      "already_configured": "This LightCadence workspace is already configured"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "LightCadence options",
+        "description": "Select saved non-audio scenes to expose as HA switches. Removing a switch never stops a show. Configure Google Home exposure separately. An explicitly configured HA dimmer extension can also be connected here. Leave the channel token blank to keep it. Disable the channel to remove the token.",
+        "data": {
+          "scene_switches": "Saved scenes",
+          "ha_channel_enabled": "Connect configured HA dimmers",
+          "ha_channel_token": "Separate local HA channel token"
+        }
+      }
+    },
+    "error": {
+      "invalid_scene_selection": "Select available saved scenes",
+      "invalid_ha_channel_token": "Enter the distinct local HA channel token"
+    },
+    "abort": {
+      "preview_only": "Show switches require the explicitly enabled physical candidate",
+      "engine_unavailable": "Local engine unavailable"
+    }
+  }
+}

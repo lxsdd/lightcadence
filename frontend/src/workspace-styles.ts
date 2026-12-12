@@ -92,7 +92,14 @@ export const workspaceStyles=css`
   .white-expert{margin-block:8px}
   .home-dimmer output{font-variant-numeric:tabular-nums}
   .lights-heading span{color:var(--secondary-text-color,#aab2bf);font-size:.875rem}
-  .light-card,.scene-card{background:var(--secondary-background-color,#303948)}
+  .light-card,.scene-card{background:var(--card-background-color,#202735)}
+  .home-unconfigured-heading{grid-column:1/-1;margin:8px 0 0!important;font-size:1rem}
+  .light-card[data-enrolled="false"]{background:transparent;gap:4px;padding-block:9px;border-style:dashed}
+  .home-mode-choices{inline-size:100%;margin:0;box-sizing:border-box}
+  .home-mode-choices summary{cursor:pointer;font-weight:600;min-block-size:32px;align-content:center;color:var(--primary-color,#237db8)}
+  .home-mode-swatches{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;margin-block:6px}
+  .home-mode-swatches button{display:flex;align-items:center;gap:5px;min-inline-size:0;min-block-size:44px;padding:4px;overflow-wrap:anywhere;font-size:.8rem;margin:0}
+  .home-mode-swatches button span{inline-size:14px;block-size:14px;flex:none;border-radius:50%;border:1px solid var(--divider-color,#888)}
   .light-card button,.scene-card button{margin-block-start:auto;inline-size:100%}
   .home-group{display:grid;gap:8px;margin-block:12px;padding:12px;border:1px solid var(--divider-color,#888);border-radius:12px}
   .home-group h3{margin:0}

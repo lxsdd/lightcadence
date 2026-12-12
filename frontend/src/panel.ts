@@ -1389,6 +1389,47 @@ class LightCadencePanel extends LitElement {
     this.manualMode=target.mode;this.manualColor=color;this.manualKelvin=kelvin;this.manualBrightness=brightness;
     this.directManual(change.color!==undefined?"rgb":change.kelvin!==undefined?"ct":"brightness");
   }
+  // Capabilities determine which choices are offered. Cached state is only
+  // a starting value, never a prerequisite for an explicit new colour.
+  private homeChoiceBrightness(l:Light){
+    const target=this.homeDisplayTarget(l);
+    if(target)return target.brightness;
+    if(this.manualDevice===l.id&&this.manualSelectionMatches&&this.manualObservation===this.manualObservationKey&&this.manualKnownTarget)
+      return this.manualKnownTarget.brightness;
+    const o=this.controlLights.find(row=>row.id===l.id&&row.entity_id===l.entity_id)?.observation;
+    return o?.source==="ha_cache"&&o.brightness!=null&&Number.isInteger(o.brightness)&&o.brightness>=1&&o.brightness<=255?Math.max(1,Math.round(o.brightness*100/255)):50;
+  }
+  private homeChoose(id:string,entity:string,instance:string,observation:string,brightness:number,choice:{color:string}|{kelvin:number}){
+    const l=this.controlLights.find(row=>row.id===id&&row.entity_id===entity),tr=l?.transport;
+    if(!l||!tr||tr.kind==="ha_reported_dimmer"||this.view!=="home"||this.snapshot?.instance_id!==instance||!this.homeManualAvailable(l))return;
+    if(JSON.stringify(l.observation??null)!==observation||this.homeChoiceBrightness(l)!==brightness){
+      this.status="Lichtzustand hat sich geändert. Bitte erneut einstellen.";this.requestUpdate();return;
+    }
+    if("color" in choice){
+      if(tr.white_kelvin!==undefined||!/^#[0-9a-f]{6}$/i.test(choice.color)||choice.color.toLowerCase()==="#000000")return;
+    }else if(!Number.isInteger(choice.kelvin)|| (tr.white_kelvin!==undefined?choice.kelvin!==tr.white_kelvin:tr.ct_min_kelvin===undefined||tr.ct_max_kelvin===undefined||choice.kelvin<tr.ct_min_kelvin||choice.kelvin>tr.ct_max_kelvin))return;
+    this.selectManual(id);
+    this.manualBrightness=brightness;
+    if("color" in choice){this.manualMode="rgb";this.manualColor=choice.color;this.directManual("rgb");}
+    else{this.manualMode="ct";this.manualKelvin=choice.kelvin;this.directManual("ct");}
+  }
+  private renderHomeModeChoices(l:Light){
+    const c=this.controlLights.find(row=>row.id===l.id&&row.entity_id===l.entity_id),tr=c?.transport;
+    if(!c||!tr||tr.kind==="ha_reported_dimmer")return nothing;
+    const target=this.homeDisplayTarget(l),instance=this.snapshot?.instance_id??"",observation=JSON.stringify(c.observation??null),brightness=this.homeChoiceBrightness(l);
+    const rgb=tr.white_kelvin===undefined&&target?.mode!=="rgb";
+    const ct=target?.mode!=="ct"&&(tr.white_kelvin!==undefined||tr.ct_min_kelvin!==undefined&&tr.ct_max_kelvin!==undefined);
+    if(!rgb&&!ct)return nothing;
+    const disabled=!this.homeManualAvailable(l);
+    const apply=(choice:{color:string}|{kelvin:number})=>this.homeChoose(l.id,l.entity_id,instance,observation,brightness,choice);
+    const tones=tr.white_kelvin!==undefined?[{k:tr.white_kelvin,name:"Weißlicht",hex:"#fff0d6"}]:whiteTones.filter(t=>t.k>=(tr.ct_min_kelvin??Infinity)&&t.k<=(tr.ct_max_kelvin??-Infinity));
+    const white=tones.length?tones:tr.ct_min_kelvin!==undefined&&tr.ct_max_kelvin!==undefined?[{k:tr.ct_min_kelvin,name:"Warm",hex:"#ffd4a0"},{k:tr.ct_max_kelvin,name:"Kühl",hex:"#e4efff"}]:[];
+    return html`<details class="home-mode-choices"><summary>${rgb&&ct?"Farbe und Weißlicht":rgb?"Farbe wählen":"Weißlicht wählen"}</summary>
+      <small>${target?"Helligkeit bleibt bei ":"Lichtwahl schaltet ein mit "}${brightness}%</small>
+      ${rgb?html`<div class="home-mode-swatches" role="group" aria-label=${"Direkte Farben: "+l.name}>${[["Rot","#ff0000"],["Orange","#ff8000"],["Grün","#00ff00"],["Blau","#0000ff"],["Violett","#a000ff"],["Weiß","#ffffff"]].map(([name,value])=>html`<button aria-label=${"Direkt "+name+": "+l.name} ?disabled=${disabled} @click=${()=>apply({color:value})}><span style=${"background:"+value}></span>${name}</button>`)}</div><label>Freie Farbe <input type="color" aria-label=${"Direkte Farbe: "+l.name} .value=${"#ffffff"} ?disabled=${disabled} @change=${(e:Event)=>apply({color:(e.target as HTMLInputElement).value})}></label>`:nothing}
+      ${ct?html`<div class="home-mode-swatches" role="group" aria-label=${"Direktes Weißlicht: "+l.name}>${white.map(t=>html`<button aria-label=${"Direkt "+t.name+": "+l.name} ?disabled=${disabled} @click=${()=>apply({kelvin:t.k})}><span style=${"background:"+t.hex}></span>${t.name}</button>`)}</div>`:nothing}
+    </details>`;
+  }
   private homeSwitch(id:string,entity:string,instance:string,off:boolean){
     const l=this.controlLights.find(row=>row.id===id);
     if(!l||l.entity_id!==entity||this.snapshot?.instance_id!==instance||!this.homeManualAvailable(l)||this.homePower(l)!==off)return;
@@ -1506,7 +1547,7 @@ class LightCadencePanel extends LitElement {
     const selected=this.homeArea!==null&&areas.has(this.homeArea)?areas.get(this.homeArea):undefined;
     const roomLamps=this.homeArea===""?lamps:selected?.lamps??[];
     const query=this.homeSearch.trim().toLocaleLowerCase("de");
-    const shown=roomLamps.filter(l=>!query||[l.name,l.area_name??""].some(s=>s.toLocaleLowerCase("de").includes(query)));
+    const shown=roomLamps.filter(l=>!query||[l.name,l.area_name??""].some(s=>s.toLocaleLowerCase("de").includes(query))).sort((a,b)=>physical?Number(enrolled.has(b.id))-Number(enrolled.has(a.id)):0);
     const locked=this.busy||!this.online||!!this.pendingStart||!!this.pendingManual||!!lib?.fault;
     return html`<section class="home-summary"><h2>Dein Licht im Überblick</h2>
       <p>${this.online?"Auswählen schaltet kein Licht ein.":"Lokale Verbindung prüfen. Auswahl schaltet kein Licht ein."}</p>
@@ -1516,7 +1557,7 @@ class LightCadencePanel extends LitElement {
       ${this.homeArea!==null?html`<div class="home-heading lights-heading"><h3>${selected?.name??"Leuchten"}</h3><span>${shown.length} von ${roomLamps.length}</span></div>`:nothing}
       <div class="home-search"><label>Leuchten suchen <input type="search" aria-label="Leuchten in der Übersicht suchen" placeholder="Name oder Raum" .value=${this.homeSearch} @input=${(e:Event)=>{this.homeSearch=(e.target as HTMLInputElement).value;this.requestUpdate();}}></label>${query?html`<button @click=${()=>{this.homeSearch="";this.requestUpdate();}}>Suche zurücksetzen</button>`:nothing}</div>
       ${physical?this.renderGroup(shown):nothing}
-      ${shown.length?html`<div class="room-grid">${shown.map(l=>{const power=this.homePower(l),instance=this.snapshot?.instance_id??"",target=this.homeDisplayTarget(l),expected=JSON.stringify(target),inputDisabled=!this.homeInputAvailable(l),chosen=this.groupSelection.some(x=>x.id===l.id),block=this.homeManualBlock(l);return html`<article class="light-card" data-control-block=${block} data-selected=${String(chosen)} data-power=${power===undefined?"unknown":power?"on":"off"}><div class="lamp-title"><span class="lamp-dot" style=${target?.mode==="rgb"?"--lamp-colour:"+target.color:""} aria-hidden="true"></span><strong>${l.name}</strong></div>
+      ${shown.length?html`<div class="room-grid">${shown.map((l,i)=>{const power=this.homePower(l),instance=this.snapshot?.instance_id??"",target=this.homeDisplayTarget(l),expected=JSON.stringify(target),inputDisabled=!this.homeInputAvailable(l),chosen=this.groupSelection.some(x=>x.id===l.id),block=this.homeManualBlock(l);return html`${physical&&!enrolled.has(l.id)&&(i===0||enrolled.has(shown[i-1].id))?html`<h3 class="home-unconfigured-heading">Weitere Geräte · noch nicht eingerichtet</h3>`:nothing}<article class="light-card" data-enrolled=${String(!physical||enrolled.has(l.id))} data-control-block=${block} data-selected=${String(chosen)} data-power=${power===undefined?"unknown":power?"on":"off"}><div class="lamp-title"><span class="lamp-dot" style=${target?.mode==="rgb"?"--lamp-colour:"+target.color:""} aria-hidden="true"></span><strong>${l.name}</strong></div>
       ${physical&&enrolled.has(l.id)?html`<label class="group-mark"><input type="checkbox" aria-label=${"Gemeinsam steuern: "+l.name} .checked=${this.groupSelection.some(x=>x.id===l.id)} ?disabled=${this.busy||!!this.pendingStart||!!this.pendingManual||(!this.groupSelection.some(x=>x.id===l.id)&&!this.groupLampAllowed(l))} @change=${(e:Event)=>this.groupToggle(l,(e.target as HTMLInputElement).checked)}> Gemeinsam</label>`:nothing}
       <small>${this.online&&!this.busy?"":"Zuletzt bekannt: "}${!l.available?"HA meldet nicht verfügbar":power===true?(l.observation?.power===true?"Ein (HA-Status)":"Ein · Rücklesen bestätigt"):power===false?(l.observation?.power===false?"Aus (HA-Status)":"Aus · Rücklesen bestätigt"):"Zustand nicht bestätigt"}</small>
       ${physical&&enrolled.has(l.id)&&block&&!this.busy?html`<small class="lamp-control-note">${block}</small>`:nothing}
@@ -1525,6 +1566,7 @@ class LightCadencePanel extends LitElement {
         <button aria-label=${"Farbkreis: "+l.name} aria-expanded=${String(this.homeWheel?.id===l.id&&this.homeWheel?.entity===l.entity_id&&this.homeWheel?.instance===instance)} ?disabled=${!this.homeManualAvailable(l)} @click=${()=>{this.homeWheel=this.homeWheel?.id===l.id&&this.homeWheel.entity===l.entity_id&&this.homeWheel.instance===instance?undefined:{id:l.id,entity:l.entity_id,instance};this.requestUpdate();}}>Farbkreis</button></div>
         ${this.homeWheel?.id===l.id&&this.homeWheel.entity===l.entity_id&&this.homeWheel.instance===instance?this.renderColourWheel(target.color,inputDisabled,hex=>this.homeAdjust(l.id,l.entity_id,instance,expected??"",{color:hex}),l.name+": ",true):nothing}`:nothing}
       ${physical&&enrolled.has(l.id)&&target?.mode==="ct"&&l.transport?.white_kelvin===undefined&&l.transport?.ct_min_kelvin!==undefined&&l.transport?.ct_max_kelvin!==undefined?this.renderWhiteChoice(target.kelvin,l.transport.ct_min_kelvin,l.transport.ct_max_kelvin,inputDisabled,k=>this.homeAdjust(l.id,l.entity_id,instance,expected??"",{kelvin:k}),l.name+": ","Weißlicht: "+l.name,true):nothing}
+      ${physical&&enrolled.has(l.id)?this.renderHomeModeChoices(l):nothing}
       ${physical&&enrolled.has(l.id)?html`<div class="home-light-actions"><button ?disabled=${locked||!ready.has(l.id)} @click=${()=>{this.selectManual(l.id);this.jump("manual");}}>Licht einstellen</button>
       ${power!==undefined?html`<button aria-label=${(power?"Ausschalten: ":"Einschalten: ")+l.name} ?disabled=${!this.homeManualAvailable(l)} @click=${()=>this.homeSwitch(l.id,l.entity_id,instance,power===true)}>${power?"Aus":"Ein"}</button>`:nothing}</div>`:html`<small>${physical?"Noch nicht in LightCadence aufgenommen":"Keine physische Ausgabe"}</small><button @click=${()=>{this.deviceSearch=l.name;this.deviceFilter="all";this.jump("devices");}}>Geräteübersicht</button>`}</article>`;})}</div>`:this.homeArea!==null?html`<p>Keine Leuchten in dieser Auswahl.</p>`:nothing}
       <div class="home-heading"><h3 id="home-scenes" tabindex="-1">Lichtstimmungen</h3><button @click=${()=>this.jump("library")}>Lichtstimmung gestalten</button></div>

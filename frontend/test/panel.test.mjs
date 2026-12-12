@@ -1911,6 +1911,28 @@ try {
       const lastDrag=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="manual_set").slice(-2).map(x=>x.payload.state.brightness_pct));
       assert.deepEqual(lastDrag,[51,67]);
       await main.evaluate(el=>el.updateComplete);
+      // The overview offers capabilities independently of the current CT or
+      // unknown power state. Expanding choices must not issue a lamp command.
+      await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
+      const quickB=main.locator(".light-card").filter({hasText:"Reference B"});
+      const quickA=main.locator(".light-card").filter({hasText:"Reference A"});
+      const quickMissing=main.locator(".light-card").filter({hasText:"Tresen"});
+      const modeBefore=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length);
+      assert.equal(await quickMissing.getByRole("group",{name:"Direkte Farben: Tresen"}).count(),0);
+      assert.equal(await quickMissing.getAttribute("data-enrolled"),"false");
+      await quickB.locator(".home-mode-choices summary").click();
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),modeBefore);
+      await quickB.getByRole("button",{name:"Direkt Rot: Reference B",exact:true}).click();
+      await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
+      assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload.state),{power:true,rgb:[255,0,0],brightness_pct:67});
+      await quickA.locator(".home-mode-choices summary").click();
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),modeBefore+1);
+      await quickA.getByRole("button",{name:"Direkt Blau: Reference A",exact:true}).click();
+      await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
+      const explicitCold=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload);
+      assert.equal(explicitCold.device_id,"a");
+      assert.deepEqual(explicitCold.state,{power:true,rgb:[0,0,255],brightness_pct:50});
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),modeBefore+2);
       assert.deepEqual(pageErrors,[]);
       await page.close();
     }

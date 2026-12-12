@@ -36,25 +36,41 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
+        id: source_checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Verify exact source checkout
+        id: source_verified
         env:
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
       - name: Build and typecheck original Lit panel
+        id: frontend_build
+        if: ${{ !cancelled() && steps.source_verified.outcome == 'success' }}
         run: |
           cd frontend
           npm install --no-audit --no-fund
           npm run build
-      - name: Production panel desktop and mobile browser regressions
+      # Independent checks run after unrelated failures, but only with their
+      # actual successful prerequisites. Any failed step still fails the job.
+      # No continue-on-error, publication or additional runner.
+      - name: Provision browser runtime for independent UI and workbench checks
+        id: browser_runtime
+        if: ${{ !cancelled() && steps.source_verified.outcome == 'success' && steps.frontend_build.outcome == 'success' }}
         run: |
           cd frontend
           npx --no-install playwright install chromium
+      - name: Production panel desktop and mobile browser regressions
+        id: browser_regression
+        if: ${{ !cancelled() && steps.source_verified.outcome == 'success' && steps.frontend_build.outcome == 'success' && steps.browser_runtime.outcome == 'success' }}
+        run: |
+          cd frontend
           npm test
       - name: Prepare and verify exact-source preview build (local only)
+        id: preview_package
+        if: ${{ !cancelled() && steps.source_verified.outcome == 'success' && steps.frontend_build.outcome == 'success' }}
         run: |
           python3 -m unittest discover -s deployment -p 'test_*.py' -v
           # The host-side coexistence preflight needs only the Python standard library.
@@ -67,6 +83,8 @@ jobs:
           cmp compose.simulation.yaml "$stage/compose.simulation.yaml"
           python3 deployment/check_simulation_compose.py "$stage"
       - name: Prepare and verify explicit hardware candidate bundle (no device I/O)
+        id: hardware_package
+        if: ${{ !cancelled() && steps.source_verified.outcome == 'success' && steps.frontend_build.outcome == 'success' }}
         run: |
           stage="$RUNNER_TEMP/lightcadence-hardware"
           python3 deployment/prepare_preview.py prepare --repo . --sha "$(git rev-parse HEAD)" --destination "$stage" --hardware-candidate
@@ -77,6 +95,8 @@ jobs:
           python3 deployment/check_simulation_compose.py "$stage"
           LIGHTCADENCE_TOKEN_PATH="$RUNNER_TEMP/synthetic-token" LIGHTCADENCE_DEVICE_PATH="$RUNNER_TEMP/synthetic-devices" LIGHTCADENCE_JOURNAL_PATH="$RUNNER_TEMP/synthetic-journal" LIGHTCADENCE_LIBRARY_PATH="$RUNNER_TEMP/synthetic-library" docker compose -f "$stage/compose.yaml" -f "$stage/compose.hardware-test.yaml" -f "$stage/compose.library.yaml" config --quiet
       - name: Native NAS archive build without host Git or Node in builder
+        id: native_archive
+        if: ${{ !cancelled() && steps.source_verified.outcome == 'success' && steps.frontend_build.outcome == 'success' }}
         run: |
           sha="$(git rev-parse HEAD)"
           tree="$(git rev-parse HEAD^{tree})"
@@ -106,12 +126,20 @@ jobs:
           print("NATIVE_RESTRICTIVE_UMASK_ENGINE_IMPORT_PASS", len(actual))
           ' < "$stage/build-manifest.json"
       - name: Build local engine container (no publish)
+        id: engine_image
+        if: ${{ !cancelled() && steps.source_verified.outcome == 'success' && steps.preview_package.outcome == 'success' }}
         run: docker build -t lightcadence-ci "$RUNNER_TEMP/lightcadence-preview"
       - name: Compile original engine and HA integration
+        id: compile_original
+        if: ${{ !cancelled() && steps.source_verified.outcome == 'success' }}
         run: python3 -m compileall -q engine custom_components tests
       - name: Original engine and loopback HTTP positive and negative regressions
+        id: engine_regression
+        if: ${{ !cancelled() && steps.source_verified.outcome == 'success' && steps.engine_image.outcome == 'success' && steps.compile_original.outcome == 'success' }}
         run: docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 --cap-drop ALL -v "$PWD/tests:/app/tests:ro" lightcadence-ci python -m unittest discover -s tests -v
       - name: Integrated standalone synthetic workbench browser and engine
+        id: workbench_regression
+        if: ${{ !cancelled() && steps.source_verified.outcome == 'success' && steps.engine_image.outcome == 'success' && steps.frontend_build.outcome == 'success' && steps.browser_runtime.outcome == 'success' }}
         run: |
           docker build --build-arg ENGINE_IMAGE=lightcadence-ci -f deployment/Dockerfile.workbench -t lightcadence-workbench-ci .
           docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 --cap-drop ALL -e PYTHONPATH=/app:/app/tests -v "$PWD/tests:/app/tests:ro" -v "$PWD/deployment/workbench_reference_regression.py:/app/workbench_reference_regression.py:ro" lightcadence-workbench-ci python -m unittest workbench_reference_regression -v
@@ -129,10 +157,14 @@ jobs:
           (cd frontend && node --test test/workbench-restart.test.mjs)
           (cd frontend && node --test test/workbench-audio.test.mjs)
       - name: Pull versioned official HA runtime
+        id: ha_runtime_image
+        if: ${{ !cancelled() && steps.source_verified.outcome == 'success' && steps.frontend_build.outcome == 'success' }}
         run: |
           docker pull ghcr.io/home-assistant/home-assistant:2026.11.2@sha256:493a07e8f6530fc640223f4a0a5248f20a61ca2f718bb1d31efbf08a2c5ea28f
           docker image inspect --format '{{json .RepoDigests}}' ghcr.io/home-assistant/home-assistant:2026.11.2@sha256:493a07e8f6530fc640223f4a0a5248f20a61ca2f718bb1d31efbf08a2c5ea28f
       - name: Real HA config flow and authenticated WebSocket regressions (no device I/O)
+        id: native_ha_regression
+        if: ${{ !cancelled() && steps.source_verified.outcome == 'success' && steps.frontend_build.outcome == 'success' && steps.ha_runtime_image.outcome == 'success' && steps.compile_original.outcome == 'success' }}
         run: |
           # HA initializes its native mDNS resolver even for loopback clients.
           # An internal bridge supplies an interface without external routing.

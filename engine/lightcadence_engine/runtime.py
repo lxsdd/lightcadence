@@ -597,6 +597,10 @@ class PhysicalRuntime(PreviewRuntime):
         self._manual = {}
         self._ending = {}
         self.enrolled_devices = tuple(sorted(p.device_id for p in profiles))
+        # Configuration is the single source of truth, independent of the
+        # WebSocket app being constructed or its channel being connected.
+        self._ha_extension_profiles = tuple(sorted((p for p in profiles
+            if p.transport == "ha_reported_dimmer"), key=lambda p:p.device_id))
         self.device_transports = {p.device_id: {"kind": p.transport, "interval_seconds": p.interval,
             **({"white_kelvin": p.white_kelvin, "ct_min_kelvin": p.ct_min_kelvin, "ct_max_kelvin": p.ct_max_kelvin}
                if getattr(p,"white_kelvin",None) is not None else
@@ -706,9 +710,9 @@ class PhysicalRuntime(PreviewRuntime):
             result["ha_channel"]=channel.status()
             # Exact existing non-secret profile rows, not reconstructed from HA
             # cache. An additive offline candidate must retain every old row.
-            result["ha_extension_profiles"]=[{"ha_registry_id":d,"transport":"ha_reported_dimmer",
-                "binding_sha256":channel.bindings[d],"interval":self.device_transports[d]["interval_seconds"]}
-                for d in sorted(channel.bindings)]
+            result["ha_extension_profiles"]=[{"ha_registry_id":p.device_id,"transport":p.transport,
+                "binding_sha256":p.binding_sha256,"interval":p.interval}
+                for p in self._ha_extension_profiles]
         journal = self.physical.journal
         result.update(recovery_required=journal.snapshot() if journal is not None else [],
                       recovery_journal_fault=journal.fault if journal is not None else False,

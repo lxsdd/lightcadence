@@ -1,5 +1,25 @@
 # Development scope
 
+## Integrated development and qualification route
+
+The existing engine-core job is the product-wide qualification route, not a
+series of independent user milestones. The exact-source check precedes all
+checks. Frontend/browser, packaging, original engine, integrated workbench and
+real HA checks each depend on their actual successful prerequisites, not on
+unrelated earlier test outcomes. Browser provisioning is shared by the UI and
+workbench checks. All original mandatory step names and test bodies remain;
+a failed step fails the job, cancellation stops work, and dependent checks are
+not run on missing or invalid build inputs. No extra runner, artifact upload,
+new deployment environment or device access. This allows a single source run
+to expose independent defects rather than one defect per push. The original
+production panel, local engine and HA bridge remain the integration target.
+
+The current runtime profile snapshot is derived from immutable configured
+profiles even before WebSocket binding; connection state is not a second
+configuration authority. Real hardware qualification and installation remain
+separate from the integrated software run. Historical observations below are
+not current readiness claims.
+
 The original engine domain core provides deterministic rainbow/scanner/pulse
 targets, independent zone sessions, one lease per device, request-id
 deduplication, revision checks, manual detachment, latest-value mailboxes,

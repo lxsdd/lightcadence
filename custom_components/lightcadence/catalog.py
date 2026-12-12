@@ -54,13 +54,21 @@ def cached_light_state(state):
             **({"hs": list(hs) if hs_valid else None} if mode == "hs" else {})}
 
 
-def light_catalog(hass):
+def visible_light_bindings(hass):
+    """Identity fence only; no state or capability projection on command paths."""
+    return {entry.id:entry.entity_id for entry in er.async_get(hass).entities.values()
+            if entry.domain=="light" and not entry.disabled and not entry.hidden}
+
+
+def light_catalog(hass, *, entries=None, states=None):
     lights = []
     areas, devices = ar.async_get(hass), dr.async_get(hass)
-    for entry in er.async_get(hass).entities.values():
+    if entries is None:
+        entries=er.async_get(hass).entities.values()
+    for entry in entries:
         if entry.domain != "light" or entry.disabled or entry.hidden:
             continue
-        state = hass.states.get(entry.entity_id)
+        state = hass.states.get(entry.entity_id) if states is None else states.get(entry.id)
         name = entry.name or (state.name if state is not None else None)
         name = name or entry.original_name or entry.entity_id
         device = devices.async_get(entry.device_id) if entry.device_id else None
@@ -118,7 +126,7 @@ def validate_floor_identity_review(hass,payload):
                        and all(isinstance(v,str) and v for v in row.values()) for row in review)
             or len(review)!=len(devices) or {row["id"] for row in review}!=set(devices)):
         raise ValueError("invalid import identity review")
-    actual={row["id"]:row["entity_id"] for row in light_catalog(hass)}
+    actual=visible_light_bindings(hass)
     if any(actual.get(row["id"])!=row["entity_id"] for row in review):
         raise ValueError("import identity changed")
     return {k:v for k,v in payload.items() if k!="identity_review"}
@@ -132,7 +140,7 @@ def validate_preview_selection(hass, payload):
     only; no HA service calls, registry mutations, or device network I/O.
     """
     if payload.get("op")=="scene_draft_create":
-        current={row["id"]:row["entity_id"] for row in light_catalog(hass)}
+        current=visible_light_bindings(hass)
         bindings=payload.get("bindings")
         if (not isinstance(bindings,list) or not bindings or
                 not all(isinstance(b,dict) and set(b)=={"id","entity_id"} and isinstance(b["id"],str)
@@ -145,7 +153,7 @@ def validate_preview_selection(hass, payload):
         rows=value.get("devices") if isinstance(value,dict) else None
         if not isinstance(rows,list) or not all(isinstance(row,dict) and "binding" in row for row in rows):
             raise ValueError("invalid draft identities")
-        current={row["id"]:row["entity_id"] for row in light_catalog(hass)}
+        current=visible_light_bindings(hass)
         bindings=[row["binding"] for row in rows if row["binding"] is not None]
         if not all(isinstance(b,dict) and set(b)=={"id","entity_id"} and isinstance(b["id"],str)
                    and isinstance(b["entity_id"],str) and current.get(b["id"])==b["entity_id"] for b in bindings):
@@ -175,21 +183,22 @@ def validate_preview_selection(hass, payload):
         devices = payload.get("devices")
     else:
         return
-    allowed = {light["id"] for light in light_catalog(hass)}
+    allowed = visible_light_bindings(hass)
     if (not isinstance(devices, list) or not devices
             or not all(isinstance(device, str) and device in allowed for device in devices)
             or len(devices) != len(set(devices))):
         raise ValueError("invalid preview selection")
 
 
-def enrollment_report(hass, enrolled):
+def enrollment_report(hass, enrolled, *, entries=None, states=None):
     """Account for all enrolled IDs, even those omitted from light selection.
 
     Only the HA registry and state cache are read. A shared HA device is an
     advisory identity ambiguity (e.g. independent segments), not proof of a
     duplicate lamp. No live network probe or automatic registry modification.
     """
-    entries = {entry.id: entry for entry in er.async_get(hass).entities.values()}
+    if entries is None:
+        entries = {entry.id: entry for entry in er.async_get(hass).entities.values()}
     groups = {}
     for identity in enrolled:
         entry = entries.get(identity)
@@ -200,7 +209,7 @@ def enrollment_report(hass, enrolled):
     rows = []
     for identity in sorted(enrolled):
         entry = entries.get(identity)
-        state = hass.states.get(entry.entity_id) if entry is not None else None
+        state = (hass.states.get(entry.entity_id) if states is None else states.get(identity)) if entry is not None else None
         if entry is None:
             status = "missing_registry"
         elif entry.domain != "light":
@@ -239,15 +248,31 @@ def declared_light_modes(state, entry):
     return {"source":"unknown","color_modes":[]}
 
 
-def dimmer_binding(hass,entry,entries):
-    """One exact identity/capability fence for preparation and connection."""
+def light_device_counts(entries):
+    """Count all light entities, including hidden/disabled siblings."""
+    counts={}
+    for entry in entries:
+        if entry.domain=="light" and entry.device_id:
+            counts[entry.device_id]=counts.get(entry.device_id,0)+1
+    return counts
+
+
+def dimmer_binding(hass,entry,entries, *, counts=None, modes=None):
+    """One exact identity/capability fence for preparation and connection.
+
+    A caller may reuse counts and modes from the same synchronous snapshot;
+    no persistent cache or stale capability permission is introduced.
+    """
+    if counts is None:
+        counts=light_device_counts(entries)
     from .ha_service_authority import HABinding
     if (entry is None or entry.domain!="light" or entry.hidden or entry.disabled
             or not entry.device_id or entry.platform=="group"
-            or any(other.domain=="light" and other.device_id==entry.device_id
-                   and other.id!=entry.id for other in entries)):
+            or counts.get(entry.device_id)!=1):
         raise ValueError("HA dimmer identity unavailable")
-    if declared_light_modes(hass.states.get(entry.entity_id),entry)["color_modes"]!=["brightness"]:
+    if modes is None:
+        modes=declared_light_modes(hass.states.get(entry.entity_id),entry)["color_modes"]
+    if modes!=["brightness"]:
         raise ValueError("HA dimmer capabilities not declared")
     return HABinding(entry.id,entry.entity_id,entry.device_id,entry.platform,entry.unique_id,("brightness",))
 
@@ -263,20 +288,23 @@ def prepare_dimmer_batch(hass,state,selected):
             or not isinstance(transports,dict) or any(isinstance(v,dict) and
                 v.get("kind")=="ha_reported_dimmer" for v in transports.values())):
         raise ValueError("invalid or existing HA extension")
-    if (not isinstance(selected,list) or not selected or len(selected)>256
+    # The actual registry, not an arbitrary participant limit, bounds a batch.
+    entries=tuple(er.async_get(hass).entities.values())
+    if (not isinstance(selected,list) or not selected or len(selected)>len(entries)
             or not all(isinstance(x,dict) and set(x)=={"id","binding_sha256"}
                        and isinstance(x["id"],str) and isinstance(x["binding_sha256"],str) for x in selected)
             or len({x["id"] for x in selected})!=len(selected)):
         raise ValueError("explicit distinct selection required")
-    entries=tuple(er.async_get(hass).entities.values())
     by_id={e.id:e for e in entries}
+    counts=light_device_counts(entries)
+    enrolled=set(enrolled)
     rows=[]
     for choice in selected:
         identity=choice["id"]
         if identity in enrolled:
             raise ValueError("already enrolled")
         entry=by_id.get(identity)
-        binding=dimmer_binding(hass,entry,entries)
+        binding=dimmer_binding(hass,entry,entries,counts=counts)
         if binding.binding_sha256!=choice["binding_sha256"]:
             raise ValueError("HA binding changed")
         rows.append({"ha_registry_id":identity,"transport":"ha_reported_dimmer",
@@ -284,38 +312,62 @@ def prepare_dimmer_batch(hass,state,selected):
     return {"schema_version":1,"owner_hardware_test":True,"devices":rows}
 
 
-def device_setup_catalog(hass, lights, enrolled, transports, *, ha_channel=None):
+def configured_light_controls(transport):
+    """Project only the existing validated engine output contract.
+
+    This is distinct from HA's declared capabilities and live state. Native
+    fixed white is not variable CT; the HA dimmer route is static only.
+    No discovery, calibration guesses or physical qualification.
+    """
+    if not isinstance(transport,dict):
+        return None
+    kind=transport.get("kind")
+    if kind not in _TRANSPORTS:
+        return None
+    modes=["brightness"]
+    if kind!="ha_reported_dimmer" and transport.get("white_kelvin") is None:
+        modes.append("rgb")
+    result={"source":"enrolled_profile","controls":modes,"static_only":kind=="ha_reported_dimmer"}
+    if kind=="yeelight_tcp":
+        lo,hi=transport.get("ct_min_kelvin"),transport.get("ct_max_kelvin")
+        if type(lo) is int and type(hi) is int and 1700<=lo<=hi<=6500:
+            if transport.get("white_kelvin") is None and transport.get("dual_mode") is True:
+                modes.append("color_temp")
+                result["ct_min_kelvin"],result["ct_max_kelvin"]=lo,hi
+            elif type(transport.get("white_kelvin")) is int:
+                result["white_kelvin"]=transport["white_kelvin"]
+    return result
+
+
+def device_setup_catalog(hass, lights, enrolled, transports, *, ha_channel=None, entries=None, states=None):
     """Classify visible HA lights using only registry and cache, not credentials.
 
     Route hints identify a supported integration family, not a compatible
     endpoint. Count shared registry devices across all light entities, even
     hidden ones. No assumptions about independent physical segments.
     """
-    entries={entry.id:entry for entry in er.async_get(hass).entities.values()
-             if entry.domain=="light"}
-    counts={}
-    for entry in entries.values():
-        if entry.device_id:
-            counts[entry.device_id]=counts.get(entry.device_id,0)+1
+    if entries is None:
+        entries={entry.id:entry for entry in er.async_get(hass).entities.values()}
+    counts=light_device_counts(entries.values())
     result=[]
     for light in lights:
         entry=entries.get(light["id"])
-        if entry is None or entry.entity_id!=light["entity_id"]:
+        if entry is None or entry.domain!="light" or entry.entity_id!=light["entity_id"]:
             # The input was taken before an awaited engine read. Never use an
             # old entity binding as a current setup review.
             continue
         if entry.disabled or entry.hidden:
             continue
-        state=hass.states.get(entry.entity_id)
+        state=hass.states.get(entry.entity_id) if states is None else states.get(entry.id)
         configured=light["id"] in enrolled
         transport=transports.get(light["id"])
         kind=transport.get("kind") if isinstance(transport,dict) else None
         kind=kind if isinstance(kind,str) and kind in _TRANSPORTS else None
         capabilities=declared_light_modes(state,entry)
         candidate=None
-        if not configured and ha_channel is None:
+        if not configured and ha_channel is None and capabilities["color_modes"]==["brightness"]:
             try:
-                binding=dimmer_binding(hass,entry,entries.values())
+                binding=dimmer_binding(hass,entry,entries.values(),counts=counts,modes=capabilities["color_modes"])
                 candidate=binding.binding_sha256
             except ValueError:
                 pass
@@ -330,5 +382,25 @@ def device_setup_catalog(hass, lights, enrolled, transports, *, ha_channel=None)
                 "suggested_route":None if configured else _NATIVE_ROUTES.get(entry.platform,"ha_output"),
                 "shared_ha_device":bool(entry.device_id and counts.get(entry.device_id,0)>1),
                 "capabilities":capabilities,
+                "configured_controls":configured_light_controls(transport) if configured else None,
                 "ha_reported_review":reported_setup_review(state,capabilities["color_modes"])}})
     return result
+
+
+def physical_catalog(hass, state):
+    """One request-local projection after the engine await.
+
+    Reuse HA's authoritative cached state and the enrolled profiles without
+    new device reads. A later request reads fresh registry/state references;
+    an entity rename or disabled sibling is never hidden by a long-lived cache.
+    """
+    enrolled=set(state["enrolled_devices"])
+    transports=state.get("device_transports",{})
+    entries={entry.id:entry for entry in er.async_get(hass).entities.values()}
+    states={entry.id:hass.states.get(entry.entity_id) for entry in entries.values()
+            if entry.id in enrolled or (entry.domain=="light" and not entry.hidden and not entry.disabled)}
+    spatial=device_setup_catalog(hass,light_catalog(hass,entries=entries.values(),states=states),
+        enrolled,transports,ha_channel=state.get("ha_channel"),entries=entries,states=states)
+    lights=[dict(light,physical_output_enabled=True,transport=transports.get(light["id"]))
+            for light in spatial if light["id"] in enrolled]
+    return lights,spatial,enrollment_report(hass,enrolled,entries=entries,states=states)

@@ -7,7 +7,7 @@ import asyncio
 import re
 from aiohttp import WSMsgType, ClientSession, ClientTimeout, TraceConfig
 from homeassistant.helpers import entity_registry as er
-from .catalog import dimmer_binding
+from .catalog import dimmer_binding, light_device_counts
 from .ha_service_authority import HABinding,HAServiceAuthority
 from .ha_output import ReportedLight
 
@@ -83,9 +83,10 @@ def enrolled_dimmer_bindings(hass,state):
         return ()
     entries=tuple(er.async_get(hass).entities.values())
     by_id={entry.id:entry for entry in entries}
+    counts=light_device_counts(entries)
     bindings=[]
     for identity in sorted(selected):
-        bindings.append(dimmer_binding(hass,by_id.get(identity),entries))
+        bindings.append(dimmer_binding(hass,by_id.get(identity),entries,counts=counts))
     return tuple(bindings)
 
 

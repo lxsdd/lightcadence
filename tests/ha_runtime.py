@@ -893,11 +893,31 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             assert c.id not in {l["id"] for l in cat["result"]["lights"]}
             assert all_lights[a.id]["setup"]["configured"]
             assert all_lights[a.id]["setup"]["configured_transport"]=="chroma_v2"
+            assert all_lights[a.id]["setup"]["configured_controls"]=={
+                "source":"enrolled_profile","controls":["brightness","rgb"],"static_only":False}
+            assert all_lights[c.id]["setup"]["configured_controls"] is None
             assert all_lights[a.id]["setup"]["suggested_route"] is None
             assert not all_lights[c.id]["setup"]["configured"]
             assert all_lights[c.id]["setup"]["suggested_route"]=="ha_output"
             assert all_lights[c.id]["setup"]["configured_transport"] is None
-            from custom_components.lightcadence.catalog import declared_light_modes, device_setup_catalog
+            from custom_components.lightcadence.catalog import (
+                declared_light_modes, device_setup_catalog, physical_catalog,
+                configured_light_controls, visible_light_bindings, dimmer_binding, light_device_counts)
+            # One registry snapshot per physical catalog, no duplicated registry
+            # queries for names, setup, enrollment or visible selection.
+            with patch("custom_components.lightcadence.catalog.er.async_get",return_value=registry) as getter:
+                live,spatial,report=physical_catalog(hass,runtime.state())
+                assert getter.call_count==1
+                assert {l["id"] for l in live}=={a.id,b.id}
+                assert {l["id"] for l in report}=={a.id,b.id}
+                assert next(l for l in spatial if l["id"]==a.id)["setup"]["configured_controls"]["controls"]==["brightness","rgb"]
+            assert visible_light_bindings(hass)[a.id]==a.entity_id
+            assert configured_light_controls({"kind":"tuya_v35"})["controls"]==["brightness","rgb"]
+            assert configured_light_controls({"kind":"yeelight_tcp","dual_mode":True,"ct_min_kelvin":1700,"ct_max_kelvin":6500})["controls"]==["brightness","rgb","color_temp"]
+            fixed=configured_light_controls({"kind":"yeelight_tcp","white_kelvin":3000,"ct_min_kelvin":3000,"ct_max_kelvin":3000})
+            assert fixed["controls"]==["brightness"] and fixed["white_kelvin"]==3000
+            assert configured_light_controls({"kind":"ha_reported_dimmer"})["static_only"] is True
+            assert configured_light_controls({"kind":"unknown"}) is None
             probe=SimpleNamespace(attributes={"supported_color_modes":["rgb","unknown","rgb","color_temp"],
                                                "private":"never-project"})
             cap=declared_light_modes(probe,SimpleNamespace(capabilities={"supported_color_modes":["onoff"]}))
@@ -915,8 +935,29 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
                     assert False,"invalid enrollment must be refused"
                 except ValueError:
                     pass
+            # Large synthetic declared dimmer fleet; no arbitrary 256 ceiling,
+            # no device I/O, and hidden siblings still prevent duplicate binding.
+            fixtures=[SimpleNamespace(id=f"synthetic-{i}",entity_id=f"light.synthetic_{i}",
+                domain="light",device_id=f"device-{i}",platform="demo",unique_id=f"unique-{i}",
+                hidden=False,disabled=False,capabilities={"supported_color_modes":["brightness"]})
+                for i in range(300)]
+            fake=SimpleNamespace(states=SimpleNamespace(get=lambda entity:None))
+            fake_registry=SimpleNamespace(entities={e.id:e for e in fixtures})
+            counts=light_device_counts(fixtures)
+            selection=[{"id":e.id,"binding_sha256":dimmer_binding(fake,e,fixtures,counts=counts).binding_sha256} for e in fixtures]
+            with patch("custom_components.lightcadence.catalog.er.async_get",return_value=fake_registry):
+                proposal=prepare_dimmer_batch(fake,{"physical_output_enabled":True,"enrolled_devices":[],"device_transports":{}},selection)
+                assert len(proposal["devices"])==300
+                hidden=SimpleNamespace(**{**vars(fixtures[0]),"id":"hidden-sibling","hidden":True})
+                fake_registry.entities[hidden.id]=hidden
+                try:
+                    prepare_dimmer_batch(fake,{"physical_output_enabled":True,"enrolled_devices":[],"device_transports":{}},selection)
+                    assert False,"shared hidden sibling must block admission"
+                except ValueError:
+                    pass
             assert not fixture.chroma_messages and not authority.writes
             print("HA_RUNTIME_DEVICE_SETUP_CATALOG=PASS")
+            print("HA_RUNTIME_REUSED_PROFILE_AND_300_DEVICE_BATCH=PASS")
             from custom_components.lightcadence.ha_output import (
                 capture_reported_light, reported_restore_intent, matches_reported_light,
                 reported_setup_review, ReportedLight)

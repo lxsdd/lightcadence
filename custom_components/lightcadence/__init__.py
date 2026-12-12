@@ -7,7 +7,7 @@ from homeassistant.components import websocket_api
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .catalog import light_catalog, validate_preview_selection, enrollment_report, validate_floor_identity_review, device_setup_catalog, prepare_dimmer_batch
+from .catalog import light_catalog, validate_preview_selection, validate_floor_identity_review, prepare_dimmer_batch, physical_catalog, visible_light_bindings
 from .client import EngineClient, EngineError, active_clients
 from .const import DOMAIN, CONF_PORT, CONF_TOKEN, CONF_PHYSICAL, CONF_SIMULATION, CONF_HA_CHANNEL_TOKEN
 from .panel import register_panel
@@ -147,7 +147,7 @@ async def _bridge(hass, connection, msg, mutate=False, physical=False, simulatio
                 payload=validate_floor_identity_review(hass,payload)
                 validate_preview_selection(hass, payload)
             if physical:
-                if payload.get("op") in ("manual_set", "manual_off", "manual_on", "recover", "maintenance_hold") and payload.get("device_id") not in {l["id"] for l in light_catalog(hass)}:
+                if payload.get("op") in ("manual_set", "manual_off", "manual_on", "recover", "maintenance_hold") and payload.get("device_id") not in visible_light_bindings(hass):
                     raise ValueError("invalid manual selection")
                 result = await client.physical_command(payload)
             elif simulation:
@@ -372,24 +372,18 @@ async def ws_catalog(hass, connection, msg):
             "lights":state["simulation_lights"],"spatial_lights":state["simulation_spatial_lights"],
             "physical_output_enabled":False,"simulation_only":True,"native_simulation":True,"private_reference":True})
         return
-    lights = light_catalog(hass)
-    physical = len(clients) == 1 and next(iter(clients.values())).physical
+    physical = client.physical
     enrollment = None
-    spatial_lights = lights
     if physical:
         try:
-            state = await next(iter(clients.values())).state()
+            state = await client.state()
         except EngineError as exc:
             connection.send_error(msg["id"], exc.code, "LightCadence engine request failed")
             return
-        enrolled = set(state["enrolled_devices"])
-        enrollment = enrollment_report(hass, enrolled)
-        transports = state.get("device_transports", {})
-        # Refresh after the await: do not classify a stale registry binding.
-        spatial_lights = device_setup_catalog(hass, light_catalog(hass), enrolled, transports,
-            ha_channel=state.get("ha_channel"))
-        lights = [dict(light, physical_output_enabled=True, transport=transports.get(light["id"]))
-                  for light in spatial_lights if light["id"] in enrolled]
+        # All HA projections share one synchronous snapshot after the await.
+        lights,spatial_lights,enrollment=physical_catalog(hass,state)
+    else:
+        lights=spatial_lights=light_catalog(hass)
     connection.send_result(msg["id"], {
         "schema_version": 1,
         "entries": sorted(clients),

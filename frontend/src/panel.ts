@@ -1207,7 +1207,14 @@ class LightCadencePanel extends LitElement {
     this.rememberManualTarget();
   }
   private homeLamps(){
-    return (this.catalog?.spatial_lights??this.catalog?.lights??[]).filter(l=>!this.relatedLights.has(l.id));
+    const related=this.relatedLights;
+    const controls=new Map(this.controlLights.map(l=>[l.id,l]));
+    return (this.catalog?.spatial_lights??this.catalog?.lights??[]).filter(l=>!related.has(l.id)).map(l=>{
+      const control=controls.get(l.id);
+      // Older HA bridges omitted transport from spatial_lights. Reconcile
+      // only an exact identity; never reuse an old or differently bound row.
+      return control?.entity_id===l.entity_id?{...l,...control,setup:control.setup??l.setup}:l;
+    });
   }
   private renderNavigation(items:{id:string;name:string;info:string;available:boolean}[]){
     const tile=(item:typeof items[number])=>html`<button class="quick-tile" title=${item.info} aria-label=${item.name} aria-current=${this.view===item.id?"page":"false"} ?disabled=${!item.available} @click=${()=>this.jump(item.id)}><strong>${item.name}</strong><small>${item.available?item.info:this.primaryWorkspace?"Nicht verfügbar":"Noch nicht verfügbar — Engine/Modus prüfen"}</small></button>`;

@@ -440,6 +440,10 @@ def physical_catalog(hass, state):
         additive_ready=False
     spatial=device_setup_catalog(hass,light_catalog(hass,entries=entries.values(),states=states),
         enrolled,transports,ha_channel=state.get("ha_channel"),additive_ready=additive_ready,entries=entries,states=states)
-    lights=[dict(light,physical_output_enabled=True,transport=transports.get(light["id"]))
-            for light in spatial if light["id"] in enrolled]
+    # Keep one projection of an enrolled identity in the two catalog views.
+    # Otherwise the overview (spatial_lights) lacks the very capability
+    # contract used by the control view (lights).
+    spatial=[dict(light,physical_output_enabled=True,transport=transports.get(light["id"]))
+             if light["id"] in enrolled else light for light in spatial]
+    lights=[light for light in spatial if light["id"] in enrolled]
     return lights,spatial,enrollment_report(hass,enrolled,entries=entries,states=states)

@@ -888,6 +888,9 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             assert cat["success"] and cat["result"]["physical_output_enabled"], cat
             assert {l["id"] for l in cat["result"]["lights"]} == {a.id, b.id}
             all_lights = {l["id"]: l for l in cat["result"]["spatial_lights"]}
+            assert all(all_lights[l["id"]]==l for l in cat["result"]["lights"])
+            assert all_lights[a.id]["transport"]["kind"]=="chroma_v2"
+            assert "transport" not in all_lights[c.id]
             assert all_lights[a.id]["area_name"] == area.name
             assert all_lights[a.id]["area_id"] == area.id
             assert all_lights[c.id]["area_name"] == area.name

@@ -267,6 +267,24 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await runtime.physical.manual_set("dual",
                     DeviceState(True, LightTarget(1,1,1,.4), 3500)), "confirmed")
                 self.assertEqual(self.properties[:4], ["on", "40", "3500", "2"])
+                # Ordinary panel controls use these exact API operations,
+                # not an RGB-only synthetic browser response. Verify a
+                # native CT -> RGB -> off -> on -> CT sequence on the same
+                # enrolled dual-mode TCP profile and native loopback peer.
+                common={"device_id":"dual","instance_id":runtime.instance_id}
+                for request,op,attrs,expected in (
+                    ("ui-rgb","manual_set",{"state":{"power":True,"rgb":[0,0,255],"brightness_pct":40}},["on","40","255","1"]),
+                    ("ui-off","manual_off",{},["off","40","255","1"]),
+                    ("ui-on","manual_on",{},["on","40","255","1"]),
+                    ("ui-white","manual_set",{"state":{"power":True,"kelvin":2700,"brightness_pct":35}},["on","35","2700","2"])):
+                    payload={**common,"request_id":request,"op":op,**attrs}
+                    result=await runtime.command(payload)
+                    self.assertEqual(result["manual_result"],"confirmed")
+                    self.assertEqual(self.properties[:4],expected)
+                    before=len(self.commands)
+                    self.assertEqual((await runtime.command(payload))["manual_result"],"confirmed")
+                    self.assertEqual(len(self.commands),before)
+                self.assertIsNone(runtime.manager.owner("dual"))
             finally:
                 await runtime.close()
 

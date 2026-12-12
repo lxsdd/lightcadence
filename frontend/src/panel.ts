@@ -59,7 +59,9 @@ type TestHistory={persistent:boolean;invalid_count:number;results:{id:string;req
 type TrialTemplate={id:string;fps:number;brightness:number;duration_seconds:number;curve:string};
 type AdmissionRow={device_id:string;phase:string;reason:string;power?:boolean;mode?:string};
 type TrialPreparation={template:string;request:Start;library_revision:number;device_io:false};
-type Snapshot = {ha_extension_profiles?:HAProfileRow[];tuya_static_readback?:Record<string,{session_id:string;generation:number;readback_generation?:number;sequence:number;outcome:"confirmed"|"unconfirmed";expected_hsv:string;reported_hsv:string|null;reported_power:boolean|null}>;published_scene_id?:string;trial_result?:TrialResult;test_history?:TestHistory;trial_templates?:TrialTemplate[];trial_preparation?:TrialPreparation;admission_review?:{devices:AdmissionRow[];state_read_only:true;hardware_qualified:false};trial_frame_rates?:Record<string,number>;trial_evidence?:Record<string,{positions:Record<string,number>;stop_reason:string|null;active_seconds:number|null}>;maintenance_holds?:MaintenanceHold[];maintenance_supported_devices?:string[];quota_monitor?:QuotaMonitor;simulation_only?:boolean;effect_template_review?:EffectTemplateReview;prepared_scene_draft?:DraftValue;scene_draft_review?:DraftReview;communication_budgets?:Record<string,CommunicationBudget>;saved_scene_review?:SavedReview;calibration_coverage?:Coverage;transport_metrics?:Record<string,TransportMetrics>;transport_status?:Record<string,{session_id:string;generation:number;outcome:string;sequence?:number|null}>;calibration_projection?:Projection;calibration_bindings?:Record<string,{model:string;firmware:string;transport:string}>;library?:Library;audio_sources?:AudioSource[];recovery_required?:Recovery[]; recovery_journal_fault?:boolean; schema_version: 1; instance_id: string; output_mode: "preview" | "physical_candidate" | "simulation"; physical_output_enabled: boolean; hardware_qualified?: boolean; enrolled_devices?: string[]; manual_result?: "confirmed" | "unconfirmed"; manual_observation?:{device_id:string;state:{power:boolean;target:RGB;kelvin?:number|null;native_hsv?:string|null}}; sessions: Session[]; targets: Record<string, {target: RGB}>};
+type ManualObservation={device_id:string;state:{power:boolean;target:RGB;kelvin?:number|null;native_hsv?:string|null}};
+type ManualReceipt={request_id:string;op:Manual["op"];outcome:"pending"|"confirmed"|"unconfirmed";observation?:ManualObservation};
+type Snapshot = {manual_receipts?:Record<string,ManualReceipt>;ha_extension_profiles?:HAProfileRow[];tuya_static_readback?:Record<string,{session_id:string;generation:number;readback_generation?:number;sequence:number;outcome:"confirmed"|"unconfirmed";expected_hsv:string;reported_hsv:string|null;reported_power:boolean|null}>;published_scene_id?:string;trial_result?:TrialResult;test_history?:TestHistory;trial_templates?:TrialTemplate[];trial_preparation?:TrialPreparation;admission_review?:{devices:AdmissionRow[];state_read_only:true;hardware_qualified:false};trial_frame_rates?:Record<string,number>;trial_evidence?:Record<string,{positions:Record<string,number>;stop_reason:string|null;active_seconds:number|null}>;maintenance_holds?:MaintenanceHold[];maintenance_supported_devices?:string[];quota_monitor?:QuotaMonitor;simulation_only?:boolean;effect_template_review?:EffectTemplateReview;prepared_scene_draft?:DraftValue;scene_draft_review?:DraftReview;communication_budgets?:Record<string,CommunicationBudget>;saved_scene_review?:SavedReview;calibration_coverage?:Coverage;transport_metrics?:Record<string,TransportMetrics>;transport_status?:Record<string,{session_id:string;generation:number;outcome:string;sequence?:number|null}>;calibration_projection?:Projection;calibration_bindings?:Record<string,{model:string;firmware:string;transport:string}>;library?:Library;audio_sources?:AudioSource[];recovery_required?:Recovery[]; recovery_journal_fault?:boolean; schema_version: 1; instance_id: string; output_mode: "preview" | "physical_candidate" | "simulation"; physical_output_enabled: boolean; hardware_qualified?: boolean; enrolled_devices?: string[]; manual_result?: "confirmed" | "unconfirmed"; manual_observation?:ManualObservation; sessions: Session[]; targets: Record<string, {target: RGB}>};
 type StopPolicy = "restore" | "hold" | "off";
 type Start = {trial_fps?:number;stop_policy?: StopPolicy; instance_id?: string; op: "start"; request_id: string; zone_id: string; devices: string[]; positions?:Record<string,number>; effect: Timing & {kind: string; period_seconds: number; brightness: number; color?:number[];width?:number;kelvin?:number;neutral_devices?:string[];audio_source?:string;layers?:Layer[];tracks?:Track[];loop?:boolean;auto_end?:boolean}};
 type CalibrationStartRequest=Extract<CalibrationCommand,{op:"calibration_start"}>&{trial_fps?:never};
@@ -447,6 +449,7 @@ class LightCadencePanel extends LitElement {
       if(restarted&&this.focused)this.status="Die Lichtsteuerung wurde neu gestartet. Prüfe laufende Wiedergaben und Wiederherstellungen.";
       else if(!this.online) this.status=this.focused?(state.physical_output_enabled?"Mit der lokalen Lichtsteuerung verbunden.":"Mit der lokalen Vorschau verbunden."):state.simulation_only?(this.catalog?.native_simulation?"Connected · isolated HA simulation":"Connected · synthetic workbench"):state.physical_output_enabled?"Connected · hardware candidate (unqualified)":"Connected · preview only";
       this.online=true;
+      this.reconcileManualReceipts();
       this.reconcileManualObservation();
     } catch(error) {
       if(epoch===this.epoch) {this.online=false; this.entry=undefined; this.status=explain(error,this.focused);}
@@ -686,19 +689,10 @@ class LightCadencePanel extends LitElement {
       if(payload.op==="maintenance_hold"||payload.op==="maintenance_cancel_unused"){this.maintenanceCancelId=undefined;this.quotaReview=undefined;this.quotaMessage="";}
       if(payload.op==="start"||payload.op==="scene_start") this.pendingStart=undefined;
       if(payload.op==="calibration_start"&&this.pendingStart?.op==="calibration_start"&&this.pendingStart.request_id===payload.request_id){this.pendingStart=undefined;this.calibrationDiscard=false;}
-      if(payload.op==="manual_brightness"&&state.manual_result==="confirmed"){
-        const o=state.manual_observation,t=o?.state.target;
-        if(o?.device_id!==payload.device_id||o.state.power!==true||!t||![t.red,t.green,t.blue,t.brightness].every(v=>typeof v==="number"&&Number.isFinite(v)&&v>=0&&v<=1)||Math.round(t.brightness*100)!==payload.brightness_pct)throw new Error("invalid brightness readback");
+      if(manual&&state.manual_result==="confirmed"&&state.instance_id===payload.instance_id){
+        if(!this.validManualReadback(payload,state.manual_observation))throw new Error("invalid brightness readback");
+        this.confirmManual(payload,state.manual_observation);
       }
-      if(manual&&state.manual_result==="confirmed"&&state.instance_id===payload.instance_id){this.pendingManual=undefined;this.pendingManualEntity=undefined;this.manualDiscard=false;if(payload.device_id===this.manualDevice&&this.manualSelectionMatches){this.manualObservedPower=payload.op!=="manual_off";this.manualObservation=this.manualObservationKey;if(payload.op==="manual_set"){
-        const target=payload.state;
-        this.manualBasis="kelvin" in target?"ct":"rgb";
-        this.manualKnownTarget={mode:this.manualBasis,color:"rgb" in target?"#"+target.rgb.map(v=>v.toString(16).padStart(2,"0")).join(""):this.manualColor,kelvin:"kelvin" in target?target.kelvin:this.manualKelvin,brightness:target.brightness_pct};
-      }else if(payload.op==="manual_brightness"&&state.manual_observation){
-        const o=state.manual_observation.state,t=o.target;
-        this.manualBasis=o.kelvin!=null?"ct":"rgb";
-        this.manualKnownTarget={mode:this.manualBasis,color:this.layerHex([t.red,t.green,t.blue]),kelvin:o.kelvin??this.manualKelvin,brightness:payload.brightness_pct};
-      }}}
       if(payload.op==="scene_start"){this.quickRequest=undefined;this.quickScene=undefined;this.quickRefusal=undefined;this.uncertainSceneRequest=undefined;this.quickDiscard=false;if(this.view==="play")this.jump("running");}
       if(payload.op==="start"){if(payload.request_id===this.groupRequest){this.groupRequest=undefined;this.groupSelection=[];this.groupMode="rgb";this.groupDiscard=false;if(this.primaryWorkspace)this.jump("running");}else if(payload.trial_fps)this.studioPrepared=undefined;else{this.setSelection([]); this.zone="";if(this.primaryWorkspace)this.jump("running");}}
       this.status=this.focused?this.commandStatus(payload,state):payload.op==="maintenance_hold"?"Local maintenance reserved — no restart sent":payload.op==="maintenance_cancel_unused"?"Unused reservation cancelled — not a reboot verification":payload.op==="effect_template_review"?"Effect template reviewed — no show started or saved":payload.op==="scene_review"?"Saved scene sample reviewed — no lamp commands":payload.op==="library_save"||payload.op==="library_delete"?"Library updated — no lamp commands sent":payload.op==="recover"?(state.manual_result==="confirmed"?"Recovery resolved after state readback":"Recovery unconfirmed — inspect the lamp before making a new decision"):manual?(state.manual_result==="confirmed"?"Manual state readback confirmed (not optical confirmation)":"Manual outcome unconfirmed — inspect device before another command"):state.physical_output_enabled?"Engine command accepted · not optical confirmation":"Preview command confirmed";
@@ -1120,6 +1114,45 @@ class LightCadencePanel extends LitElement {
   private get hasOutstandingManual(){return !!this.pendingManual||this.parkedManual.size>0;}
   private manualPendingFor(id:string){return this.pendingManual?.device_id===id||this.parkedManual.has(id);}
   private get manualRetryReady(){const p=this.pendingManual;return !!p&&p.instance_id===this.snapshot?.instance_id&&!!this.pendingManualEntity&&this.controlLights.some(l=>l.id===p.device_id&&l.entity_id===this.pendingManualEntity&&l.available);}
+  private validManualReadback(payload:Manual,o?:ManualObservation){
+    if(payload.op!=="manual_brightness")return true;
+    const t=o?.state?.target;
+    return o?.device_id===payload.device_id&&o.state.power===true&&!!t&&[t.red,t.green,t.blue,t.brightness].every(v=>typeof v==="number"&&Number.isFinite(v)&&v>=0&&v<=1)&&Math.round(t.brightness*100)===payload.brightness_pct;
+  }
+  private confirmManual(payload:Manual,observation?:ManualObservation){
+    if(this.pendingManual?.request_id!==payload.request_id)return;
+    this.pendingManual=undefined;this.pendingManualEntity=undefined;this.manualDiscard=false;
+    if(payload.device_id!==this.manualDevice||!this.manualSelectionMatches)return;
+    this.manualObservedPower=payload.op!=="manual_off";this.manualObservation=this.manualObservationKey;
+    if(payload.op==="manual_set"){
+      const target=payload.state;
+      this.manualBasis="kelvin" in target?"ct":"rgb";
+      this.manualKnownTarget={mode:this.manualBasis,color:"rgb" in target?"#"+target.rgb.map(v=>v.toString(16).padStart(2,"0")).join(""):this.manualColor,kelvin:"kelvin" in target?target.kelvin:this.manualKelvin,brightness:target.brightness_pct};
+    }else if(payload.op==="manual_brightness"&&observation){
+      const o=observation.state,t=o.target;
+      this.manualBasis=o.kelvin!=null?"ct":"rgb";
+      this.manualKnownTarget={mode:this.manualBasis,color:this.layerHex([t.red,t.green,t.blue]),kelvin:o.kelvin??this.manualKelvin,brightness:payload.brightness_pct};
+    }
+  }
+  private reconcileManualReceipts(){
+    const s=this.snapshot,receipts=s?.manual_receipts;
+    if(!s||!receipts||!this.online||this.busy||!this.hasOutstandingManual)return;
+    const confirmed=(p:Manual,entity?:string)=>{
+      const row=receipts[p.device_id];
+      return p.instance_id===s.instance_id&&!!entity&&this.controlLights.some(l=>l.id===p.device_id&&l.entity_id===entity&&l.available)&&
+        row?.request_id===p.request_id&&row.op===p.op&&row.outcome==="confirmed"&&this.validManualReadback(p,row.observation);
+    };
+    let settled=0;
+    for(const [id,entry] of this.parkedManual){
+      if(confirmed(entry.request,entry.entity)){this.parkedManual.delete(id);settled++;}
+    }
+    const p=this.pendingManual;
+    if(p&&confirmed(p,this.pendingManualEntity)){this.confirmManual(p,receipts[p.device_id].observation);settled++;}
+    if(settled){
+      this.status=this.ui("Gerätezustand durch Rücklesen bestätigt (verspätete Antwort abgeglichen, keine optische Bestätigung).","Manual state readback confirmed by later receipt (not optical confirmation).");
+      this.requestUpdate();
+    }
+  }
   private reviewOutstandingManual(id?:string){
     const target=id??this.pendingManual?.device_id??this.parkedManual.keys().next().value;
     if(this.busy||!target)return;

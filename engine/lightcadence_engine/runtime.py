@@ -595,6 +595,9 @@ class PhysicalRuntime(PreviewRuntime):
         self.physical.effect_preflight = self.require_effect_compatibility
         self._closing = False
         self._manual = {}
+        # Bounded by the enrolled device set; the existing request-ID ledger
+        # remains authoritative for idempotent explicit retries.
+        self._manual_latest = {}
         self._ending = {}
         self.enrolled_devices = tuple(sorted(p.device_id for p in profiles))
         # Configuration is the single source of truth, independent of the
@@ -699,6 +702,16 @@ class PhysicalRuntime(PreviewRuntime):
                           if self.manager.owner(device) == status.session_id
                           and self.manager.snapshot(status.session_id).generation == status.generation
                       })
+        # Last manual receipt per device, available in the existing read-only
+        # snapshot. This is historical native readback, not a new device probe.
+        result["manual_receipts"] = {}
+        for device, request_id in self._manual_latest.items():
+            fingerprint, receipt = self._manual[request_id]
+            row = {"request_id": request_id, "op": fingerprint[0],
+                   "outcome": receipt[0] if receipt is not None else "pending"}
+            if receipt is not None and receipt[1] is not None:
+                row["observation"] = {"device_id": device, "state": asdict(receipt[1])}
+            result["manual_receipts"][device] = row
         # A point-in-time native report, scoped to the current session epoch.
         # It is neither continuously fresh readback nor optical confirmation.
         result["tuya_static_readback"]={
@@ -1353,6 +1366,7 @@ class PhysicalRuntime(PreviewRuntime):
                 manual_result,manual_observation = previous[1]
             else:
                 self._manual[request_id] = (fingerprint, None)
+                self._manual_latest[device] = request_id
                 # Never replay an uncertain manual write under the same ID,
                 # even after cancellation or loss of the HTTP response.
                 try:

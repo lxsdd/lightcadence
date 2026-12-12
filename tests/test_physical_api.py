@@ -356,6 +356,44 @@ class PhysicalApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.authority.writes), 1)
         self.assertFalse(self.runtime.physical._adapters["lamp"].transport.ready)
 
+    async def test_manual_receipts_pending_and_confirmed_read_only(self):
+        entered, release = asyncio.Event(), asyncio.Event()
+        write = self.authority.write
+        async def delayed(profile, state):
+            entered.set()
+            await release.wait()
+            return await write(profile, state)
+        self.authority.write = delayed
+        command = {"op": "manual_set", "request_id": "late", "device_id": "lamp", "state": MANUAL}
+        pending = asyncio.create_task(self.request(command))
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            for _ in range(2):
+                code, state = await self.request(path="/v1/state")
+                self.assertEqual(code, 200)
+                self.assertEqual(state["manual_receipts"], {"lamp": {
+                    "request_id": "late", "op": "manual_set", "outcome": "pending"}})
+                self.assertEqual(self.authority.writes, [])
+        finally:
+            release.set()
+            code, result = await pending
+        self.assertEqual(code, 200)
+        self.assertEqual(result["manual_result"], "confirmed")
+        _, state = await self.request(path="/v1/state")
+        self.assertEqual(state["manual_receipts"]["lamp"], {
+            "request_id": "late", "op": "manual_set", "outcome": "confirmed"})
+        self.assertEqual(len(self.authority.writes), 1)
+        self.authority.apply = False
+        next_command = {**command, "request_id": "next", "state": {**MANUAL,
+            "target": {"red": 1, "green": 0, "blue": 0, "brightness": .5}}}
+        _, result = await self.request(next_command)
+        self.assertEqual(result["manual_result"], "unconfirmed")
+        _, result = await self.request(command)
+        self.assertEqual(result["manual_result"], "confirmed")
+        self.assertEqual(result["manual_receipts"]["lamp"], {
+            "request_id": "next", "op": "manual_set", "outcome": "unconfirmed"})
+        self.assertEqual(len(self.authority.writes), 2)
+
     async def test_manual_unconfirmed_is_not_replayed(self):
         await self.start()
         self.authority.apply = False
@@ -424,6 +462,7 @@ class PhysicalApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(code,200)
         self.assertEqual(result["manual_result"],"confirmed")
         self.assertEqual(result["manual_observation"],{"device_id":"lamp","state":{"power":True,"target":{"red":.2,"green":.4,"blue":.8,"brightness":.37},"kelvin":None,"native_hsv":None}})
+        self.assertEqual(result["manual_receipts"]["lamp"], {"request_id":"brightness","op":"manual_brightness","outcome":"confirmed","observation":result["manual_observation"]})
         self.assertEqual(self.authority.writes,[DeviceState(True,LightTarget(.2,.4,.8,.37))])
         self.assertIsNone(self.runtime.manager.owner("lamp"))
         self.assertEqual((await self.request(payload))[0],200)

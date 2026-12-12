@@ -1176,7 +1176,14 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
                 result=await command(power_ws,3,"lightcadence/physical",entry_id=entry_id,payload={**off,"request_id":"panel-power-off-again"})
                 assert result["success"] and authority.states[a.id]==_decode("off",71,0x4080ff)
                 dim={**off,"op":"manual_brightness","request_id":"panel-brightness","brightness_pct":43}
-                result=await command(power_ws,4,"lightcadence/physical",entry_id=entry_id,payload=dim)
+                # A slow but successful native read/write/readback must not
+                # be truncated by the shorter generic HA bridge timeout.
+                original_write=authority.write
+                async def slow_manual_write(profile,state):
+                    await asyncio.sleep(6.1)
+                    return await original_write(profile,state)
+                with patch.object(authority,"write",new=slow_manual_write):
+                    result=await command(power_ws,4,"lightcadence/physical",entry_id=entry_id,payload=dim)
                 assert result["success"] and result["result"]["manual_result"]=="confirmed",result
                 assert result["result"]["manual_observation"]["device_id"]==a.id
                 assert authority.states[a.id]==_decode("on",43,0x4080ff)
@@ -1185,6 +1192,10 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
                 assert result["success"] and authority.states[a.id]==_decode("on",71,0x4080ff)
                 result=await command(power_ws,6,"lightcadence/physical",entry_id=entry_id,payload={**off,"request_id":"panel-off-final"})
                 assert result["success"] and authority.states[a.id]==_decode("off",71,0x4080ff)
+                receipt=await command(power_ws,7,"lightcadence/state",entry_id=entry_id)
+                assert receipt["success"] and receipt["result"]["manual_receipts"][a.id]=={
+                    "request_id":"panel-off-final","op":"manual_off","outcome":"confirmed"},receipt
+                print("HA_RUNTIME_MANUAL_LATE_RECEIPT_AND_TIMEOUT_BUDGET=PASS")
                 print("HA_RUNTIME_ORDINARY_LIGHT_CONTROLS=PASS")
             # An explicit HA automation action uses the same engine reservation,
             # not a second LAN writer. Invalid and unenrolled actions do not detach.

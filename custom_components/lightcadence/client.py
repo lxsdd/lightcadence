@@ -87,11 +87,17 @@ class EngineClient:
         self.browser_audio_busy = False
 
     async def _request(self, method, path, payload=None):
+        # A native manual operation may need three sequential two-second
+        # read/write/readback transactions, plus bridge overhead. The ordinary
+        # state, other commands and audio retain their existing budgets.
+        manual = (self.physical and method == "POST" and path == "/physical"
+                  and isinstance(payload, dict) and payload.get("op") in
+                  ("manual_set", "manual_on", "manual_off", "manual_brightness"))
         try:
             async with self.session.request(
                 method, self.base + path,
                 headers={"Authorization": "Bearer " + self._token},
-                json=payload, allow_redirects=False, timeout=ClientTimeout(total=5),
+                json=payload, allow_redirects=False, timeout=ClientTimeout(total=10 if manual else 5),
             ) as response:
                 if response.status == 401:
                     raise EngineError("unauthorized")

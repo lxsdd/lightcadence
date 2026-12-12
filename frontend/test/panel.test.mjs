@@ -2064,6 +2064,28 @@ try {
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       const isolated=await page.evaluate(n=>window.focusCalls.filter(x=>x.payload).slice(n).map(x=>x.payload),isolationBefore);
       assert.equal(isolated.length,3);assert.equal(isolated[0].device_id,"a");assert.equal(isolated[1].device_id,"b");assert.deepEqual(isolated[2],isolated[0]);
+      // A late exact readback in the existing polling snapshot resolves the
+      // request without dispatching the original write again.
+      await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
+      await page.evaluate(()=>window.focusManualResult="uncertain");
+      const lateBefore=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length);
+      await quickA.getByRole("button",{name:"Direkt Grün: Reference A",exact:true}).click();
+      await main.locator(".toolbar").getByText(/Anfrage nicht bestätigt/).waitFor();
+      const late=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload);
+      await page.evaluate(p=>window.focusState.manual_receipts={a:{request_id:"wrong-id",op:p.op,outcome:"confirmed"}},late);
+      await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
+      await page.waitForFunction(()=>{const el=document.querySelector("lightcadence-ha-panel");return !el.refreshing&&el.snapshot?.manual_receipts?.a?.request_id==="wrong-id";});
+      assert.equal(await quickA.getByLabel("Farbe: Reference A",{exact:true}).isDisabled(),true);
+      await page.evaluate(p=>window.focusState.manual_receipts.a={request_id:p.request_id,op:p.op,outcome:"pending"},late);
+      await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
+      await page.waitForFunction(()=>{const el=document.querySelector("lightcadence-ha-panel");return !el.refreshing&&el.snapshot?.manual_receipts?.a?.outcome==="pending";});
+      assert.equal(await quickA.getByLabel("Farbe: Reference A",{exact:true}).isDisabled(),true);
+      await page.evaluate(()=>{window.focusState.manual_receipts.a.outcome="confirmed";window.focusManualResult="confirmed";});
+      await main.locator('input[aria-label="Farbe: Reference A"]:enabled').waitFor();
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),lateBefore+1);
+      await quickA.getByRole("button",{name:"Direkt Blau: Reference A",exact:true}).click();
+      await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),lateBefore+2);
       assert.deepEqual(pageErrors,[]);
       await page.close();
     }

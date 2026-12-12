@@ -179,7 +179,7 @@ class LightCadencePanel extends LitElement {
   private studioBlock():string{
     if(!this.online||!this.snapshot)return "Zuerst die lokale Engine verbinden.";
     if(!this.snapshot.physical_output_enabled||this.catalog?.simulation_only)return "Nur in der lokalen Hardware-Anwendung verfügbar.";
-    if(this.busy||this.pendingStart||this.pendingManual)return "Laufende oder unklare Anfrage zuerst abschließen.";
+    if(this.busy||this.pendingStart||this.hasOutstandingManual)return "Laufende oder unklare Anfrage zuerst abschließen.";
     if(this.snapshot.recovery_journal_fault||this.snapshot.recovery_required?.some(r=>!r.binding_matches)||this.snapshot.maintenance_holds?.some(r=>!r.binding_matches))return "Offene Wiederherstellung oder Gerätezuordnung prüfen.";
     if(!this.studioDevices.length)return "Mindestens eine Leuchte auswählen.";
     if(this.studioDevices.some(id=>!this.controlLights.some(l=>l.id===id&&l.available)))return "Auswahl enthält eine nicht verfügbare Leuchte.";
@@ -346,10 +346,10 @@ class LightCadencePanel extends LitElement {
   private get currentSavedReview(){const r=this.savedReview,s=this.snapshot;if(!this.online||!r||!s?.library||s.library.fault||r.instance_id!==s.instance_id||r.library_revision!==s.library.revision||r.scene_id!==this.selectedScene||r.elapsed!==this.reviewElapsed||(r.path_id?(r.floorplan_id+"/"+r.path_id):"")!==this.spatialPath)return undefined;return r;}
   private sampleAttributes(t?:RGB):Record<string,unknown>|undefined{if(!t)return undefined;if(t.power_off===true)return {state:"off"};if(t.brightness===0||Math.max(t.red,t.green,t.blue)===0)return {state:"dark"};return {state:"on",brightness:Math.round(t.brightness*255),...(t.kelvin!==undefined?{color_temp_kelvin:t.kelvin}:{rgb_color:[t.red,t.green,t.blue].map(v=>Math.round(255*(v<=.0031308?12.92*v:1.055*v**(1/2.4)-.055)))})};}
   private get spatialReview():SceneReview|undefined{if(this.reviewSource==="draft"){const r=this.draftSpatialReview,s=this.snapshot;return this.online&&r&&s&&r.instance===s.instance_id&&r.revision===s.library?.revision&&!s.library?.fault&&Object.entries(r.bindings??{}).every(([id,entity])=>(this.catalog?.spatial_lights??this.catalog?.lights??[]).some(l=>l.id===id&&l.entity_id===entity))?r:undefined;}if(this.reviewSource==="saved"){const r=this.currentSavedReview;if(!r)return undefined;return {name:r.scene_name+" · "+r.elapsed+" s",revision:r.library_revision,instance:r.instance_id,complete:r.sample_clear,sample:true,rows:Object.fromEntries(Object.entries(r.targets).map(([id,row])=>[id,{original:this.sampleAttributes(row.nominal)!,corrected:row.status==="blocked"?undefined:this.sampleAttributes(row.corrected),status:row.status,reason:row.reason}]))};}const item=this.nativeInspection,p=this.nativeProjection,s=this.snapshot,f=this.nativeFence;if(!this.online||!item||!p||!s?.library||s.library.fault||!f||p.fingerprint!==item.fingerprint||p.instance_id!==s.instance_id||p.revision!==s.library.revision||f.instance!==s.instance_id||f.revision!==s.library.revision)return undefined;return {name:item.name,revision:p.revision,instance:p.instance_id,complete:p.complete,rows:Object.fromEntries((item.projection_targets??[]).map(t=>{const r=p.targets[t.device_id];return [t.device_id,{original:t.original,corrected:r?.ha,status:r?.status??"blocked",reason:r?.reason,comparisonBlocked:r?.comparison_blocked,offSupported:r?.off_comparison_supported}];}))};}
-  private stageFloorCalibration(e:CustomEvent<CalibrationSelection>){const v=e.detail,s=this.snapshot;if(!this.online||this.busy||this.pendingStart||this.pendingManual||!s||!this.candidateMode||s.library?.fault||v.instance!==s.instance_id||v.revision!==s.library?.revision||!s.calibration_bindings?.[v.device]||!this.controlLights.some(l=>l.id===v.device&&l.available&&(!v.sceneGoal||l.entity_id===v.sceneGoal.entity_id))||(v.sceneGoal&&!validCalibrationGoal(v.sceneGoal.nominal)))return;this.floorSelection=structuredClone(v);this.calibrationOpen=true;if(this.focused)this.jump("calibration-title");}
+  private stageFloorCalibration(e:CustomEvent<CalibrationSelection>){const v=e.detail,s=this.snapshot;if(!this.online||this.busy||this.pendingStart||this.hasOutstandingManual||!s||!this.candidateMode||s.library?.fault||v.instance!==s.instance_id||v.revision!==s.library?.revision||!s.calibration_bindings?.[v.device]||!this.controlLights.some(l=>l.id===v.device&&l.available&&(!v.sceneGoal||l.entity_id===v.sceneGoal.entity_id))||(v.sceneGoal&&!validCalibrationGoal(v.sceneGoal.nominal)))return;this.floorSelection=structuredClone(v);this.calibrationOpen=true;if(this.focused)this.jump("calibration-title");}
   private stageDraftSeed(e:CustomEvent<DraftSeed>){
     const v=e.detail,s=this.snapshot,lib=s?.library;
-    if(!this.online||this.busy||this.pendingStart||this.pendingManual||!lib||lib.fault||v.instance!==s?.instance_id||v.revision!==lib.revision||!v.targets.length)return;
+    if(!this.online||this.busy||this.pendingStart||this.hasOutstandingManual||!lib||lib.fault||v.instance!==s?.instance_id||v.revision!==lib.revision||!v.targets.length)return;
     const ids=v.targets.map(t=>t.id);
     if(new Set(ids).size!==ids.length||!v.targets.every(t=>this.controlLights.some(l=>l.id===t.id&&l.entity_id===t.entity_id)))return;
     if(!v.targets.every(({nominal:n})=>[n.red,n.green,n.blue,n.brightness].every(x=>Number.isFinite(x)&&x>=0&&x<=1)&&n.brightness>0&&(n.kelvin===undefined||this.validKelvin(n.kelvin))))return;
@@ -365,7 +365,7 @@ class LightCadencePanel extends LitElement {
     if(this.focused)this.jump("setup");
   }
   private selectFloor(e:CustomEvent<{devices:string[];zone_id:string|null;name:string}>){
-    if(this.busy||!this.online||this.pendingStart||this.pendingManual)return;
+    if(this.busy||!this.online||this.pendingStart||this.hasOutstandingManual)return;
     const d=e.detail;
     if(!d.devices.length||!d.devices.every(id=>this.controlLights.some(l=>l.id===id))){this.status="Selection includes lights unavailable for independent control";return;}
     this.setSelection(d.devices);this.zone=d.name;this.spatialPath="";this.selectedScene="";
@@ -495,7 +495,7 @@ class LightCadencePanel extends LitElement {
     });
   }
   private liveScope(s:Session){
-    return this.isConnected&&this.view==="running"&&this.online&&!this.pendingStart&&!this.pendingManual&&this.liveStaticAvailable(s)&&
+    return this.isConnected&&this.view==="running"&&this.online&&!this.pendingStart&&!this.hasOutstandingManual&&this.liveStaticAvailable(s)&&
       !this.snapshot?.recovery_journal_fault&&
       !this.snapshot?.recovery_required?.some(r=>!r.binding_matches||s.devices.includes(r.device_id))&&
       !this.snapshot?.maintenance_holds?.some(r=>!r.binding_matches||s.devices.includes(r.device_id))&&
@@ -646,6 +646,7 @@ class LightCadencePanel extends LitElement {
     }
     const manual=payload.op==="manual_set" || payload.op==="manual_off" || payload.op==="manual_on" || payload.op==="manual_brightness";
     if(manual && !this.candidateMode) return;
+    if(manual&&this.pendingManual===payload&&!this.pendingManualEntity)this.pendingManualEntity=this.controlLights.find(l=>l.id===payload.device_id)?.entity_id;
     const epoch=++this.epoch; this.refreshing=false; this.busy=true; this.status=this.ui("Anfrage wird bearbeitet …","Applying engine command…");
     if(payload.op==="calibration_project")this.calibrationProjection=undefined;
     if(payload.op==="effect_template_review"){this.effectTemplateReview=undefined;this.effectTemplateKey="";}
@@ -689,7 +690,7 @@ class LightCadencePanel extends LitElement {
         const o=state.manual_observation,t=o?.state.target;
         if(o?.device_id!==payload.device_id||o.state.power!==true||!t||![t.red,t.green,t.blue,t.brightness].every(v=>typeof v==="number"&&Number.isFinite(v)&&v>=0&&v<=1)||Math.round(t.brightness*100)!==payload.brightness_pct)throw new Error("invalid brightness readback");
       }
-      if(manual&&state.manual_result==="confirmed"&&state.instance_id===payload.instance_id){this.pendingManual=undefined;this.manualDiscard=false;if(payload.device_id===this.manualDevice&&this.manualSelectionMatches){this.manualObservedPower=payload.op!=="manual_off";this.manualObservation=this.manualObservationKey;if(payload.op==="manual_set"){
+      if(manual&&state.manual_result==="confirmed"&&state.instance_id===payload.instance_id){this.pendingManual=undefined;this.pendingManualEntity=undefined;this.manualDiscard=false;if(payload.device_id===this.manualDevice&&this.manualSelectionMatches){this.manualObservedPower=payload.op!=="manual_off";this.manualObservation=this.manualObservationKey;if(payload.op==="manual_set"){
         const target=payload.state;
         this.manualBasis="kelvin" in target?"ct":"rgb";
         this.manualKnownTarget={mode:this.manualBasis,color:"rgb" in target?"#"+target.rgb.map(v=>v.toString(16).padStart(2,"0")).join(""):this.manualColor,kelvin:"kelvin" in target?target.kelvin:this.manualKelvin,brightness:target.brightness_pct};
@@ -773,7 +774,7 @@ class LightCadencePanel extends LitElement {
     void this.send(payload);
   }
   private async nativeRequest(action:"list"|"inspect"|"import"|"project"|"compare"|"compareFull") {
-    if(this.catalog?.simulation_only||!this.hass||!this.entry||!this.online||this.busy||this.pendingStart||this.pendingManual)return;
+    if(this.catalog?.simulation_only||!this.hass||!this.entry||!this.online||this.busy||this.pendingStart||this.hasOutstandingManual)return;
     const lib=this.snapshot?.library, state=this.snapshot;
     if(!lib||!state)return;
     if(action==="inspect"&&!this.nativeScenes.some(row=>row.id===this.nativeSelected&&row.native))return;
@@ -817,7 +818,7 @@ class LightCadencePanel extends LitElement {
     finally{if(epoch===this.epoch){this.busy=false;void this.refresh();}}
   }
   private openNativeScenes(){
-    if(!this.primaryWorkspace||this.catalog?.simulation_only||!this.online||this.busy||this.pendingStart||this.pendingManual||!this.snapshot?.library)return;
+    if(!this.primaryWorkspace||this.catalog?.simulation_only||!this.online||this.busy||this.pendingStart||this.hasOutstandingManual||!this.snapshot?.library)return;
     this.jump("library");this.focusSection("native-ha-scenes");void this.nativeRequest("list");
   }
   private renderNativeImport(locked:boolean) {
@@ -848,7 +849,7 @@ class LightCadencePanel extends LitElement {
     if(!z.devices.every(d=>this.controlLights.some(l=>l.id===d))) {this.status="Zone contains missing or related registry devices";return;}
     this.loadedLibraryRevision=this.snapshot?.library?.revision??-1;this.spatialPath="";this.selectedZone=z.id;this.zone=z.name;this.setSelection(z.devices);this.selectedScene="";
   }
-  private reviewSavedScene(){const s=this.snapshot,lib=s?.library,scene=lib?.scenes.find(x=>x.id===this.selectedScene),zone=lib?.zones.find(z=>z.id===scene?.zone_id);if(!s||!this.candidateMode||!lib||lib.fault||!scene||!zone||this.loadedLibraryRevision!==lib.revision||!Number.isFinite(this.reviewElapsed)||this.reviewElapsed<0||this.pendingStart||this.pendingManual)return;
+  private reviewSavedScene(){const s=this.snapshot,lib=s?.library,scene=lib?.scenes.find(x=>x.id===this.selectedScene),zone=lib?.zones.find(z=>z.id===scene?.zone_id);if(!s||!this.candidateMode||!lib||lib.fault||!scene||!zone||this.loadedLibraryRevision!==lib.revision||!Number.isFinite(this.reviewElapsed)||this.reviewElapsed<0||this.pendingStart||this.hasOutstandingManual)return;
     const audio=scene.effect.kind==="audio_spectrum"||scene.effect.layers?.some(l=>l.effect.kind==="audio_spectrum")||scene.effect.tracks?.some(t=>t.clips.some(c=>c.layer.effect.kind==="audio_spectrum"));
     if(audio&&!this.audioSource)return;
     const path=this.spatialPath?lib.spatial_paths?.find(p=>p.floorplan_id+"/"+p.path_id===this.spatialPath&&p.zone_id===zone.id&&p.positions):undefined;if(this.spatialPath&&!path)return;
@@ -889,7 +890,7 @@ class LightCadencePanel extends LitElement {
   private renderSavedReview(locked:boolean){const r=this.currentSavedReview;return html`<p>Inspect a saved scene at one explicit time, using its saved zone and selected path. Uses saved definition, not unsaved editor changes. Audio uses the renderer fallback, not live audio. The sample is not a safety proof. A separate conservative whole-effect check covers declared native CT exclusions and native white compatibility.</p><label>Review sample (seconds)<input aria-label="Review sample seconds" type="number" min="0" step=".1" .value=${String(this.reviewElapsed)} @input=${(e:Event)=>this.reviewElapsed=(e.target as HTMLInputElement).valueAsNumber}></label><button ?disabled=${locked||this.loadedLibraryRevision!==this.snapshot?.library?.revision||!Number.isFinite(this.reviewElapsed)||this.reviewElapsed<0} @click=${()=>this.reviewSavedScene()}>Review saved scene sample</button>${r?html`${r.content_fingerprint?html`<details><summary>${this.ui("Geprüfter Inhaltsstand für HA-Zeitstart","Reviewed content fingerprint for HA timed start")}</summary><p>${this.ui("Diesen Wert als expected_content_fingerprint beim HA-Start angeben. Änderungen an relevanten Showdaten verhindern den Start; keine optische oder Installationsbestätigung.","Pass this value as expected_content_fingerprint. Not optical or installation proof.")}</p><code style="overflow-wrap:anywhere">${r.content_fingerprint}</code></details>${this.focused?html`<button ?disabled=${locked||!r.sample_clear||r.compatibility?.clear===false||r.audio_fallback||this.spatialKey(this.snapshot?.library?.scenes.find(s=>s.id===r.scene_id)?.spatial_path)!==this.spatialPath} @click=${()=>this.selectReviewedScene()}>Geprüfte Lichtstimmung auswählen</button>`:nothing}`:nothing}<p role="status">${r.scene_name} · ${r.elapsed} s · ${r.sample_clear?"Sample not excluded":"Blocked sample"}${r.audio_fallback?" · Audio fallback":""}. ${r.path_id?"Saved spatial path":"Ordered lamps"}. Current-owner and recovery indicators are advisory at review time.</p>${r.compatibility?html`<h3>Whole-effect compatibility</h3><p role="status">${r.compatibility.clear?"Clear of declared CT exclusions for the whole effect":"Whole-effect admission blocked"}. Includes all elapsed times and allowed mixer gains. Not hardware qualification; unknown physical limits remain unknown.</p>${Object.entries(r.compatibility.devices).map(([id,row])=>html`<article><h4>${this.name(id)}</h4><p>${row.status==="clear_declared_limits"?"No declared conflict":row.reasons.join("; ")}</p>${row.ranges.map(range=>html`<p>${range.native_kelvin} K · ${range.positive_pct_min===null?"No positive CT command":range.positive_pct_min+"–"+range.positive_pct_max+"% conservative native range"}${range.start!==null?` · authored span ${range.start}–${range.end}`:""}${range.excluded_pct.length?" · intersects excluded levels: "+range.excluded_pct.join(", ")+"%":""}</p>`)}</article>`)}`:nothing}${Object.entries(r.targets).map(([id,row])=>html`<article><h4>${this.name(id)}</h4><p>Position ${Math.round(row.position*100)}% · ${row.transport?.kind??"Not enrolled"} · ${row.profile?.name??"No active correction profile"}</p><p>Original ${JSON.stringify(this.sampleAttributes(row.nominal))} · Corrected ${JSON.stringify(this.sampleAttributes(row.corrected)??null)}</p><p>${row.reason??"Sample not excluded"}${row.owner?" · Leased at review":""}${row.recovery_required?" · Recovery required":""}</p></article>`)}<p>Open the saved floor and choose Original/Calibrated scene targets to compare the sample spatially.</p>${this.timedPlanEditor(r,locked)}`:nothing}`;}
   private editFixedScene(scene:Scene){
     const s=this.snapshot,lib=s?.library;
-    if(!s||!lib||lib.fault||!this.online||this.busy||this.pendingStart||this.pendingManual)return;
+    if(!s||!lib||lib.fault||!this.online||this.busy||this.pendingStart||this.hasOutstandingManual)return;
     const source=scene.draft_source;
     if(!source||!lib.scene_drafts?.some(d=>d.id===source.draft_id&&d.scenes.some(row=>row.key===source.scene_key))){
       this.status=this.ui("Kein eindeutig verknüpfter Entwurf vorhanden. Die gespeicherte Lichtstimmung bleibt unverändert.","No linked draft; saved scene remains unchanged.");return;
@@ -928,7 +929,7 @@ class LightCadencePanel extends LitElement {
     const request=this.effectTemplateRequest,r=this.effectTemplateReview;
     return request&&r&&r.instance_id===request.instance_id&&r.revision===request.revision&&JSON.stringify(request)===this.effectTemplateKey?r:undefined;
   }
-  private reviewEffectTemplate(){const request=this.effectTemplateRequest;if(request&&!this.busy&&!this.pendingStart&&!this.pendingManual)void this.send(request);}
+  private reviewEffectTemplate(){const request=this.effectTemplateRequest;if(request&&!this.busy&&!this.pendingStart&&!this.hasOutstandingManual)void this.send(request);}
   private async readLocalCandidates(e:Event){
     const file=(e.target as HTMLInputElement).files?.[0],generation=++this.localFileGeneration;
     this.localCandidates=undefined;this.localCandidateId="";this.localCandidateMessage="";
@@ -943,7 +944,7 @@ class LightCadencePanel extends LitElement {
   private get boundLocalCandidate(){return this.localCandidates?bindLocalCandidate(this.localCandidates,this.localCandidateId,this.controlLights):undefined;}
   private async prepareLocalTimeline(){
     const candidate=this.boundLocalCandidate,s=this.snapshot,lib=s?.library;
-    if(!candidate?.ready||!s||!lib||lib.fault||!this.hass||!this.entry||!this.online||this.busy||this.pendingStart||this.pendingManual)return;
+    if(!candidate?.ready||!s||!lib||lib.fault||!this.hass||!this.entry||!this.online||this.busy||this.pendingStart||this.hasOutstandingManual)return;
     const generation=this.localFileGeneration,id=this.localCandidateId,epoch=++this.epoch;
     const payload:EffectTemplateCommand={op:"effect_template_review",instance_id:s.instance_id,revision:lib.revision,devices:candidate.devices,effect:candidate.effect};
     this.busy=true;this.refreshing=false;this.localCandidateMessage="Validating exact candidate with the engine…";
@@ -1014,7 +1015,7 @@ class LightCadencePanel extends LitElement {
   }
   private libraryWrite(kind:"zones"|"scenes",remove=false,create=false) {
     const state=this.snapshot, lib=state?.library;
-    if(!state||!lib||lib.fault||this.pendingStart||this.pendingManual) return;
+    if(!state||!lib||lib.fault||this.pendingStart||this.hasOutstandingManual) return;
     const id=create?null:(kind==="zones"?this.selectedZone:this.selectedScene)||null;
     if(remove&&!id)return;
     if(!remove&&(this.selectionIssue||this.selectionUnavailable.length)){this.status=this.selectionIssue||this.ui("Teilnehmer nicht verfügbar.","Selected lamps unavailable.");return;}
@@ -1032,7 +1033,7 @@ class LightCadencePanel extends LitElement {
   private audioReady(){return this.snapshot?.audio_sources?.some(s=>s.id===this.audioSource&&(!this.primaryWorkspace||s.status==="live"))===true;}
   private audioStatus(s:AudioSource){return s.status==="live"?"Signal aktiv":s.status==="lost"?"Signal unterbrochen":"Wartet auf Musik";}
   private chooseMusicSource(id:string){
-    if(!this.primaryWorkspace||this.view!=="audio"||!this.online||this.busy||this.pendingStart||this.pendingManual||this.snapshot?.recovery_journal_fault||
+    if(!this.primaryWorkspace||this.view!=="audio"||!this.online||this.busy||this.pendingStart||this.hasOutstandingManual||this.snapshot?.recovery_journal_fault||
         !this.snapshot?.audio_sources?.some(s=>s.id===id&&s.status==="live"))return;
     // Explicit navigation only; no capture, playback, device acquisition or output.
     this.effect="audio_spectrum";this.audioSource=id;this.jump("setup");
@@ -1041,7 +1042,7 @@ class LightCadencePanel extends LitElement {
   // admission/restore contract. Never inherit a hidden effect-editor setting.
   private musicZoneProblem(source:string,zoneId:string){
     const s=this.snapshot,lib=s?.library,z=lib?.zones.find(row=>row.id===zoneId);
-    if(!this.primaryWorkspace||!this.online||!s?.physical_output_enabled||this.catalog?.simulation_only||this.busy||this.pendingStart||this.pendingManual)return "Lichtsteuerung momentan nicht bereit.";
+    if(!this.primaryWorkspace||!this.online||!s?.physical_output_enabled||this.catalog?.simulation_only||this.busy||this.pendingStart||this.hasOutstandingManual)return "Lichtsteuerung momentan nicht bereit.";
     if(!s.audio_sources?.some(a=>a.id===source&&a.status==="live"))return "Musiksignal nicht aktiv.";
     if(!lib||lib.fault||!z?.devices.length||new Set(z.devices).size!==z.devices.length)return "Lichtgruppe nicht verfügbar.";
     for(const id of z.devices){
@@ -1076,7 +1077,7 @@ class LightCadencePanel extends LitElement {
       ${lib.zones.map(z=>{const problem=this.musicZoneProblem(source.id,z.id),binding=this.musicZoneBinding(z.id),instance=state.instance_id,revision=lib.revision;return html`<div class="group-actions"><button ?disabled=${!!problem} @click=${()=>this.startMusicZone(source.id,z.id,instance,revision,binding)}>Musikshow starten: ${z.name}</button>${problem?html`<small>${problem}</small>`:nothing}</div>`;})}</details>`;
   }
   private renderPrimaryAudio(sources:AudioSource[]){
-    const locked=!this.online||this.busy||!!this.pendingStart||!!this.pendingManual||!!this.snapshot?.recovery_journal_fault;
+    const locked=!this.online||this.busy||!!this.pendingStart||!!this.hasOutstandingManual||!!this.snapshot?.recovery_journal_fault;
     return html`<section ?hidden=${!this.visible("audio")} aria-labelledby="audio"><h2 id="audio" tabindex="-1">Musik und Audioquellen</h2>
       <p>Wähle eine bereits verbundene Musikquelle, um eine musikreaktive Lichtshow zu gestalten. Die Auswahl verändert kein Licht.</p>
       <lightcadence-local-audio .instance=${this.snapshot?.instance_id??""} .entry=${this.entry??""} .available=${this.online&&!!this.entry&&!!this.hass&&!this.catalog?.simulation_only} .sender=${this.hass&&this.entry?((hass,entry)=>(payload:Record<string,unknown>)=>hass.callWS<Record<string,unknown>>({type:"lightcadence/browser_audio",entry_id:entry,payload}))(this.hass,this.entry):undefined} @audio-source-changed=${()=>this.refresh()}></lightcadence-local-audio>
@@ -1112,6 +1113,18 @@ class LightCadencePanel extends LitElement {
   // Selection-local identity and known target basis. Never carry targets across a rebound
   // or replacement engine, and never turn a slider gesture into an implicit show takeover.
   private manualBinding?:{device:string;entity:string;instance:string};
+  // Keep uncertain requests per device while the current editor owns only one
+  // request slot. No request is discarded, replayed or reassigned on selection.
+  private parkedManual=new Map<string,{request:Manual;entity?:string}>();
+  private pendingManualEntity?:string;
+  private get hasOutstandingManual(){return !!this.pendingManual||this.parkedManual.size>0;}
+  private manualPendingFor(id:string){return this.pendingManual?.device_id===id||this.parkedManual.has(id);}
+  private get manualRetryReady(){const p=this.pendingManual;return !!p&&p.instance_id===this.snapshot?.instance_id&&!!this.pendingManualEntity&&this.controlLights.some(l=>l.id===p.device_id&&l.entity_id===this.pendingManualEntity&&l.available);}
+  private reviewOutstandingManual(id?:string){
+    const target=id??this.pendingManual?.device_id??this.parkedManual.keys().next().value;
+    if(this.busy||!target)return;
+    this.selectManual(target);this.jump("manual");
+  }
   private manualStream?:{view:"manual"|"home";device:string;entity:string;instance:string;observation:string;entry:string;active:ManualTarget;next?:ManualTarget};
   private get manualStreamMatches(){
     const stream=this.manualStream,b=this.manualBinding;
@@ -1247,7 +1260,14 @@ class LightCadencePanel extends LitElement {
     this.manualStream=next;void this.drainManualStream(next);
   }
   private selectManual(id:string){
-    if(this.busy||this.pendingManual)return;
+    if(this.busy)return;
+    if(this.pendingManual?.device_id===id)return;
+    if(this.pendingManual){
+      this.parkedManual.set(this.pendingManual.device_id,{request:this.pendingManual,entity:this.pendingManualEntity});
+      this.pendingManual=undefined;this.pendingManualEntity=undefined;this.manualDiscard=false;
+    }
+    const parked=this.parkedManual.get(id);
+    if(parked){this.parkedManual.delete(id);this.pendingManual=parked.request;this.pendingManualEntity=parked.entity;this.manualDiscard=false;}
     this.cancelManualStream();
     const lamp=this.controlLights.find(l=>l.id===id),tr=lamp?.transport,o=lamp?.observation;
     this.manualDevice=lamp?.id??"";
@@ -1324,7 +1344,7 @@ class LightCadencePanel extends LitElement {
     });
   }
   private groupToggle(l:Light,checked:boolean){
-    if(this.busy||this.pendingStart||this.pendingManual)return;
+    if(this.busy||this.pendingStart||this.hasOutstandingManual)return;
     const instance=this.snapshot?.instance_id;
     if(checked&&(!instance||!this.groupLampAllowed(l)))return;
     this.groupSelection=this.groupSelection.filter(x=>x.id!==l.id);
@@ -1333,7 +1353,7 @@ class LightCadencePanel extends LitElement {
     this.requestUpdate();
   }
   private groupSelectRoom(lamps:Light[]){
-    if(this.busy||this.pendingStart||this.pendingManual||!this.snapshot)return;
+    if(this.busy||this.pendingStart||this.hasOutstandingManual||!this.snapshot)return;
     const instance=this.snapshot.instance_id;
     this.groupSelection=lamps.filter(l=>this.groupLampAllowed(l)).map(l=>({id:l.id,entity:l.entity_id,instance}));
     if(this.groupSelection.length&&(!this.groupColourAllowed||this.groupNeutralDevices.length))this.groupMode="white";
@@ -1341,7 +1361,7 @@ class LightCadencePanel extends LitElement {
   }
   private groupProblem(){
     const s=this.snapshot;
-    if(!s||!this.online||this.busy||this.pendingStart||this.pendingManual)return "Laufende Anfrage oder Verbindung zuerst prüfen.";
+    if(!s||!this.online||this.busy||this.pendingStart||this.hasOutstandingManual)return "Laufende Anfrage oder Verbindung zuerst prüfen.";
     if(this.groupSelection.length<2)return "Mindestens zwei Leuchten auswählen.";
     if(this.groupSelection.some(x=>x.instance!==s.instance_id||!this.controlLights.some(l=>l.id===x.id&&l.entity_id===x.entity&&this.groupLampAllowed(l))))return "Mindestens eine ausgewählte Leuchte ist nicht mehr frei oder ihre Zuordnung hat sich geändert. Auswahl erneuern.";
     if(this.groupMode==="rgb"&&(!this.groupColourAllowed||!/^#[0-9a-f]{6}$/i.test(this.groupColour)||this.groupColour==="#000000"))return "Diese Auswahl benötigt Weißlicht oder eine gültige gemeinsame Farbe.";
@@ -1368,7 +1388,7 @@ class LightCadencePanel extends LitElement {
   }
   private stageGroupScene(){
     const state=this.snapshot,lib=state?.library;
-    if(!this.online||this.busy||this.pendingStart||this.pendingManual||!state||!lib||lib.fault||!lib.scene_drafts||!this.groupSelection.length)return;
+    if(!this.online||this.busy||this.pendingStart||this.hasOutstandingManual||!state||!lib||lib.fault||!lib.scene_drafts||!this.groupSelection.length)return;
     const bindings=this.groupSelection.map(x=>({id:x.id,entity_id:x.entity}));
     if(this.groupSelection.some(x=>x.instance!==state.instance_id||!this.homeLamps().some(l=>l.id===x.id&&l.entity_id===x.entity)))return;
     const instance=state.instance_id,revision=lib.revision;
@@ -1412,10 +1432,10 @@ class LightCadencePanel extends LitElement {
         <details><summary>Offene Gruppenanfrage verwerfen</summary><label><input type="checkbox" .checked=${this.groupDiscard} @change=${(e:Event)=>{this.groupDiscard=(e.target as HTMLInputElement).checked;this.requestUpdate();}}> Ich habe die betroffenen Leuchten und Wiedergaben geprüft.</label><button ?disabled=${this.busy||!this.online||!this.groupDiscard} @click=${()=>{if(this.pendingStart===pending&&this.groupDiscard&&!this.busy&&this.online){this.pendingStart=undefined;this.groupRequest=undefined;this.groupDiscard=false;this.groupSelection=[];this.groupMode="rgb";this.status="Gruppenanfrage verworfen. Keine neue Lichtänderung angefordert.";void this.refresh(true);}}}>Gruppenanfrage bewusst verwerfen</button></details>`:
         html`<p>Leuchten markieren oder alle geeigneten freien Leuchten der aktuellen Ansicht auswählen. Erst die Wahl einer Lichtfarbe oder Helligkeit schaltet das gemeinsame Licht ein.</p>${this.homeSearch.trim()?html`<small>Die Sammelauswahl bezieht sich auf die aktuellen Suchtreffer.</small>`:nothing}
         <div class="group-actions"><button ?disabled=${eligible.length<2} @click=${()=>this.groupSelectRoom(shown)}>Alle freien Leuchten (${eligible.length})</button>
-        <button ?disabled=${!this.groupSelection.length||this.busy||!!this.pendingStart||!!this.pendingManual} @click=${()=>{this.groupSelection=[];this.groupMode="rgb";this.requestUpdate();}}>Gruppenauswahl leeren</button></div>
+        <button ?disabled=${!this.groupSelection.length||this.busy||!!this.pendingStart||!!this.hasOutstandingManual} @click=${()=>{this.groupSelection=[];this.groupMode="rgb";this.requestUpdate();}}>Gruppenauswahl leeren</button></div>
         ${this.groupSelection.length?html`<p>${this.groupSelection.map(x=>this.name(x.id)).join(" · ")}</p>
           ${this.groupColourAllowed&&this.groupNeutralDevices.length?html`<small>Farbe für Farbleuchten · gemeinsame Helligkeit für alle. ${this.groupNeutralDevices.map(id=>this.name(id)).join(" · ")} bleiben bei Weißlicht.</small>`:nothing}
-          <div class="mode-switch" role="group" aria-label="Gemeinsamer Lichtmodus"><button aria-pressed=${this.groupMode==="rgb"} ?disabled=${!this.groupColourAllowed||this.busy||!!this.pendingStart||!!this.pendingManual} @click=${()=>{this.groupMode="rgb";this.requestUpdate();}}>Farbe</button><button aria-pressed=${this.groupMode==="white"} ?disabled=${this.busy||!!this.pendingStart||!!this.pendingManual} @click=${()=>{this.groupMode="white";this.requestUpdate();}}>Weißlicht</button></div>
+          <div class="mode-switch" role="group" aria-label="Gemeinsamer Lichtmodus"><button aria-pressed=${this.groupMode==="rgb"} ?disabled=${!this.groupColourAllowed||this.busy||!!this.pendingStart||!!this.hasOutstandingManual} @click=${()=>{this.groupMode="rgb";this.requestUpdate();}}>Farbe</button><button aria-pressed=${this.groupMode==="white"} ?disabled=${this.busy||!!this.pendingStart||!!this.hasOutstandingManual} @click=${()=>{this.groupMode="white";this.requestUpdate();}}>Weißlicht</button></div>
           ${this.groupMode==="white"?this.groupWhiteRange&&this.groupWhiteTarget!==undefined?this.renderWhiteChoice(this.groupWhiteTarget,this.groupWhiteRange.min,this.groupWhiteRange.max,!!problem,k=>this.groupAdjust({kelvin:k}),"Gruppe: ","Gruppenweißlichtregler",true):html`<small>Keine gemeinsame veränderbare Weißlichtfarbe für diese Auswahl. Die Leuchten verwenden ihr unterstütztes Weißlicht bzw. RGB-Weiß; nur die Helligkeit wird gemeinsam geregelt.</small>`:nothing}
           <div class="group-actions">${this.groupMode==="rgb"?html`<label>Gemeinsame Farbe <input aria-label="Gruppenfarbe" type="color" .value=${this.groupColour} ?disabled=${!!problem} @input=${(e:Event)=>this.groupAdjust({hex:(e.target as HTMLInputElement).value})} @change=${(e:Event)=>this.groupAdjust({hex:(e.target as HTMLInputElement).value})}></label>`:nothing}
           <label>Gemeinsame Helligkeit <input aria-label="Gruppenhelligkeit" type="range" min="1" max="100" step="1" .value=${String(this.groupBrightness)} ?disabled=${!!problem} @input=${(e:Event)=>this.groupAdjust({brightness:(e.target as HTMLInputElement).valueAsNumber})} @change=${(e:Event)=>this.groupAdjust({brightness:(e.target as HTMLInputElement).valueAsNumber})}><output>${this.groupBrightness}%</output></label></div>
@@ -1423,14 +1443,14 @@ class LightCadencePanel extends LitElement {
           ${problem?html`<p role="status">${problem}</p>`:nothing}
           <button class="primary" ?disabled=${!!problem} @click=${()=>this.groupStart()}>Gemeinsames Licht einschalten</button>
           ${this.primaryWorkspace?html`<button ?disabled=${!!problem} @click=${()=>this.stageGroupShow()}>Neue Show aus Auswahl gestalten</button><small>Übernimmt die Leuchten in einen neuen, ungespeicherten Show-Entwurf. Startet nichts.</small>`:nothing}
-          ${this.snapshot?.library?.scene_drafts?html`<button ?disabled=${!this.online||this.busy||!!this.pendingStart||!!this.pendingManual||!!this.snapshot?.library?.fault} @click=${()=>this.stageGroupScene()}>Lichtstimmung aus Auswahl gestalten</button>`:nothing}<small>Erste Lichtwahl startet die gemeinsame Steuerung. Danach ${this.groupMode==="white"?(this.groupWhiteRange?"Weißlicht und Helligkeit":"Helligkeit"):"Farbe und Helligkeit"} direkt live ändern. Beim Beenden wird das vorherige Licht wiederhergestellt.</small>`:nothing}`}</section>`;
+          ${this.snapshot?.library?.scene_drafts?html`<button ?disabled=${!this.online||this.busy||!!this.pendingStart||!!this.hasOutstandingManual||!!this.snapshot?.library?.fault} @click=${()=>this.stageGroupScene()}>Lichtstimmung aus Auswahl gestalten</button>`:nothing}<small>Erste Lichtwahl startet die gemeinsame Steuerung. Danach ${this.groupMode==="white"?(this.groupWhiteRange?"Weißlicht und Helligkeit":"Helligkeit"):"Farbe und Helligkeit"} direkt live ändern. Beim Beenden wird das vorherige Licht wiederhergestellt.</small>`:nothing}`}</section>`;
   }
   private homeManualBlock(l:Light){
     const s=this.snapshot,c=this.controlLights.find(row=>row.id===l.id);
     if(!this.primaryWorkspace||!s?.physical_output_enabled)return "Keine reale Lichtausgabe";
     if(!this.online)return "Keine Verbindung";
     if(this.busy)return "Anfrage läuft";
-    if(this.pendingManual)return "Offene Lichtänderung prüfen";
+    if(this.manualPendingFor(l.id))return "Offene Lichtänderung prüfen";
     if(this.pendingStart)return "Offene Startanfrage prüfen";
     if(!c||c.entity_id!==l.entity_id||!s.enrolled_devices?.includes(l.id))return "Gerätezuordnung prüfen";
     if(!c.available)return "Leuchte nicht verfügbar";
@@ -1547,7 +1567,7 @@ class LightCadencePanel extends LitElement {
   }
   private stageQuickScene(id:string){
     const s=this.snapshot,lib=s?.library;
-    if(!s||!lib||lib.fault||!this.online||this.busy||this.pendingStart||this.pendingManual)return;
+    if(!s||!lib||lib.fault||!this.online||this.busy||this.pendingStart||this.hasOutstandingManual)return;
     const scene=lib.scenes.find(row=>row.id===id);
     if(!scene)return;
     this.quickRefusal=undefined;this.uncertainSceneRequest=undefined;
@@ -1565,7 +1585,7 @@ class LightCadencePanel extends LitElement {
   }
   private quickAudioSource(id:string){
     const q=this.quickSelection;
-    if(!q||!this.quickScene||!this.online||this.busy||this.pendingStart||this.pendingManual||!this.effectNeedsAudio(q.scene.effect))return;
+    if(!q||!this.quickScene||!this.online||this.busy||this.pendingStart||this.hasOutstandingManual||!this.effectNeedsAudio(q.scene.effect))return;
     if(id&&!this.snapshot?.audio_sources?.some(s=>s.id===id&&s.status==="live"))return;
     this.quickScene={...this.quickScene,audioSource:id||undefined};
   }
@@ -1574,7 +1594,7 @@ class LightCadencePanel extends LitElement {
     if(!this.online||!s)return "Keine Verbindung zur Lichtsteuerung.";
     if(!q)return "Die gespeicherte Lichtstimmung hat sich geändert. Bitte erneut auswählen.";
     if(!s.physical_output_enabled||this.catalog?.simulation_only)return "Reale Lichtausgabe ist nicht verfügbar.";
-    if(this.busy||this.pendingStart||this.pendingManual)return "Eine Anfrage ist noch nicht abgeschlossen.";
+    if(this.busy||this.pendingStart||this.hasOutstandingManual)return "Eine Anfrage ist noch nicht abgeschlossen.";
     if(s.recovery_journal_fault||s.recovery_required?.some(r=>!r.binding_matches)||s.maintenance_holds?.some(r=>!r.binding_matches))return "Wiederherstellung oder Wartung zuerst klären.";
     if(this.savedPathProblem(q.scene))return "Der gespeicherte Lichtweg fehlt oder wurde geändert. Prüfe und speichere die Lichtstimmung erneut.";
     const devices=q.zone.devices;
@@ -1631,7 +1651,7 @@ class LightCadencePanel extends LitElement {
         ${problem?html`<p role="status">${problem}</p>`:this.quickRefusal?nothing:html`<p>Bereit. Erst beim Einschalten ändert sich das Licht.</p>`}
         <button class="primary play-action" ?disabled=${!!problem} @click=${()=>this.playQuickScene()}>Lichtstimmung einschalten</button>
         ${q?.scene.effect.kind==="mixed_static"&&!this.snapshot?.library?.scene_drafts?.some(d=>d.id===q.scene.draft_source?.draft_id&&d.scenes.some(row=>row.key===q.scene.draft_source?.scene_key))?html`<p>Kein eindeutig verknüpfter Entwurf vorhanden. Die bestehende Lichtstimmung bleibt abspielbar; keine Zuordnung anhand des Namens.</p>`:nothing}
-        <button ?disabled=${!q||!this.online||this.busy||!!this.pendingStart||!!this.pendingManual||(q.scene.effect.kind==="mixed_static"&&!this.snapshot?.library?.scene_drafts?.some(d=>d.id===q.scene.draft_source?.draft_id&&d.scenes.some(row=>row.key===q.scene.draft_source?.scene_key)))} @click=${()=>{if(q){if(q.scene.effect.kind==="mixed_static")this.editFixedScene(q.scene);else{this.loadScene(q.scene.id);this.jump("setup");}}}}>Bearbeiten</button>`}
+        <button ?disabled=${!q||!this.online||this.busy||!!this.pendingStart||!!this.hasOutstandingManual||(q.scene.effect.kind==="mixed_static"&&!this.snapshot?.library?.scene_drafts?.some(d=>d.id===q.scene.draft_source?.draft_id&&d.scenes.some(row=>row.key===q.scene.draft_source?.scene_key)))} @click=${()=>{if(q){if(q.scene.effect.kind==="mixed_static")this.editFixedScene(q.scene);else{this.loadScene(q.scene.id);this.jump("setup");}}}}>Bearbeiten</button>`}
       <button @click=${()=>this.jump("home")}>Zurück zur Auswahl</button>
     </section>`;
   }
@@ -1648,7 +1668,7 @@ class LightCadencePanel extends LitElement {
     const roomLamps=this.homeArea===""?lamps:selected?.lamps??[];
     const query=this.homeSearch.trim().toLocaleLowerCase("de");
     const shown=roomLamps.filter(l=>!query||[l.name,l.area_name??""].some(s=>s.toLocaleLowerCase("de").includes(query))).sort((a,b)=>physical?Number(enrolled.has(b.id))-Number(enrolled.has(a.id)):0);
-    const locked=this.busy||!this.online||!!this.pendingStart||!!this.pendingManual||!!lib?.fault;
+    const locked=this.busy||!this.online||!!this.pendingStart||!!this.hasOutstandingManual||!!lib?.fault;
     return html`<section class="home-summary"><h2>Dein Licht im Überblick</h2>
       <p>${this.online?"Auswählen schaltet kein Licht ein.":"Lokale Verbindung prüfen. Auswahl schaltet kein Licht ein."}</p>
       <div class="home-heading"><h3>Räume</h3><button @click=${()=>this.focusSection("home-scenes")}>Zu Lichtstimmungen</button></div>
@@ -1658,13 +1678,13 @@ class LightCadencePanel extends LitElement {
       <div class="home-search"><label>Leuchten suchen <input type="search" aria-label="Leuchten in der Übersicht suchen" placeholder="Name oder Raum" .value=${this.homeSearch} @input=${(e:Event)=>{this.homeSearch=(e.target as HTMLInputElement).value;this.requestUpdate();}}></label>${query?html`<button @click=${()=>{this.homeSearch="";this.requestUpdate();}}>Suche zurücksetzen</button>`:nothing}</div>
       ${physical?this.renderGroup(shown):nothing}
       ${shown.length?html`<div class="room-grid">${shown.map((l,i)=>{const power=this.homePower(l),instance=this.snapshot?.instance_id??"",target=this.homeDisplayTarget(l),brightness=this.homeChoiceBrightness(l),observation=JSON.stringify(this.controlLights.find(row=>row.id===l.id&&row.entity_id===l.entity_id)?.observation??null),inputDisabled=!this.homeInputAvailable(l),chosen=this.groupSelection.some(x=>x.id===l.id),block=this.homeManualBlock(l);return html`${physical&&!enrolled.has(l.id)&&(i===0||enrolled.has(shown[i-1].id))?html`<h3 class="home-unconfigured-heading">Weitere Geräte · noch nicht eingerichtet</h3>`:nothing}<article class="light-card" data-enrolled=${String(!physical||enrolled.has(l.id))} data-control-block=${block} data-selected=${String(chosen)} data-power=${power===undefined?"unknown":power?"on":"off"}><div class="lamp-title"><span class="lamp-dot" style=${target?.mode==="rgb"?"--lamp-colour:"+target.color:""} aria-hidden="true"></span><strong>${l.name}</strong></div>
-      ${physical&&enrolled.has(l.id)?html`<label class="group-mark"><input type="checkbox" aria-label=${"Gemeinsam steuern: "+l.name} .checked=${this.groupSelection.some(x=>x.id===l.id)} ?disabled=${this.busy||!!this.pendingStart||!!this.pendingManual||(!this.groupSelection.some(x=>x.id===l.id)&&!this.groupLampAllowed(l))} @change=${(e:Event)=>this.groupToggle(l,(e.target as HTMLInputElement).checked)}> Gemeinsam</label>`:nothing}
+      ${physical&&enrolled.has(l.id)?html`<label class="group-mark"><input type="checkbox" aria-label=${"Gemeinsam steuern: "+l.name} .checked=${this.groupSelection.some(x=>x.id===l.id)} ?disabled=${this.busy||!!this.pendingStart||!!this.hasOutstandingManual||(!this.groupSelection.some(x=>x.id===l.id)&&!this.groupLampAllowed(l))} @change=${(e:Event)=>this.groupToggle(l,(e.target as HTMLInputElement).checked)}> Gemeinsam</label>`:nothing}
       <small>${this.online&&!this.busy?"":"Zuletzt bekannt: "}${!l.available?"HA meldet nicht verfügbar":power===true?(l.observation?.power===true?"Ein (HA-Status)":"Ein · Rücklesen bestätigt"):power===false?(l.observation?.power===false?"Aus (HA-Status)":"Aus · Rücklesen bestätigt"):"Zustand nicht bestätigt"}</small>
       ${physical&&enrolled.has(l.id)&&block&&!this.busy?html`<small class="lamp-control-note">${block}</small>`:nothing}
       ${physical&&enrolled.has(l.id)&&l.transport&&l.transport.kind!=="ha_reported_dimmer"?html`<label class="home-dimmer">Helligkeit <output .value=${brightness+"%"}></output><input aria-label=${"Helligkeit: "+l.name} type="range" min="1" max="100" step="1" .value=${String(brightness)} .disabled=${live(inputDisabled)} @input=${(e:Event)=>{this.previewRange(e,v=>v+"%");this.homeBrightness(l.id,l.entity_id,instance,observation,(e.target as HTMLInputElement).valueAsNumber);}} @change=${(e:Event)=>this.homeBrightness(l.id,l.entity_id,instance,observation,(e.target as HTMLInputElement).valueAsNumber)}></label>${!target?html`<small>Regler zeigt den Ausgangswert für die nächste Änderung. Dimmen erhält die native Lichtfarbe.</small>`:nothing}`:nothing}
       ${physical&&enrolled.has(l.id)?this.renderHomeModeChoices(l):nothing}
       ${physical&&enrolled.has(l.id)&&l.transport?.kind==="ha_reported_dimmer"?html`<small>HA-Dimmer: derzeit gemeinsam dimmbar, Einzelsteuerung noch nicht unterstützt.</small>`:nothing}
-      ${physical&&enrolled.has(l.id)?html`<div class="home-light-actions"><button ?disabled=${locked||!ready.has(l.id)||l.transport?.kind==="ha_reported_dimmer"} @click=${()=>{this.selectManual(l.id);this.jump("manual");}}>Licht einstellen</button>
+      ${physical&&enrolled.has(l.id)?html`<div class="home-light-actions"><button ?disabled=${this.busy||!this.online||!!this.pendingStart||!ready.has(l.id)||l.transport?.kind==="ha_reported_dimmer"} @click=${()=>{this.selectManual(l.id);this.jump("manual");}}>Licht einstellen</button>${this.manualPendingFor(l.id)?html`<button ?disabled=${this.busy} @click=${()=>this.reviewOutstandingManual(l.id)}>Offene Änderung prüfen: ${l.name}</button>`:nothing}
       ${l.transport&&l.transport.kind!=="ha_reported_dimmer"?html`${power!==true?html`<button aria-label=${"Einschalten: "+l.name} ?disabled=${!this.homeManualAvailable(l)} @click=${()=>this.homeSwitch(l.id,l.entity_id,instance,false)}>Ein</button>`:nothing}${power!==false?html`<button aria-label=${"Ausschalten: "+l.name} ?disabled=${!this.homeManualAvailable(l)} @click=${()=>this.homeSwitch(l.id,l.entity_id,instance,true)}>Aus</button>`:nothing}`:nothing}</div>`:html`<small>${physical?"Noch nicht in LightCadence aufgenommen":"Keine physische Ausgabe"}</small><button @click=${()=>{this.deviceSearch=l.name;this.deviceFilter="all";this.jump("devices");}}>Geräteübersicht</button>`}</article>`;})}</div>`:this.homeArea!==null?html`<p>Keine Leuchten in dieser Auswahl.</p>`:nothing}
       <div class="home-heading"><h3 id="home-scenes" tabindex="-1">Lichtstimmungen</h3><button @click=${()=>this.jump("library")}>Lichtstimmung gestalten</button></div>
       ${lib?.scenes.length?html`<div class="room-grid">${lib.scenes.map(s=>{
@@ -1692,8 +1712,8 @@ class LightCadencePanel extends LitElement {
     }
   }
   private manual(off:boolean){
-    if(this.pendingManual){void this.send(this.pendingManual);return;}
-    if(!this.manualCanSet)return;
+    if(this.pendingManual){if(this.manualRetryReady)void this.send(this.pendingManual);return;}
+    if(!this.manualCanSet||this.manualPendingFor(this.manualDevice))return;
     this.cancelManualStream();
     const target=this.buildManual(off);
     if(!target)return;
@@ -1713,7 +1733,7 @@ class LightCadencePanel extends LitElement {
   }
   private startProblem(devices:string[],retry=false){
     if(this.pendingStart&&!retry)return this.ui("Offene Startanfrage zuerst prüfen.","Resolve the outstanding start request first.");
-    if(this.pendingManual&&devices.includes(this.pendingManual.device_id))return this.ui("Offene Lichtänderung zuerst prüfen.","Resolve the outstanding manual request first.");
+    if(devices.some(id=>this.manualPendingFor(id)))return this.ui("Offene Lichtänderung zuerst prüfen.","Resolve the outstanding manual request first.");
     if(!retry&&devices.some(id=>!this.controlLights.some(l=>l.id===id&&l.available)))return this.ui("Mindestens eine gewählte Leuchte ist nicht verfügbar.","A selected lamp is unavailable.");
     return "";
   }
@@ -1745,7 +1765,7 @@ class LightCadencePanel extends LitElement {
   }
   private async prepareHABatch(){
     const state=this.snapshot,entry=this.entry;
-    if(!this.primaryWorkspace||!this.hass||!entry||!state?.physical_output_enabled||!this.online||this.busy||!this.haBatchCurrent||this.pendingStart||this.pendingManual)return;
+    if(!this.primaryWorkspace||!this.hass||!entry||!state?.physical_output_enabled||!this.online||this.busy||!this.haBatchCurrent||this.pendingStart||this.hasOutstandingManual)return;
     const selection=structuredClone(this.haBatch),epoch=++this.epoch;
     this.refreshing=false;this.busy=true;this.haBatchReview=undefined;this.haBatchMessage="";
     try{
@@ -1767,7 +1787,7 @@ class LightCadencePanel extends LitElement {
   }
   private deviceTestAllowed(l:Light){
     const s=this.snapshot;
-    return !!s?.physical_output_enabled&&this.online&&!this.busy&&!this.pendingStart&&!this.pendingManual&&
+    return !!s?.physical_output_enabled&&this.online&&!this.busy&&!this.pendingStart&&!this.hasOutstandingManual&&
       !s.recovery_journal_fault&&!s.recovery_required?.some(r=>!r.binding_matches||r.device_id===l.id)&&
       !s.maintenance_holds?.some(r=>!r.binding_matches||r.device_id===l.id)&&
       !s.sessions.some(row=>row.phase!=="stopped"&&row.devices.includes(l.id))&&
@@ -1826,7 +1846,7 @@ class LightCadencePanel extends LitElement {
       <p>${this.lastCatalogAt?"HA-Katalog empfangen um "+this.lastCatalogAt+". ":""}${!this.online||this.busy?"Zuletzt bekannter Stand. ":""}HA meldet Fähigkeiten und Zustand; das ist keine physische Prüfung. Eingerichtet bedeutet nicht hardwarequalifiziert. Ausgeblendete und deaktivierte Leuchten erscheinen bei Bedarf unter Systemdiagnose.</p>
       <label>Leuchten suchen <input type="search" aria-label="Leuchten suchen" .value=${this.deviceSearch} @input=${(e:Event)=>this.deviceSearch=(e.target as HTMLInputElement).value}></label>
       <label>Anzeige <select aria-label="Gerätestatus filtern" .value=${this.deviceFilter} @change=${(e:Event)=>this.deviceFilter=(e.target as HTMLSelectElement).value}><option value="all">Alle Leuchten</option><option value="configured">Eingerichtet</option><option value="missing">Noch nicht eingerichtet</option><option value="unavailable">HA meldet nicht verfügbar</option></select></label>
-      ${this.haBatch.length?html`<section aria-label="Gemeinsame Aufnahme"><h3>${this.haBatch.length} HA-Dimmer ausgewählt</h3><p>Neue Auswahl ergänzt die vorhandenen HA-Profile. Keine Aktivierung; bestehende Profile bleiben unverändert.</p><button ?disabled=${!this.haBatchCurrent||!this.online||this.busy||!!this.pendingStart||!!this.pendingManual} @click=${()=>this.prepareHABatch()}>Auswahl gemeinsam vorbereiten</button><button ?disabled=${this.busy} @click=${()=>{this.haBatch=[];this.haBatchReview=undefined;this.haBatchMessage="";}}>Auswahl leeren</button>${this.haBatchReview&&(!this.haBatchCurrent||!this.haBatchMatches(this.haBatchReview))?html`<p role="status">Die Geräteprofile haben sich geändert. Auswahl erneut vorbereiten.</p>`:this.haBatchMessage?html`<p role="status">${this.haBatchMessage}</p>`:nothing}${this.haBatchReview&&this.haBatchCurrent&&this.haBatchMatches(this.haBatchReview)?html`<p>${this.haBatch.length} neue · ${this.haBatchReview.document.devices.length-this.haBatch.length} erhaltene Profile. Lokale Aktivierung ist ein separater Schritt.</p><button ?disabled=${!this.online||this.busy} @click=${()=>this.exportHABatch()}>Inaktiven Aufnahmekandidaten speichern</button>`:nothing}</section>`:nothing}
+      ${this.haBatch.length?html`<section aria-label="Gemeinsame Aufnahme"><h3>${this.haBatch.length} HA-Dimmer ausgewählt</h3><p>Neue Auswahl ergänzt die vorhandenen HA-Profile. Keine Aktivierung; bestehende Profile bleiben unverändert.</p><button ?disabled=${!this.haBatchCurrent||!this.online||this.busy||!!this.pendingStart||!!this.hasOutstandingManual} @click=${()=>this.prepareHABatch()}>Auswahl gemeinsam vorbereiten</button><button ?disabled=${this.busy} @click=${()=>{this.haBatch=[];this.haBatchReview=undefined;this.haBatchMessage="";}}>Auswahl leeren</button>${this.haBatchReview&&(!this.haBatchCurrent||!this.haBatchMatches(this.haBatchReview))?html`<p role="status">Die Geräteprofile haben sich geändert. Auswahl erneut vorbereiten.</p>`:this.haBatchMessage?html`<p role="status">${this.haBatchMessage}</p>`:nothing}${this.haBatchReview&&this.haBatchCurrent&&this.haBatchMatches(this.haBatchReview)?html`<p>${this.haBatch.length} neue · ${this.haBatchReview.document.devices.length-this.haBatch.length} erhaltene Profile. Lokale Aktivierung ist ein separater Schritt.</p><button ?disabled=${!this.online||this.busy} @click=${()=>this.exportHABatch()}>Inaktiven Aufnahmekandidaten speichern</button>`:nothing}</section>`:nothing}
       ${!sorted.length?html`<p role="status">Keine Leuchten passen zur Auswahl.</p>`:nothing}
       ${sorted.map(group=>html`<section aria-label=${group.name}><h3>${group.name} · ${group.rows.length}</h3>
         ${group.rows.map(l=>html`<article><h4>${l.name}</h4>
@@ -1866,7 +1886,7 @@ class LightCadencePanel extends LitElement {
     const formLocked=this.busy||!!this.pendingStart||fault;
     const sources=this.snapshot?.audio_sources??[];
     const lib=this.snapshot?.library;
-    const libraryLocked=formLocked||!this.online||!!this.pendingManual||!!lib?.fault;
+    const libraryLocked=formLocked||!this.online||!!this.hasOutstandingManual||!!lib?.fault;
     const paths=lib?.spatial_paths?.filter(p=>p.zone_id===this.selectedZone)??[];
     const validZone=!!this.zone.trim()&&this.chosen.length>0&&!this.selectionIssue&&!this.selectionUnavailable.length;
     const validScene=!this.selectionIssue&&!this.selectionUnavailable.length&&(!this.spatialPath||!!this.editorPath)&&this.matchingZone&&this.validWhite()&&this.validTargetMasks(lib?.zones.find(z=>z.id===this.selectedZone)?.devices??[])&&(this.effect!=="timeline"||this.validTimeline())&&(this.effect!=="layered"||this.validLayers())&&!!this.sceneName.trim()&&!!lib?.zones.some(z=>z.id===this.selectedZone)&&Number.isFinite(this.period)&&this.period>0&&Number.isFinite(this.brightness)&&this.brightness>=0&&this.brightness<=1;
@@ -1876,7 +1896,7 @@ class LightCadencePanel extends LitElement {
           ${this.primaryWorkspace&&!this.online&&active.some(row=>row.scene_origin?.scene_id)?html`<details class="freshness"><summary>Alternativer Stoppweg für gespeicherte Lichtstimmungen</summary><p>Nur wenn Home Assistant die lokale Engine noch erreicht: In den HA-Entwicklerwerkzeugen die Aktion <code>lightcadence.stop_scene</code> mit der passenden <code>scene_id</code> ausführen. Die Aktion prüft die aktuelle eindeutige Sitzung. Kein garantierter Stopp bei gemeinsamem Verbindungsausfall; danach Zustand erneut prüfen.</p>${active.filter(row=>row.scene_origin?.scene_id&&active.filter(other=>other.scene_origin?.scene_id===row.scene_origin?.scene_id).length===1).map(row=>html`<p>${row.scene_origin!.scene_name}: <code>${row.scene_origin!.scene_id}</code></p>`)}</details>`:nothing}
           ${this.focused&&this.pendingStart?.request_id===this.quickRequest&&this.quickRequest?html`<button @click=${()=>this.jump("play")}>Offene Lichtstimmungsanfrage prüfen</button>`:nothing}
           ${this.focused&&this.pendingStart?.op==="calibration_start"?html`<button @click=${()=>this.jump("calibration-title")}>Offenen Lichtabgleich prüfen</button>`:nothing}
-          ${this.focused&&this.pendingManual?html`<button @click=${()=>this.jump("manual")}>Offene Lichtänderung prüfen</button>`:nothing}
+          ${this.focused&&this.hasOutstandingManual?html`<button ?disabled=${this.busy} @click=${()=>this.reviewOutstandingManual()}>Offene Lichtänderung prüfen</button>${this.parkedManual.size?html`<small>${this.parkedManual.size+(this.pendingManual?1:0)} offene Lichtänderungen</small>`:nothing}`:nothing}
           ${this.focused&&this.pendingStart?.request_id===this.groupRequest&&this.groupRequest?html`<button @click=${()=>this.jump("home")}>Offene Gruppenanfrage prüfen</button>`:nothing}
           ${this.focused&&active.length?html`<button @click=${()=>this.jump("running")}>Wiedergaben verwalten</button>`:nothing}
           ${this.primaryWorkspace&&sources.some(a=>a.kind==="browser_file")?html`<button @click=${()=>this.jump("audio")}>Musikdatei verwalten</button>`:nothing}
@@ -1919,7 +1939,7 @@ class LightCadencePanel extends LitElement {
         ${lib?.floorplans?html`<section ?hidden=${!this.floorplanOpen||!this.visible("floorplan")} aria-labelledby="floorplan"><h2 id="floorplan" tabindex="-1">${this.ui("Grundriss und Lichtgestaltung","Floorplan editor")}</h2>
           ${this.focused?html`<p>Leuchten und Lichtwege auswählen, ohne dadurch Licht einzuschalten.</p><button @click=${()=>this.jump("setup")}>Auswahl im Effekteditor öffnen</button>${this.workspaceScope==="primary"?html`<button @click=${()=>{this.simulationOpened=true;this.jump("simulation");}}>Optionale virtuelle Vorschau</button>`:nothing}`:nothing}<lightcadence-floorplan .library=${lib} .lights=${this.catalog?.spatial_lights??this.catalog?.lights??[]} .instanceId=${this.snapshot?.instance_id??""} .disabled=${libraryLocked} .targetColors=${Object.fromEntries(Object.entries(this.snapshot?.targets??{}).map(([id,v])=>[id,color(v.target)]))} .coverage=${this.online?this.snapshot?.calibration_coverage:undefined} .sceneReview=${this.spatialReview} .calibrationDisabled=${libraryLocked||!physical} @floorplan-calibration=${(e:CustomEvent<{device:string;instance:string;revision:number}>)=>this.stageFloorCalibration(e)} .selectionDisabled=${formLocked||!this.online} @floorplan-selection=${(e:CustomEvent<{devices:string[];zone_id:string|null;name:string}>)=>this.selectFloor(e)} @floorplan-command=${(e:CustomEvent<LibraryCommand>)=>this.send(e.detail)}></lightcadence-floorplan></section>`:nothing}
         ${this.primaryWorkspace&&this.pendingStart?.op==="calibration_start"&&this.visible("calibration-title")?this.renderPendingCalibration(this.pendingStart):nothing}
-        ${physical&&lib?.calibrations&&this.snapshot?.calibration_bindings?html`${!this.focused?html`<button aria-expanded=${String(this.calibrationOpen)} @click=${()=>this.calibrationOpen=!this.calibrationOpen}>${this.calibrationOpen?"Hide calibration":"Open calibration assistant"}</button>`:nothing}<section ?hidden=${!this.calibrationOpen||!this.visible("calibration-title")} aria-labelledby="calibration-title"><h2 id="calibration-title" tabindex="-1">${this.ui("Farben und Weißlicht abstimmen","Calibration assistant")}</h2>${this.focused?html`<p>Referenz und Vergleichsleuchte auswählen. Erst ein ausdrücklicher Vergleich startet Licht; Entwürfe bleiben bis zur Freigabe inaktiv.</p>`:nothing}<lightcadence-calibration .german=${this.focused} .floorSelection=${this.floorSelection} .lights=${this.controlLights} .snapshot=${this.snapshot} .projection=${this.calibrationProjection} .disabled=${formLocked||!this.online||!!this.pendingManual} .stopDisabled=${!this.online||this.busy} @calibration-command=${(e:CustomEvent<CalibrationCommand>)=>this.send(e.detail)} @calibration-selection-consumed=${(e:CustomEvent<CalibrationSelection>)=>{if(e.detail===this.floorSelection)this.floorSelection=undefined;}}></lightcadence-calibration></section>`:nothing}
+        ${physical&&lib?.calibrations&&this.snapshot?.calibration_bindings?html`${!this.focused?html`<button aria-expanded=${String(this.calibrationOpen)} @click=${()=>this.calibrationOpen=!this.calibrationOpen}>${this.calibrationOpen?"Hide calibration":"Open calibration assistant"}</button>`:nothing}<section ?hidden=${!this.calibrationOpen||!this.visible("calibration-title")} aria-labelledby="calibration-title"><h2 id="calibration-title" tabindex="-1">${this.ui("Farben und Weißlicht abstimmen","Calibration assistant")}</h2>${this.focused?html`<p>Referenz und Vergleichsleuchte auswählen. Erst ein ausdrücklicher Vergleich startet Licht; Entwürfe bleiben bis zur Freigabe inaktiv.</p>`:nothing}<lightcadence-calibration .german=${this.focused} .floorSelection=${this.floorSelection} .lights=${this.controlLights} .snapshot=${this.snapshot} .projection=${this.calibrationProjection} .disabled=${formLocked||!this.online||!!this.hasOutstandingManual} .stopDisabled=${!this.online||this.busy} @calibration-command=${(e:CustomEvent<CalibrationCommand>)=>this.send(e.detail)} @calibration-selection-consumed=${(e:CustomEvent<CalibrationSelection>)=>{if(e.detail===this.floorSelection)this.floorSelection=undefined;}}></lightcadence-calibration></section>`:nothing}
         ${this.simulationOpened&&this.workspaceScope==="primary"?html`<section id="simulation" tabindex="-1" ?hidden=${!this.visible("simulation")}><h2>Virtuelle Vorschau · optional</h2><p>Benötigt eine separat eingerichtete Simulationsengine. Diese Vorschau verwendet keine realen Geräte und keine produktive Bibliothek. Für die reale Anwendung ist sie nicht erforderlich.</p><button @click=${()=>this.jump("floorplan")}>Zurück zum Grundriss</button><lightcadence-simulation-panel .hass=${this.hass}></lightcadence-simulation-panel></section>`:nothing}
         ${this.view==="home"?this.renderHome():nothing}
         ${this.view==="play"?this.renderQuickPlay():nothing}
@@ -2006,7 +2026,7 @@ class LightCadencePanel extends LitElement {
         ${this.primaryWorkspace?this.renderPrimaryAudio(sources):html`<section ?hidden=${!this.visible("audio")} aria-labelledby="audio"><h2 id="audio" tabindex="-1">${this.ui("Musik und Audioquellen","Audio analysis")}</h2>${this.focused?html`<button @click=${()=>{this.effect="audio_spectrum";this.jump("setup");}}>Musikeffekt gestalten</button>`:nothing}<p>Local PCM · playback synchronization unverified</p>${sources.length?sources.map(s=>html`<article><h3>${s.name}</h3><p>${s.status==="live"?"Live":s.status==="lost"?"Source lost — fading to ambient":"Waiting for PCM"} · BPM ${s.bpm??"—"} · ${s.beat_count} onsets</p><p>${s.kind==="pulse_monitor"?"Digital monitor":s.kind==="pulse_microphone"?"Microphone":"PCM input"} · ${s.clock_mapping==="local_read_monotonic"?"Local read clock":"Arrival clock only"}${s.read_to_engine_seconds!=null?html` · Read-to-engine ${Math.round(s.read_to_engine_seconds*1000)} ms`:nothing}${s.transport_jitter_seconds!=null?html` · Transport jitter ${Math.round(s.transport_jitter_seconds*1000)} ms`:nothing}</p>${s.bands?.map((v,i)=>html`<label>${["Bass","Mid","Treble"][i]} <meter min="0" max="1" .value=${v}>${Math.round(v*100)}%</meter></label>`)}</article>`):html`<p>No local audio source connected.</p>`}</section>`}
         ${physical&&!simulated&&(fault||recovery.length)?html`<section ?hidden=${!this.visible("system")} aria-labelledby="recovery"><h2 id="recovery" tabindex="-1">${this.ui("Wiederherstellung erforderlich","Recovery required")}</h2><p>${this.ui("Unterbrochene Wiedergaben werden nicht automatisch neu gestartet. Prüfe die Leuchte und entscheide dann, ob ihr aktuelles Licht bleiben oder der gespeicherte ursprüngliche Zustand wiederhergestellt werden soll. Das kann zwischenzeitliche Änderungen überschreiben.","Interrupted shows are never restarted automatically. Check the actual lamp before choosing to keep its current state or explicitly restore its recorded original state. Restoring may overwrite changes made outside LightCadence.")}</p>${fault?html`<p role="alert">${this.ui("Wiederherstellungsdaten nicht verfügbar. Neue Starts und Lichtänderungen sind gesperrt. Prüfe den lokalen Speicher.","Journal unavailable. New starts and manual actions are blocked. Inspect local storage and restart safely.")}</p>`:nothing}${unmatchedRecovery?html`<p role="alert">${this.ui("Gerätezuordnung der Wiederherstellung unklar. Alle neuen Lichtänderungen sind gesperrt. Prüfe die ursprüngliche Zuordnung.","Unresolved recovery binding — new starts and manual actions are blocked for all enrolled lamps. Restore the original enrollment identity before continuing.")}</p>`:nothing}${recovery.map(r=>html`<article><h3>${this.name(r.device_id)}</h3><p>Recorded: ${r.original.power?"On":"Off"} · ${Math.round(r.original.target.brightness*100)}%${r.original.kelvin!==undefined?` · ${r.original.kelvin} K`:""} · ${r.policy}</p><p>${r.binding_matches?"Identity will be rechecked":"Binding changed — recovery blocked"}</p>${(["keep","restore"] as const).map(decision=>html`<button ?disabled=${!this.online||this.busy||fault||!r.binding_matches||!this.catalog?.lights.some(l=>l.id===r.device_id)} @click=${()=>this.snapshot&&this.send({op:"recover",instance_id:this.snapshot.instance_id,device_id:r.device_id,record_id:r.record_id,decision})}>${decision==="keep"?this.ui("Aktuelles Licht beibehalten","Keep current state"):this.ui("Ursprüngliches Licht wiederherstellen","Restore recorded state")}</button> `)}</article>`)}</section>`:nothing}
         ${physical?html`<section ?hidden=${!this.visible("manual")} class="manual" aria-labelledby="manual"><h2 id="manual" tabindex="-1">${this.ui("Licht steuern","Manual lamp control")}</h2><p>${this.ui("Wähle eine Leuchte und gestalte ihr Licht direkt. Eine Farbwahl oder Regleränderung schaltet sie bei Bedarf ein. Die Auswahl der Leuchte allein ändert nichts.","Take the selected lamp out of any running show before changing it. Other lamps continue. No automatic retry after an uncertain result.")}</p>
-          <label>${this.ui("Leuchte","Manual lamp")} <select aria-label=${this.ui("Leuchte","Manual lamp")} .value=${this.manualDevice} ?disabled=${this.busy||!!this.pendingManual} @change=${(e:Event)=>this.selectManual((e.target as HTMLSelectElement).value)}><option value="" .selected=${!this.manualDevice}>${this.ui("Leuchte auswählen","Select a lamp")}</option>${this.controlLights.map(l=>html`<option value=${l.id} .selected=${l.id===this.manualDevice}>${l.name}</option>`)}</select></label>
+          <label>${this.ui("Leuchte","Manual lamp")} <select aria-label=${this.ui("Leuchte","Manual lamp")} .value=${this.manualDevice} ?disabled=${this.busy} @change=${(e:Event)=>this.selectManual((e.target as HTMLSelectElement).value)}><option value="" .selected=${!this.manualDevice}>${this.ui("Leuchte auswählen","Select a lamp")}</option>${this.controlLights.map(l=>html`<option value=${l.id} .selected=${l.id===this.manualDevice}>${l.name}</option>`)}</select></label>
           ${this.focused&&white?.white_kelvin===undefined&&white?.ct_min_kelvin!==undefined&&white?.ct_max_kelvin!==undefined?html`<div class="mode-switch"><button aria-pressed=${this.manualMode==="rgb"} ?disabled=${this.busy||!!this.pendingManual} @click=${()=>{this.cancelManualStream();this.manualMode="rgb";}}>Farbe</button><button aria-pressed=${this.manualMode==="ct"} ?disabled=${this.busy||!!this.pendingManual} @click=${()=>{this.cancelManualStream();this.manualMode="ct";}}>Weißlicht</button></div>`:nothing}
           ${manualCT?this.primaryWorkspace?html`${white?.white_kelvin!==undefined?html`<p>Festes Weißlicht · ${this.whiteTone(white.white_kelvin)}</p>`:this.renderWhiteChoice(this.manualKelvin,white?.ct_min_kelvin??1700,white?.ct_max_kelvin??6500,!this.manualEditorReady,k=>{if(!this.manualEditorReady)return;this.manualKelvin=k;this.directManual("ct");},"","Weißlichtregler",true)}
 <details class="white-expert"><summary>Erweitert · genaue Farbtemperatur</summary><label>${this.ui("Farbtemperatur (K)","Manual temperature (K)")} <input aria-label=${this.ui("Farbtemperatur (K)","Manual temperature (K)")} type="number" min=${white.ct_min_kelvin??1700} max=${white.ct_max_kelvin??6500} step="1" .value=${String(this.manualKelvin)} ?disabled=${!this.manualEditorReady||white.white_kelvin!==undefined} @input=${(e:Event)=>this.manualKelvin=(e.target as HTMLInputElement).valueAsNumber} @change=${()=>this.directManual("ct")}></label></details>`:html`<label>${this.ui("Farbtemperatur (K)","Manual temperature (K)")} <input aria-label=${this.ui("Farbtemperatur (K)","Manual temperature (K)")} type="number" min=${white.ct_min_kelvin??1700} max=${white.ct_max_kelvin??6500} step="1" .value=${String(this.manualKelvin)} ?disabled=${this.busy||!!this.pendingManual} @input=${(e:Event)=>this.manualKelvin=(e.target as HTMLInputElement).valueAsNumber} @change=${()=>this.directManual("ct")}></label>`:html`<label>${this.ui("Farbe","Manual colour")} <input aria-label=${this.ui("Leuchtenfarbe","Manual colour")} type="color" .value=${this.manualColor} ?disabled=${this.primaryWorkspace?!this.manualEditorReady:this.busy||!!this.pendingManual} @input=${(e:Event)=>{this.manualColor=(e.target as HTMLInputElement).value;this.directManual("rgb");}} @change=${()=>this.directManual("rgb")}></label>`}
@@ -2015,7 +2035,7 @@ class LightCadencePanel extends LitElement {
           <label>${this.ui("Helligkeit (%)","Manual brightness (%)")} <input aria-label=${this.ui("Leuchtenhelligkeit (%)","Manual brightness (%)")} type=${this.focused?"range":"number"} min="1" max="100" step="1" .value=${String(this.manualBrightness)} ?disabled=${this.primaryWorkspace?!this.manualEditorReady:this.busy||!!this.pendingManual} @input=${(e:Event)=>{this.manualBrightness=(e.target as HTMLInputElement).valueAsNumber;this.directManual("brightness");}} @change=${()=>this.directManual("brightness")}></label>
           ${this.focused&&manualLamp&&locked.has(manualLamp.id)?html`<p role="alert">Diese Leuchte gehört zu einer laufenden Wiedergabe. Anwenden oder Ausschalten löst nur diese Leuchte aus der Wiedergabe; die übrigen laufen weiter.</p>`:nothing}
           ${this.focused?html`<p>${this.manualDirectReady?(this.manualBasis?"Direkte Änderung · Farbflächen sind Vorschauen, keine optische Messung.":"Ausgangsfarbe nicht bekannt. Deine gewählte Lichtfarbe und die angezeigte Helligkeit werden verwendet."):this.manualDevice&&!this.manualSelectionMatches?"Die Gerätezuordnung oder Engine hat sich geändert. Leuchte erneut auswählen.":"Bei laufender Wiedergabe zuerst die Leuchte übernehmen. Ein geänderter Lichtzustand wird automatisch übernommen, sobald die Verbindung bereit ist."}</p><output>${this.manualBrightness}%${manualCT?" · "+(this.primaryWorkspace?this.whiteTone(this.manualKelvin):this.manualKelvin+" K"):""}</output><p role="status">${!this.online?"Keine Verbindung.":!this.manualDevice?"Zuerst eine Leuchte auswählen.":!manualLamp?.available?"HA meldet die Leuchte als nicht verfügbar.":fault||blocked.has(this.manualDevice)?"Wiederherstellung oder Wartung zuerst klären.":this.pendingStart||this.pendingManual||this.busy?"Laufende Anfrage zuerst abschließen.":!this.manualSelectionMatches?"Leuchte erneut auswählen.":this.manualDirectReady?"Direktsteuerung bereit.":"Bereit für eine ausdrückliche Änderung."}</p>`:nothing}
-          ${this.manualStreamSending?html`<p role="status">Licht wird angepasst · der neueste Reglerwert bleibt vorgemerkt.</p>`:this.pendingManual?html`<p>${this.ui("Betroffene Leuchte","Affected lamp")}: ${this.name(this.pendingManual.device_id)}</p>${this.pendingManual.instance_id!==this.snapshot?.instance_id?html`<p role="alert">${this.ui("Die Anfrage gehört zu einer früheren Engine. Prüfe die Leuchte und verwerfe die alte Anfrage bewusst; sie wird nicht erneut gesendet.","Old engine request; inspect the lamp and explicitly discard. No replay.")}</p>`:nothing}<button ?disabled=${!this.online||this.busy||this.pendingManual.instance_id!==this.snapshot?.instance_id} @click=${()=>this.manual(false)}>${this.ui("Gleiche Lichtänderung prüfen","Check same manual request")}</button>${this.focused?html`<p role="alert">Die vorherige Lichtänderung ist noch nicht bestätigt. Prüfe dieselbe Anfrage mit unveränderten Zielwerten, statt eine weitere Anfrage zu erstellen.</p><details><summary>Offene Anfrage verwerfen</summary><p>Das Verwerfen ändert das Licht nicht und macht eine möglicherweise ausgeführte Änderung nicht rückgängig.</p><label><input type="checkbox" .checked=${!!this.manualDiscard} @change=${(e:Event)=>this.manualDiscard=(e.target as HTMLInputElement).checked}> Ich habe die betroffene Leuchte geprüft.</label><button ?disabled=${this.busy||!this.online||!this.manualDiscard} @click=${()=>{if(!this.busy&&this.online&&this.manualDiscard&&this.pendingManual){this.pendingManual=undefined;this.manualDiscard=false;this.manualBasis=undefined;this.manualKnownTarget=undefined;this.manualObservedPower=undefined;this.status="Offene Anfrage verworfen. Keine neue Lichtänderung angefordert.";}}}>Anfrage bewusst verwerfen</button></details>`:html`<button ?disabled=${this.busy} @click=${()=>{this.pendingManual=undefined;this.status="Manual outcome may be uncertain. Inspect the device before a new action.";}}>Clear pending request</button>`}`:html`${!this.primaryWorkspace||!!manualLamp&&locked.has(manualLamp.id)?html`<button ?disabled=${!this.online||this.busy||fault||blocked.has(this.manualDevice)||!manualLamp?.available||!!this.pendingStart||!this.manualSelectionMatches} @click=${()=>this.manual(false)}>${this.ui(this.primaryWorkspace?"Leuchte aus Wiedergabe übernehmen":manualCT?"Weißlicht anwenden":"Farbe anwenden",manualCT?"Apply temperature and turn on":"Apply colour and turn on")}</button>`:nothing} <button ?disabled=${!this.online||this.busy||fault||blocked.has(this.manualDevice)||!manualLamp?.available||!!this.pendingStart||!this.manualSelectionMatches} @click=${()=>this.manual(true)}>${this.ui("Ausschalten","Turn off lamp")}</button>`}
+          ${this.manualStreamSending?html`<p role="status">Licht wird angepasst · der neueste Reglerwert bleibt vorgemerkt.</p>`:this.pendingManual?html`<p>${this.ui("Betroffene Leuchte","Affected lamp")}: ${this.name(this.pendingManual.device_id)}</p>${this.pendingManual.instance_id!==this.snapshot?.instance_id?html`<p role="alert">${this.ui("Die Anfrage gehört zu einer früheren Engine. Prüfe die Leuchte und verwerfe die alte Anfrage bewusst; sie wird nicht erneut gesendet.","Old engine request; inspect the lamp and explicitly discard. No replay.")}</p>`:nothing}<button ?disabled=${!this.online||this.busy||!this.manualRetryReady} @click=${()=>this.manual(false)}>${this.ui("Gleiche Lichtänderung prüfen","Check same manual request")}</button>${this.focused?html`<p role="alert">Die vorherige Lichtänderung ist noch nicht bestätigt. Prüfe dieselbe Anfrage mit unveränderten Zielwerten, statt eine weitere Anfrage zu erstellen.</p><details><summary>Offene Anfrage verwerfen</summary><p>Das Verwerfen ändert das Licht nicht und macht eine möglicherweise ausgeführte Änderung nicht rückgängig.</p><label><input type="checkbox" .checked=${!!this.manualDiscard} @change=${(e:Event)=>this.manualDiscard=(e.target as HTMLInputElement).checked}> Ich habe die betroffene Leuchte geprüft.</label><button ?disabled=${this.busy||!this.online||!this.manualDiscard} @click=${()=>{if(!this.busy&&this.online&&this.manualDiscard&&this.pendingManual){this.pendingManual=undefined;this.pendingManualEntity=undefined;this.manualDiscard=false;this.manualBasis=undefined;this.manualKnownTarget=undefined;this.manualObservedPower=undefined;this.status="Offene Anfrage verworfen. Keine neue Lichtänderung angefordert.";}}}>Anfrage bewusst verwerfen</button></details>`:html`<button ?disabled=${this.busy} @click=${()=>{this.pendingManual=undefined;this.pendingManualEntity=undefined;this.status="Manual outcome may be uncertain. Inspect the device before a new action.";}}>Clear pending request</button>`}`:html`${!this.primaryWorkspace||!!manualLamp&&locked.has(manualLamp.id)?html`<button ?disabled=${!this.online||this.busy||fault||blocked.has(this.manualDevice)||!manualLamp?.available||!!this.pendingStart||!this.manualSelectionMatches} @click=${()=>this.manual(false)}>${this.ui(this.primaryWorkspace?"Leuchte aus Wiedergabe übernehmen":manualCT?"Weißlicht anwenden":"Farbe anwenden",manualCT?"Apply temperature and turn on":"Apply colour and turn on")}</button>`:nothing} <button ?disabled=${!this.online||this.busy||fault||blocked.has(this.manualDevice)||!manualLamp?.available||!!this.pendingStart||!this.manualSelectionMatches} @click=${()=>this.manual(true)}>${this.ui("Ausschalten","Turn off lamp")}</button>`}
         </section>`:nothing}
         </div>
         </div>

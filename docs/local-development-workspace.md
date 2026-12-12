@@ -498,3 +498,7 @@ whole quick start rather than silently dropping a lamp; the normal editor is
 still available. No music capture or persistent scene mutation occurs on
 selection. Browser regression covers start, exact original payload, stop and
 an unavailable group; actual optical/audio synchronization is separate.
+
+### Owner regression: isolated uncertain manual light requests
+
+An uncertain manual request is retained by its enrolled device identity, rather than globally disabling other individual lamps. Changing the editor selection parks the exact request and its original entity binding. The affected light remains blocked until its original request is explicitly checked or discarded; other individual lamps remain available. No automatic replay, no new device output path, and no removal of recovery or maintenance fences. Multi-device admission continues to respect outstanding manual requests. The browser regression injects a lost response on A, successfully controls B, and checks A using its identical original request. The original source of the real lost response is not yet established; hardware acceptance remains open.

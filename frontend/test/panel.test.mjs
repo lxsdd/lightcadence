@@ -2044,6 +2044,26 @@ try {
       await page.waitForFunction(()=>{const el=document.querySelector("lightcadence-ha-panel");return !el.refreshing&&!el.manualSelectionMatches;});
       assert.equal(await manualSection.getByLabel("Leuchtenhelligkeit (%)",{exact:true}).isDisabled(),true);
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),externalBefore+1);
+      // Owner regression: an uncertain colour on A must not lock B.
+      await page.evaluate(()=>{window.focusCatalogMode="normal";window.focusManualResult="uncertain";});
+      await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
+      await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
+      await main.locator('input[aria-label="Farbe: Reference A"]:enabled').waitFor();
+      const isolationBefore=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length);
+      await quickA.getByRole("button",{name:"Direkt Rot: Reference A",exact:true}).click();
+      await quickA.getByRole("button",{name:"Offene Änderung prüfen: Reference A",exact:true}).waitFor();
+      assert.equal(await quickA.getByLabel("Farbe: Reference A",{exact:true}).isDisabled(),true);
+      assert.equal(await quickB.getByLabel("Farbe: Reference B",{exact:true}).isDisabled(),false);
+      await page.evaluate(()=>window.focusManualResult="confirmed");
+      await quickB.getByRole("button",{name:"Direkt Blau: Reference B",exact:true}).click();
+      await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
+      assert.equal(await quickA.getByLabel("Farbe: Reference A",{exact:true}).isDisabled(),true);
+      assert.equal(await quickB.getByLabel("Farbe: Reference B",{exact:true}).isDisabled(),false);
+      await quickA.getByRole("button",{name:"Offene Änderung prüfen: Reference A",exact:true}).click();
+      await main.getByRole("button",{name:"Gleiche Lichtänderung prüfen",exact:true}).click();
+      await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
+      const isolated=await page.evaluate(n=>window.focusCalls.filter(x=>x.payload).slice(n).map(x=>x.payload),isolationBefore);
+      assert.equal(isolated.length,3);assert.equal(isolated[0].device_id,"a");assert.equal(isolated[1].device_id,"b");assert.deepEqual(isolated[2],isolated[0]);
       assert.deepEqual(pageErrors,[]);
       await page.close();
     }

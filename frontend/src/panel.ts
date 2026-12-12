@@ -1037,6 +1037,44 @@ class LightCadencePanel extends LitElement {
     // Explicit navigation only; no capture, playback, device acquisition or output.
     this.effect="audio_spectrum";this.audioSource=id;this.jump("setup");
   }
+  // A direct music start is a new, unsaved session with the existing engine
+  // admission/restore contract. Never inherit a hidden effect-editor setting.
+  private musicZoneProblem(source:string,zoneId:string){
+    const s=this.snapshot,lib=s?.library,z=lib?.zones.find(row=>row.id===zoneId);
+    if(!this.primaryWorkspace||!this.online||!s?.physical_output_enabled||this.catalog?.simulation_only||this.busy||this.pendingStart||this.pendingManual)return "Lichtsteuerung momentan nicht bereit.";
+    if(!s.audio_sources?.some(a=>a.id===source&&a.status==="live"))return "Musiksignal nicht aktiv.";
+    if(!lib||lib.fault||!z?.devices.length||new Set(z.devices).size!==z.devices.length)return "Lichtgruppe nicht verfügbar.";
+    for(const id of z.devices){
+      const lamp=this.controlLights.find(l=>l.id===id);
+      if(!lamp||!this.groupLampAllowed(lamp))return "Mindestens eine Leuchte ist nicht frei oder nicht eingerichtet.";
+      if(lamp.transport?.kind==="ha_reported_dimmer"||lamp.transport?.white_kelvin!==undefined)return "Diese Gruppe enthält Weißlicht oder Dimmer ohne Farbshow-Unterstützung. Verwende den Show-Editor für eine passende Auswahl.";
+    }
+    return "";
+  }
+  private musicZoneBinding(zoneId:string){
+    const z=this.snapshot?.library?.zones.find(row=>row.id===zoneId);
+    return JSON.stringify(z?.devices.map(id=>[id,this.controlLights.find(l=>l.id===id)?.entity_id])??[]);
+  }
+  private startMusicZone(source:string,zoneId:string,instance:string,revision:number,binding:string){
+    const s=this.snapshot,lib=s?.library,z=lib?.zones.find(row=>row.id===zoneId);
+    if(this.view!=="audio"||!s||!lib||!z||s.instance_id!==instance||lib.revision!==revision||this.musicZoneBinding(zoneId)!==binding){
+      this.status="Lichtgruppe oder Zuordnung geändert. Bitte erneut auswählen.";return;
+    }
+    const problem=this.musicZoneProblem(source,zoneId);
+    if(problem){this.status=problem;return;}
+    const payload:Start={op:"start",request_id:requestId(),instance_id:instance,zone_id:"Musik · "+z.name,devices:[...z.devices],
+      effect:{kind:"audio_spectrum",period_seconds:4,brightness:.5,color:[1,1,1],width:.25,audio_source:source},stop_policy:"restore"};
+    this.pendingStart=payload;
+    // The existing editor retry route handles an uncertain Start. It must
+    // reuse this exact pending request rather than constructing a new one.
+    this.jump("setup");void this.send(payload);
+  }
+  private renderMusicZoneStarts(source:AudioSource){
+    const state=this.snapshot,lib=state?.library;
+    if(!state||!lib||!lib.zones.length)return nothing;
+    return html`<details><summary>Musik direkt in einer Lichtgruppe starten</summary><p>Farbshow mit 50 % Helligkeit. Beim Beenden wird das vorherige Licht wiederhergestellt. Es wird keine Lichtstimmung gespeichert.</p>
+      ${lib.zones.map(z=>{const problem=this.musicZoneProblem(source.id,z.id),binding=this.musicZoneBinding(z.id),instance=state.instance_id,revision=lib.revision;return html`<div class="group-actions"><button ?disabled=${!!problem} @click=${()=>this.startMusicZone(source.id,z.id,instance,revision,binding)}>Musikshow starten: ${z.name}</button>${problem?html`<small>${problem}</small>`:nothing}</div>`;})}</details>`;
+  }
   private renderPrimaryAudio(sources:AudioSource[]){
     const locked=!this.online||this.busy||!!this.pendingStart||!!this.pendingManual||!!this.snapshot?.recovery_journal_fault;
     return html`<section ?hidden=${!this.visible("audio")} aria-labelledby="audio"><h2 id="audio" tabindex="-1">Musik und Audioquellen</h2>
@@ -1045,7 +1083,7 @@ class LightCadencePanel extends LitElement {
       ${!this.online?html`<p role="status">Verbindung zur Engine fehlt. Die angezeigten Quellen sind zuletzt bekannte Werte.</p>`:nothing}
       ${sources.length?sources.map(s=>html`<article><h3>${s.name}</h3><p role="status">${this.audioStatus(s)} · ${s.kind==="browser_file"?"Digitale Musikdatei":s.kind==="pulse_monitor"?"Digitales Audiosignal":s.kind==="pulse_microphone"?"Mikrofon":"Lokales Audiosignal"}</p>
         ${s.status==="live"?html`<p>Tempo: ${s.bpm??"Wird ermittelt"} ${s.bpm?"BPM":""}</p>${s.bands?.map((v,i)=>html`<label>${["Bass","Mitten","Höhen"][i]} <meter min="0" max="1" .value=${v}>${Math.round(v*100)}%</meter></label>`)}`:html`<p>Prüfe, ob die ausgewählte Audioquelle Musik überträgt. Bei Signalverlust laufen bestehende Shows mit dem vorgesehenen Ersatzlicht weiter.</p>`}
-        <button class="primary" ?disabled=${locked||s.status!=="live"} @click=${()=>this.chooseMusicSource(s.id)}>Musikshow gestalten: ${s.name}</button>
+        <button class="primary" ?disabled=${locked||s.status!=="live"} @click=${()=>this.chooseMusicSource(s.id)}>Musikshow gestalten: ${s.name}</button>${s.status==="live"?this.renderMusicZoneStarts(s):nothing}
         <details><summary>Technische Signaldetails</summary><p>${s.clock_mapping==="local_read_monotonic"?"Lokaler Lesezeitpunkt":"Ankunftszeit an der Engine"} · ${s.beat_count} erkannte Impulse${s.read_to_engine_seconds!=null?` · Eingangslatenz ${Math.round(s.read_to_engine_seconds*1000)} ms`:""}${s.transport_jitter_seconds!=null?` · Transport-Jitter ${Math.round(s.transport_jitter_seconds*1000)} ms`:""}</p></details></article>`):html`<p role="status">Noch keine Musikquelle verbunden.</p><p>Starte einen bereits freigegebenen lokalen Audioadapter für den gewünschten digitalen Wiedergabeausgang. Home Assistant und Cast-Geräte liefern nicht automatisch ein Audiosignal an LightCadence.</p><button ?disabled=${this.busy} @click=${()=>this.refresh(true)}>Audioquellen aktualisieren</button>`}
       <small>Externe Quellen werden nicht durch dieses Panel aufgenommen oder gesteuert. Optische Synchronisation ist noch nicht bestätigt.</small>
     </section>`;

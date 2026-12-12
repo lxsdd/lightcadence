@@ -2218,11 +2218,11 @@ try {
           document.querySelector("lightcadence-panel")?.remove();
           const el=document.createElement("lightcadence-ha-panel");
           const lamps=[{id:"a",name:"Fixture A",entity_id:"light.a",available:true,area_id:"room",area_name:"Wohnzimmer",transport:{kind:"yeelight_tcp",interval_seconds:.1,ct_min_kelvin:1700,ct_max_kelvin:6500}}];
-          const state={schema_version:1,instance_id:"music",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a"],sessions:[],targets:{},audio_sources:[],library:{revision:1,zones:[],scenes:[],persistent:true,fault:false}};
+          const state={schema_version:1,instance_id:"music",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a"],sessions:[],targets:{},audio_sources:[],library:{revision:1,zones:[{id:"room",name:"Wohnzimmer",revision:1,devices:["a"]},{id:"bad",name:"Nicht verfügbar",revision:1,devices:["missing"]}],scenes:[],persistent:true,fault:false}};
           const ctx=window.musicEntry={state,calls:[]};
           el.hass={callWS:async msg=>{
             if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["primary"],physical_output_enabled:true,lights:lamps};
-            if(msg.payload){const p=msg.payload;ctx.calls.push(structuredClone(p));if(p.op==="start")state.sessions=[{id:"music-show",zone_id:p.zone_id,phase:"running",revision:1,generation:1,devices:p.devices,effect:p.effect}];}
+            if(msg.payload){const p=msg.payload;ctx.calls.push(structuredClone(p));if(p.op==="start")state.sessions=[{id:"music-show",zone_id:p.zone_id,phase:"running",revision:1,generation:1,devices:p.devices,effect:p.effect}];if(p.op==="stop")state.sessions=[];}
             return structuredClone(state);
           }};
           document.body.append(el);
@@ -2235,6 +2235,21 @@ try {
         await page.evaluate(()=>window.musicEntry.state.audio_sources=[{id:"digital",name:"Digital",status:"live",kind:"pulse_monitor",beat_count:4,bpm:120,bands:[.3,.4,.2]},{id:"lost",name:"Disconnected",status:"lost",beat_count:0,bpm:null,bands:null}]);
         await main.getByRole("button",{name:"Audioquellen aktualisieren",exact:true}).click();
         assert.equal(await main.getByRole("button",{name:"Musikshow gestalten: Disconnected",exact:true}).isDisabled(),true);
+        const quick=main.getByText("Musik direkt in einer Lichtgruppe starten",{exact:true});
+        await quick.click();
+        assert.equal(await main.getByRole("button",{name:"Musikshow starten: Nicht verfügbar",exact:true}).isDisabled(),true);
+        assert.deepEqual(await page.evaluate(()=>window.musicEntry.calls),[]);
+        await main.getByRole("button",{name:"Musikshow starten: Wohnzimmer",exact:true}).click();
+        await main.getByRole("heading",{name:"Musik · Wohnzimmer",exact:true}).waitFor();
+        const started=await page.evaluate(()=>window.musicEntry.calls[0]);
+        assert.equal(started.op,"start");assert.equal(started.instance_id,"music");assert.deepEqual(started.devices,["a"]);
+        assert.deepEqual(started.effect,{kind:"audio_spectrum",period_seconds:4,brightness:.5,color:[1,1,1],width:.25,audio_source:"digital"});
+        assert.equal(started.stop_policy,"restore");
+        await main.getByRole("button",{name:"Beenden: Musik · Wohnzimmer",exact:true}).first().click();
+        await main.getByRole("heading",{name:"Aktive Wiedergaben · 0",exact:true}).waitFor();
+        assert.deepEqual(await page.evaluate(()=>window.musicEntry.calls.map(p=>p.op)),["start","stop"]);
+        await page.evaluate(()=>window.musicEntry.calls.length=0);
+        await nav.getByRole("button",{name:"Musik",exact:true}).click();
         await main.getByRole("button",{name:"Musikshow gestalten: Digital",exact:true}).click();
         const editor=main.locator("section[aria-labelledby=setup]");
         await editor.getByLabel("Musikquelle",{exact:true}).waitFor();

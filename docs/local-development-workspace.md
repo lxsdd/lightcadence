@@ -483,3 +483,18 @@ or bypass the existing transport-generation and Tuya readback fences. Explicit
 stop retains the same restore baseline. Standalone English calibration retains
 its explicit Apply workflow. Browser regression covers no command before Start,
 revisioned adjustment, stale/current Tuya readback, duplicate target and stop.
+
+
+### Direct music start from a saved group
+
+The primary Music view offers an explicit start for an existing compatible
+light group and an active PCM source, using the original start/restore path.
+Opening the list is read-only. The new unsaved audio-spectrum session uses a
+visible 50% initial brightness, independent of hidden editor values. The
+instance, library revision, group participant identities, live source and
+participant availability are checked again at dispatch. A missing participant,
+lease, recovery hold, or incompatible dimmer/fixed-white fixture blocks the
+whole quick start rather than silently dropping a lamp; the normal editor is
+still available. No music capture or persistent scene mutation occurs on
+selection. Browser regression covers start, exact original payload, stop and
+an unavailable group; actual optical/audio synchronization is separate.

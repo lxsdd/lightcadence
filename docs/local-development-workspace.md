@@ -468,3 +468,18 @@ Saved music playback now selects an explicit live source on the ordinary saved-s
 ## Reuse existing device knowledge (Product First, 12 December)
 
 The native catalog projects existing HA registry identities, HA cached states and the current enrolled engine transport profiles in one synchronous request-local snapshot after the engine read. No discovery, new device polling, second persisted catalog or guessed capability. Commands that need only visible registry membership use the identity projection instead of building every lamp's state/metadata. Count all light siblings once, including hidden/disabled entities, and reuse the exact same dimmer binding contract. HA dimmer preparation is bounded by the actual distinct registry selection, not an artificial 256-participant limit; it does not activate or write devices. The device page distinguishes declared HA modes from actual configured LightCadence controls, displays existing calibration profile provenance and places numeric native CT ranges in technical details. Native fixed-white and HA static-only restrictions are explicit. Availability, admission, live restore and optical acceptance remain separate. Known capability data is not a fresh readback.
+
+
+### Direct adjustment in the explicitly started calibration session
+
+The German primary calibration view stages all values before Start. In a
+running pair, a completed colour/white/brightness control gesture, fine RGB
+change, or deliberate guided-point choice sends one revision-bound
+calibration_adjust through the original parent command path. Identical accepted
+targets are not sent again. Slider samples are staged until the change event;
+no per-sample command queue or background retry is introduced. An incomplete
+response does not record a measurement, start another session, save a profile,
+or bypass the existing transport-generation and Tuya readback fences. Explicit
+stop retains the same restore baseline. Standalone English calibration retains
+its explicit Apply workflow. Browser regression covers no command before Start,
+revisioned adjustment, stale/current Tuya readback, duplicate target and stop.

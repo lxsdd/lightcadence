@@ -2832,6 +2832,13 @@ try {
               if(!s.sessions.length){const a={id:"compare",zone_id:"Calibration comparison",phase:"running",revision:1,generation:1,devices:v.devices,effect:{kind:"static"},comparison:{reference:v.reference,targets:Object.fromEntries(Object.entries(v.targets).map(([id,t])=>[id,t.kelvin?{red:1,green:1,blue:1,kelvin:t.kelvin,brightness:t.brightness}:{red:linear(t.rgb[0]),green:linear(t.rgb[1]),blue:linear(t.rgb[2]),brightness:t.brightness}]))}};
                 s.sessions=[a];s.transport_status=Object.fromEntries(a.devices.map(id=>[id,{session_id:a.id,generation:1,outcome:"submitted_unverified"}]));}
               if(f.mode==="lost")throw {code:"engine_error"};
+            }else if(v.op==="calibration_adjust"){
+              const a=s.sessions.find(row=>row.id===v.session_id);
+              if(!a||a.revision!==v.revision)throw {code:"stale_revision"};
+              a.revision++;a.generation++;
+              a.comparison.targets=Object.fromEntries(Object.entries(v.targets).map(([id,t])=>[id,t.kelvin?{red:1,green:1,blue:1,kelvin:t.kelvin,brightness:t.brightness}:{red:linear(t.rgb[0]),green:linear(t.rgb[1]),blue:linear(t.rgb[2]),brightness:t.brightness}]));
+              s.transport_status=Object.fromEntries(a.devices.map(id=>[id,{session_id:a.id,generation:a.generation,outcome:"submitted_unverified"}]));
+              // Do not advance the separate Tuya readback on command acceptance.
             }else if(v.op==="stop"){s.sessions=[];s.transport_status={};}
             else throw Error("unexpected command "+v.op);
           }return structuredClone(s);
@@ -2879,6 +2886,24 @@ try {
       const calls=await page.evaluate(()=>window.calibrationPending.calls);
       assert.equal(calls.length,3);assert.deepEqual(calls[0],calls[1]);assert.deepEqual(calls[1],calls[2]);
       assert.deepEqual(calls[0].targets,{a:{kelvin:2700,brightness:.5},b:{rgb:[255,192,144],brightness:.55}});
+      // The active pair is adjusted without another Start/Apply action.
+      const direct=cal.getByLabel("Vergleichshelligkeit direkt einstellen",{exact:true});
+      await direct.evaluate(el=>{el.value="60";el.dispatchEvent(new Event("input",{bubbles:true}));});
+      assert.equal(await page.evaluate(()=>window.calibrationPending.calls.length),3);
+      await direct.evaluate(el=>el.dispatchEvent(new Event("change",{bubbles:true})));
+      await page.waitForFunction(()=>window.calibrationPending.calls.length===4);
+      await cal.getByText("Tresen: Native Rücklesung ausstehend. Keine optische Bestätigung.",{exact:true}).waitFor();
+      assert.equal(await cal.getByRole("button",{name:"Weißlichtpunkt festhalten"}).isDisabled(),true);
+      assert.deepEqual(await page.evaluate(()=>window.calibrationPending.calls[3]),{op:"calibration_adjust",instance_id:"calibration-one",session_id:"compare",revision:1,targets:{a:{kelvin:2700,brightness:.5},b:{rgb:[255,192,144],brightness:.6}}});
+      await page.evaluate(()=>window.calibrationPending.state.tuya_static_readback={b:{session_id:"compare",generation:2,outcome:"confirmed"}});
+      await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
+      await cal.getByText("Ausgabe gesendet – beide Leuchten visuell prüfen, erst dann Messpunkt festhalten.",{exact:true}).waitFor();
+      await direct.evaluate(el=>el.dispatchEvent(new Event("change",{bubbles:true})));
+      assert.equal(await page.evaluate(()=>window.calibrationPending.calls.length),4);
+      await cal.getByRole("button",{name:"Referenz: Tageslicht",exact:true}).click();
+      await page.waitForFunction(()=>window.calibrationPending.calls.length===5);
+      assert.deepEqual(await page.evaluate(()=>window.calibrationPending.calls[4].targets),{a:{kelvin:5000,brightness:.5},b:{rgb:[255,192,144],brightness:.6}});
+      await cal.getByText("Tresen: Native Rücklesung ausstehend. Keine optische Bestätigung.",{exact:true}).waitFor();
       await cal.getByRole("button",{name:"Vergleich beenden und Licht wiederherstellen"}).click();
       await cal.getByRole("button",{name:"Vergleich starten",exact:true}).waitFor();
       await page.evaluate(()=>window.calibrationPending.mode="lost");
@@ -2893,8 +2918,8 @@ try {
       await pending.getByRole("button",{name:"Vergleichsanfrage bewusst verwerfen"}).click();
       await pending.waitFor({state:"detached"});
       const last=await page.evaluate(()=>window.calibrationPending.calls);
-      assert.deepEqual(last.map(x=>x.op),["calibration_start","calibration_start","calibration_start","stop","calibration_start"]);
-      assert.notEqual(last[0].request_id,last[4].request_id);
+      assert.deepEqual(last.map(x=>x.op),["calibration_start","calibration_start","calibration_start","calibration_adjust","calibration_adjust","stop","calibration_start"]);
+      assert.notEqual(last[0].request_id,last[6].request_id);
     }finally{await page.close();}
   });
 

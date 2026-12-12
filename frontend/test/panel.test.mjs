@@ -2922,8 +2922,9 @@ try {
             if(msg.payload?.op==="start"){const v=msg.payload;state.sessions=[{id:"live-one",zone_id:v.zone_id,phase:"running",revision:1,generation:1,devices:v.devices,effect:v.effect}];}
             if(msg.payload?.op==="live_static"){const v=msg.payload;const row=state.sessions[0];row.revision++;row.generation++;row.effect={...row.effect,color:v.color,brightness:v.brightness};}
             if(msg.payload?.op==="stop")state.sessions=[];
-            if(msg.type==="lightcadence/prepare_ha_batch")return {instance_id:"devices",activated:false,device_io:false,hardware_qualified:false,document:{schema_version:1,owner_hardware_test:true,devices:[...(state.ha_extension_profiles??[]),...msg.devices.map(x=>({ha_registry_id:x.id,binding_sha256:x.binding_sha256,transport:"ha_reported_dimmer",interval:1}))]}};
-            return msg.type==="lightcadence/catalog"?{schema_version:1,entries:["primary"],physical_output_enabled:true,lights:[lamps[0]],spatial_lights:lamps}:state;
+            if(msg.type==="lightcadence/prepare_ha_batch")return structuredClone({instance_id:"devices",activated:false,device_io:false,hardware_qualified:false,document:{schema_version:1,owner_hardware_test:true,devices:[...(state.ha_extension_profiles??[]),...msg.devices.map(x=>({ha_registry_id:x.id,binding_sha256:x.binding_sha256,transport:"ha_reported_dimmer",interval:1}))]}});
+            // Real HA WebSocket messages cross a JSON serialization boundary.
+            return structuredClone(msg.type==="lightcadence/catalog"?{schema_version:1,entries:["primary"],physical_output_enabled:true,lights:[lamps[0]],spatial_lights:lamps}:state);
           }};
           document.body.append(panel);
         });
@@ -2954,6 +2955,7 @@ try {
         await page.evaluate(()=>{window.deviceState.ha_extension_profiles[0].interval=3;});
         await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
         await devices.getByRole("button",{name:"Inaktiven Aufnahmekandidaten speichern"}).waitFor({state:"detached"});
+        await devices.getByText("Die Geräteprofile haben sich geändert. Auswahl erneut vorbereiten.",{exact:true}).waitFor();
         await devices.getByRole("button",{name:"Auswahl leeren"}).click();
         await devices.getByLabel("Gerätestatus filtern").selectOption("missing");
         assert.equal(await devices.getByRole("heading",{name:"Fixture A",exact:true}).count(),0);

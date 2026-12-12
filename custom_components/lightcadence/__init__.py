@@ -147,7 +147,7 @@ async def _bridge(hass, connection, msg, mutate=False, physical=False, simulatio
                 payload=validate_floor_identity_review(hass,payload)
                 validate_preview_selection(hass, payload)
             if physical:
-                if payload.get("op") in ("manual_set", "manual_off", "manual_on", "recover", "maintenance_hold") and payload.get("device_id") not in visible_light_bindings(hass):
+                if payload.get("op") in ("manual_set", "manual_off", "manual_on", "manual_brightness", "recover", "maintenance_hold") and payload.get("device_id") not in visible_light_bindings(hass):
                     raise ValueError("invalid manual selection")
                 result = await client.physical_command(payload)
             elif simulation:

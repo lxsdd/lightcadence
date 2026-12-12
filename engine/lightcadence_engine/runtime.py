@@ -1303,9 +1303,10 @@ class PhysicalRuntime(PreviewRuntime):
             self.library_command(body)
             return self.state()
         fields(body, ("op",), ("request_id", "zone_id", "devices", "effect", "positions",
-                               "session_id", "revision", "device_id", "stop_policy", "state", "record_id", "decision", "trial_fps"))
+                               "session_id", "revision", "device_id", "stop_policy", "state", "record_id", "decision", "trial_fps", "brightness_pct"))
         op = body["op"]
         manual_result = None
+        manual_observation = None
         if op == "start":
             fields(body, ("op", "request_id", "zone_id", "devices", "effect"),
                    ("positions", "stop_policy", "trial_fps"))
@@ -1336,36 +1337,42 @@ class PhysicalRuntime(PreviewRuntime):
             fields(body, ("op", "device_id", "record_id", "decision"))
             manual_result = await self.physical.recover(identity(body["device_id"]),
                 identity(body["record_id"]), body["decision"])
-        elif op in ("manual_set", "manual_off", "manual_on"):
-            fields(body, ("op", "request_id", "device_id", "state") if op == "manual_set" else
-                   ("op", "request_id", "device_id"))
+        elif op in ("manual_set", "manual_off", "manual_on", "manual_brightness"):
+            fields(body, ("op", "request_id", "device_id") + (("state",) if op=="manual_set" else ("brightness_pct",) if op=="manual_brightness" else ()))
             request_id = identity(body["request_id"])
             device = identity(body["device_id"])
             self.validate_primary_devices([device])
-            state = parse_manual_state(body["state"]) if op == "manual_set" else None
+            state = parse_manual_state(body["state"]) if op == "manual_set" else body["brightness_pct"] if op=="manual_brightness" else None
+            if op=="manual_brightness" and (type(state) is not int or not 1<=state<=100):
+                raise ValueError("invalid manual brightness")
             fingerprint = (op, device, state)
             previous = self._manual.get(request_id)
             if previous is not None:
                 if previous[0] != fingerprint or previous[1] is None:
                     raise ValueError("manual request conflict or pending")
-                manual_result = previous[1]
+                manual_result,manual_observation = previous[1]
             else:
                 self._manual[request_id] = (fingerprint, None)
                 # Never replay an uncertain manual write under the same ID,
                 # even after cancellation or loss of the HTTP response.
                 try:
-                    manual_result = (await self.physical.manual_set(device, state) if op == "manual_set"
-                                     else await self.physical.manual_power(device, op == "manual_on"))
+                    if op=="manual_brightness":
+                        manual_result,manual_observation=await self.physical.manual_brightness(device,state)
+                    else:
+                        manual_result = (await self.physical.manual_set(device, state) if op == "manual_set"
+                                         else await self.physical.manual_power(device, op == "manual_on"))
                 except BaseException:
-                    self._manual[request_id] = (fingerprint, "unconfirmed")
+                    self._manual[request_id] = (fingerprint, ("unconfirmed",None))
                     raise
-                self._manual[request_id] = (fingerprint, manual_result)
+                self._manual[request_id] = (fingerprint, (manual_result,manual_observation))
         else:
             raise ValueError("unknown physical operation")
         self.tick()
         result = self.state()
         if manual_result is not None:
             result["manual_result"] = manual_result
+        if manual_observation is not None:
+            result["manual_observation"]={"device_id":device,"state":asdict(manual_observation)}
         return result
 
     async def close(self):

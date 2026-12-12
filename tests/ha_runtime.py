@@ -1175,6 +1175,17 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
                 assert replay["success"] and len(authority.writes)==3
                 result=await command(power_ws,3,"lightcadence/physical",entry_id=entry_id,payload={**off,"request_id":"panel-power-off-again"})
                 assert result["success"] and authority.states[a.id]==_decode("off",71,0x4080ff)
+                dim={**off,"op":"manual_brightness","request_id":"panel-brightness","brightness_pct":43}
+                result=await command(power_ws,4,"lightcadence/physical",entry_id=entry_id,payload=dim)
+                assert result["success"] and result["result"]["manual_result"]=="confirmed",result
+                assert result["result"]["manual_observation"]["device_id"]==a.id
+                assert authority.states[a.id]==_decode("on",43,0x4080ff)
+                # Restore the previous test fixture through its normal API.
+                result=await command(power_ws,5,"lightcadence/physical",entry_id=entry_id,payload={**manual,"request_id":"panel-rgb-again"})
+                assert result["success"] and authority.states[a.id]==_decode("on",71,0x4080ff)
+                result=await command(power_ws,6,"lightcadence/physical",entry_id=entry_id,payload={**off,"request_id":"panel-off-final"})
+                assert result["success"] and authority.states[a.id]==_decode("off",71,0x4080ff)
+                print("HA_RUNTIME_ORDINARY_LIGHT_CONTROLS=PASS")
             # An explicit HA automation action uses the same engine reservation,
             # not a second LAN writer. Invalid and unenrolled actions do not detach.
             for service, data in (("turn_on", {"entity_id": c.entity_id}),
@@ -1183,7 +1194,7 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
                                        domain="lightcadence", service=service, service_data=data)
                 assert not denied["success"], denied
             assert runtime.manager.owner(b.id) == s["id"]
-            assert len(authority.writes) == 4
+            assert len(authority.writes) == 7
             turned_on = await command(ws, 11, "call_service", domain="lightcadence", service="turn_on",
                                       service_data={"entity_id": a.entity_id})
             assert turned_on["success"], turned_on
@@ -1200,7 +1211,7 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             assert stopped["success"] and stopped["result"]["sessions"][0]["phase"] == "stopped", stopped
             assert authority.states[a.id] == _decode("on", 71, 0x4080ff)
             assert authority.states[b.id] == _decode("on", 45, 0x102040)
-            assert [d for d, _ in authority.writes].count(a.id) == 5
+            assert [d for d, _ in authority.writes].count(a.id) == 8
             assert [d for d, _ in authority.writes].count(b.id) == 1
             # Saved scene actions run through the real HA service registry
             # and the original physical admission/stop transaction.

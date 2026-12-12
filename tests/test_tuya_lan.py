@@ -392,6 +392,12 @@ class TuyaTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await runtime.physical.manual_off("tuya"), "confirmed")
             self.assertFalse(peer.dps["20"])
             self.assertEqual(peer.dps["24"], expected.native_hsv)
+            result,observed=await runtime.physical.manual_brightness("tuya",38)
+            self.assertEqual(result,"confirmed")
+            self.assertEqual(observed.native_hsv,expected.native_hsv[:8]+"017c")
+            self.assertTrue(peer.dps["20"])
+            self.assertEqual(peer.dps["24"],observed.native_hsv)
+            self.assertEqual(await runtime.physical.manual_off("tuya"),"confirmed")
             before = len(peer.writes)
             port = runtime.physical._adapters["tuya"].state_port
             self.assertFalse(await port.write(binding().profile,

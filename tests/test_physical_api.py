@@ -415,6 +415,24 @@ class PhysicalApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.authority.writes), 1)
         self.assertEqual((await self.request({**command, "op": "manual_off"}))[0], 400)
 
+    async def test_manual_brightness_preserves_fresh_colour_and_fences_replay(self):
+        await self.start()
+        current=DeviceState(False,LightTarget(.2,.4,.8,.51))
+        self.authority.value=current
+        payload={"op":"manual_brightness","request_id":"brightness","device_id":"lamp","brightness_pct":37}
+        code,result=await self.request(payload)
+        self.assertEqual(code,200)
+        self.assertEqual(result["manual_result"],"confirmed")
+        self.assertEqual(result["manual_observation"],{"device_id":"lamp","state":{"power":True,"target":{"red":.2,"green":.4,"blue":.8,"brightness":.37},"kelvin":None,"native_hsv":None}})
+        self.assertEqual(self.authority.writes,[DeviceState(True,LightTarget(.2,.4,.8,.37))])
+        self.assertIsNone(self.runtime.manager.owner("lamp"))
+        self.assertEqual((await self.request(payload))[0],200)
+        self.assertEqual(len(self.authority.writes),1)
+        self.assertEqual((await self.request({**payload,"brightness_pct":38}))[0],400)
+        for invalid in (True,0,101,12.5):
+            self.assertEqual((await self.request({**payload,"request_id":"invalid","brightness_pct":invalid}))[0],400)
+        self.assertEqual(len(self.authority.writes),1)
+
     async def test_shutdown_closes_local_transport_without_restore_claim(self):
         await self.start()
         await self.server.close()

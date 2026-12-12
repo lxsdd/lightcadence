@@ -1573,7 +1573,7 @@ try {
       await page.evaluate(async()=>{
         await customElements.whenDefined("lightcadence-ha-panel");
         document.querySelector("lightcadence-panel")?.remove();
-        window.focusCalls=[];
+        window.focusCalls=[];window.focusNativeTargets={};
         const el=document.createElement("lightcadence-ha-panel");
         const lamp={id:"a",name:"Reference A",entity_id:"light.a",available:true,area_id:"living",area_name:"Wohnzimmer",transport:{kind:"chroma_v2",interval_seconds:.1,ct_min_kelvin:1700,ct_max_kelvin:6500}};
         const other={...lamp,id:"b",name:"Reference B",entity_id:"light.b",area_id:"bedroom",area_name:"Schlafzimmer",observation:{source:"ha_cache",status:"cached_rgb",power:true,rgb:[32,64,128],brightness:102}};
@@ -1589,7 +1589,20 @@ try {
             // accidentally enriched synthetic spatial list.
             return {schema_version:1,entries:["primary"],physical_output_enabled:true,lights:structuredClone(lights),spatial_lights:structuredClone([lamp,other,missing].map(({transport,...row})=>row))};
           }
-          if(["manual_set","manual_off","manual_on"].includes(msg.payload?.op)){if(window.focusManualHold)await new Promise(resolve=>window.focusManualRelease=resolve);if(window.focusManualResult==="uncertain")throw {code:"engine_error"};return {...s,manual_result:window.focusManualResult};}
+          if(["manual_set","manual_off","manual_on","manual_brightness"].includes(msg.payload?.op)){
+            if(window.focusManualHold)await new Promise(resolve=>window.focusManualRelease=resolve);
+            if(window.focusManualResult==="uncertain")throw {code:"engine_error"};
+            const p=msg.payload;
+            if(window.focusManualResult==="confirmed"&&p.op==="manual_set")window.focusNativeTargets[p.device_id]=structuredClone(p.state);
+            if(window.focusManualResult==="confirmed"&&p.op==="manual_brightness"){
+              const native=window.focusNativeTargets[p.device_id]??{rgb:[32,64,128],power:true};
+              const toLinear=v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;};
+              const rgb=native.kelvin?[1,1,1]:native.rgb.map(toLinear);
+              window.focusNativeTargets[p.device_id]={...native,power:true,brightness_pct:p.brightness_pct};
+              return {...s,manual_result:"confirmed",manual_observation:{device_id:p.device_id,state:{power:true,kelvin:native.kelvin??null,target:{red:rgb[0],green:rgb[1],blue:rgb[2],brightness:p.brightness_pct/100}}}};
+            }
+            return {...s,manual_result:window.focusManualResult};
+          }
           if(msg.payload?.op==="start"){const p=msg.payload;s.sessions=[{id:"editor-show",zone_id:p.zone_id,phase:"running",revision:1,generation:1,devices:p.devices,effect:p.effect}];}
           if(msg.payload?.op==="calibration_start"){const p=msg.payload;const toLinear=v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;};s.sessions=[{id:"comparison",zone_id:"Calibration comparison",phase:"running",revision:1,generation:1,devices:p.devices,effect:{kind:"static"},comparison:{reference:p.reference,targets:Object.fromEntries(Object.entries(p.targets).map(([id,t])=>[id,{red:toLinear(t.rgb[0]),green:toLinear(t.rgb[1]),blue:toLinear(t.rgb[2]),brightness:t.brightness}]))}}];s.transport_status=Object.fromEntries(p.devices.map(id=>[id,{session_id:"comparison",generation:1,outcome:"submitted_unverified"}]));}
           if(msg.payload?.op==="scene_start"){const p=msg.payload;if(window.focusStartUncertain)throw {code:"engine_error"};if(window.focusStartRefusal==="known")throw {code:"admission_refused",message:JSON.stringify({admission_failures:[{participant:0,phase:"state_read",reason:"native_quota_rejected"}]})};if(window.focusStartRefusal==="malformed")throw {code:"admission_refused",message:JSON.stringify({admission_failures:[{participant:99,phase:"state_read",reason:"native_quota_rejected"}]})};if(window.focusStartRefusal==="conflict")throw {code:"device_conflict"};const scene=s.library.scenes.find(r=>r.id===p.scene_id);s.sessions=[{id:"played",zone_id:scene.zone_id,phase:"running",revision:1,generation:1,devices:p.devices,effect:scene.effect,scene_origin:{scene_id:scene.id,scene_revision:scene.revision,scene_name:scene.name}}];}
@@ -1886,8 +1899,8 @@ try {
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),quickBefore+2);
       const quick=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload);
-      assert.equal(quick.op,"manual_set");assert.equal(quick.device_id,"b");assert.equal(quick.state.brightness_pct,73);
-      assert.deepEqual(quick.state.rgb,wheelTarget);
+      assert.equal(quick.op,"manual_brightness");assert.equal(quick.device_id,"b");assert.equal(quick.brightness_pct,73);
+      assert.deepEqual(await page.evaluate(()=>window.focusNativeTargets.b.rgb),wheelTarget);
       assert.equal(await main.locator(".home-summary").isVisible(),true);
       const colour=main.getByLabel("Farbe: Reference B",{exact:true});
       // Wait for the previous command to release the real control, then
@@ -1915,7 +1928,7 @@ try {
       assert.equal(await main.locator(".home-summary").isVisible(),true);
       await main.getByRole("button",{name:"Suche zurücksetzen",exact:true}).click();
       assert.equal(await main.locator(".home-summary .light-card").count(),3);
-      assert.equal(await main.getByLabel("Helligkeit: Reference A",{exact:true}).count(),0);
+      assert.equal(await main.getByLabel("Helligkeit: Reference A",{exact:true}).count(),1);
       assert.equal(await main.getByLabel("Helligkeit: Tresen",{exact:true}).count(),0);
       assert.equal(await main.getByLabel("Farbe: Reference A",{exact:true}).count(),1);
       assert.equal(await main.getByLabel("Farbe: Tresen",{exact:true}).count(),0);

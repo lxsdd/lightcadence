@@ -59,12 +59,13 @@ type TestHistory={persistent:boolean;invalid_count:number;results:{id:string;req
 type TrialTemplate={id:string;fps:number;brightness:number;duration_seconds:number;curve:string};
 type AdmissionRow={device_id:string;phase:string;reason:string;power?:boolean;mode?:string};
 type TrialPreparation={template:string;request:Start;library_revision:number;device_io:false};
-type Snapshot = {ha_extension_profiles?:HAProfileRow[];tuya_static_readback?:Record<string,{session_id:string;generation:number;readback_generation?:number;sequence:number;outcome:"confirmed"|"unconfirmed";expected_hsv:string;reported_hsv:string|null;reported_power:boolean|null}>;published_scene_id?:string;trial_result?:TrialResult;test_history?:TestHistory;trial_templates?:TrialTemplate[];trial_preparation?:TrialPreparation;admission_review?:{devices:AdmissionRow[];state_read_only:true;hardware_qualified:false};trial_frame_rates?:Record<string,number>;trial_evidence?:Record<string,{positions:Record<string,number>;stop_reason:string|null;active_seconds:number|null}>;maintenance_holds?:MaintenanceHold[];maintenance_supported_devices?:string[];quota_monitor?:QuotaMonitor;simulation_only?:boolean;effect_template_review?:EffectTemplateReview;prepared_scene_draft?:DraftValue;scene_draft_review?:DraftReview;communication_budgets?:Record<string,CommunicationBudget>;saved_scene_review?:SavedReview;calibration_coverage?:Coverage;transport_metrics?:Record<string,TransportMetrics>;transport_status?:Record<string,{session_id:string;generation:number;outcome:string;sequence?:number|null}>;calibration_projection?:Projection;calibration_bindings?:Record<string,{model:string;firmware:string;transport:string}>;library?:Library;audio_sources?:AudioSource[];recovery_required?:Recovery[]; recovery_journal_fault?:boolean; schema_version: 1; instance_id: string; output_mode: "preview" | "physical_candidate" | "simulation"; physical_output_enabled: boolean; hardware_qualified?: boolean; enrolled_devices?: string[]; manual_result?: "confirmed" | "unconfirmed"; sessions: Session[]; targets: Record<string, {target: RGB}>};
+type Snapshot = {ha_extension_profiles?:HAProfileRow[];tuya_static_readback?:Record<string,{session_id:string;generation:number;readback_generation?:number;sequence:number;outcome:"confirmed"|"unconfirmed";expected_hsv:string;reported_hsv:string|null;reported_power:boolean|null}>;published_scene_id?:string;trial_result?:TrialResult;test_history?:TestHistory;trial_templates?:TrialTemplate[];trial_preparation?:TrialPreparation;admission_review?:{devices:AdmissionRow[];state_read_only:true;hardware_qualified:false};trial_frame_rates?:Record<string,number>;trial_evidence?:Record<string,{positions:Record<string,number>;stop_reason:string|null;active_seconds:number|null}>;maintenance_holds?:MaintenanceHold[];maintenance_supported_devices?:string[];quota_monitor?:QuotaMonitor;simulation_only?:boolean;effect_template_review?:EffectTemplateReview;prepared_scene_draft?:DraftValue;scene_draft_review?:DraftReview;communication_budgets?:Record<string,CommunicationBudget>;saved_scene_review?:SavedReview;calibration_coverage?:Coverage;transport_metrics?:Record<string,TransportMetrics>;transport_status?:Record<string,{session_id:string;generation:number;outcome:string;sequence?:number|null}>;calibration_projection?:Projection;calibration_bindings?:Record<string,{model:string;firmware:string;transport:string}>;library?:Library;audio_sources?:AudioSource[];recovery_required?:Recovery[]; recovery_journal_fault?:boolean; schema_version: 1; instance_id: string; output_mode: "preview" | "physical_candidate" | "simulation"; physical_output_enabled: boolean; hardware_qualified?: boolean; enrolled_devices?: string[]; manual_result?: "confirmed" | "unconfirmed"; manual_observation?:{device_id:string;state:{power:boolean;target:RGB;kelvin?:number|null;native_hsv?:string|null}}; sessions: Session[]; targets: Record<string, {target: RGB}>};
 type StopPolicy = "restore" | "hold" | "off";
 type Start = {trial_fps?:number;stop_policy?: StopPolicy; instance_id?: string; op: "start"; request_id: string; zone_id: string; devices: string[]; positions?:Record<string,number>; effect: Timing & {kind: string; period_seconds: number; brightness: number; color?:number[];width?:number;kelvin?:number;neutral_devices?:string[];audio_source?:string;layers?:Layer[];tracks?:Track[];loop?:boolean;auto_end?:boolean}};
 type CalibrationStartRequest=Extract<CalibrationCommand,{op:"calibration_start"}>&{trial_fps?:never};
 type SceneStart={audio_source?:string;expected_content_fingerprint?:string;op:"scene_start";instance_id:string;request_id:string;scene_id:string;library_revision:number;devices:string[];trial_fps?:never};
-type Manual = {instance_id: string; op: "manual_set"; request_id: string; device_id: string; state: {power: true; brightness_pct: number} & ({rgb:number[]}|{kelvin:number})} | {instance_id: string; op: "manual_off" | "manual_on"; request_id: string; device_id: string};
+type Manual = {instance_id: string; op: "manual_set"; request_id: string; device_id: string; state: {power: true; brightness_pct: number} & ({rgb:number[]}|{kelvin:number})} | {instance_id: string; op: "manual_off" | "manual_on"; request_id: string; device_id: string} | {instance_id:string;op:"manual_brightness";request_id:string;device_id:string;brightness_pct:number};
+type ManualTarget=Extract<Manual,{op:"manual_set"|"manual_brightness"}>;
 type TimelineControl={op:"timeline_control";instance_id:string;session_id:string;revision:number;action:"pause"|"resume"|"seek";position?:number};
 type MixControl={op:"mix_control";instance_id:string;session_id:string;revision:number;action:"master"|"gain"|"mute"|"solo";value:number|boolean;index?:number};
 type Command = {op:"trial_review"|"trial_saved_read";instance_id:string;session_id:string} | {op:"trial_history";instance_id:string} | {op:"trial_save";instance_id:string;session_id:string;rating:string;note:string;visual_restore:boolean} | {op:"trial_prepare";instance_id:string;template:string;request_id:string;devices:string[]} | {op:"admission_review";instance_id:string;devices:string[]} | {op:"maintenance_hold";instance_id:string;device_id:string} | {op:"maintenance_cancel_unused";instance_id:string;device_id:string;record_id:string;no_restart_attempted:true} | SceneDraftCommand | SceneReviewCommand | EffectTemplateCommand | {op:"calibration_scene_switch";instance_id:string;session_id:string;revision:number;variant:"A"|"B"} | CalibrationCommand | {op:"live_static";instance_id:string;session_id:string;revision:number;color:number[];brightness:number;kelvin?:number} | MixControl | TimelineControl | LibraryCommand | Start | SceneStart | Manual | {op:"recover";instance_id:string;device_id:string;record_id:string;decision:"keep"|"restore"} | {instance_id?: string; op: "stop" | "detach"; session_id: string; revision: number; device_id?: string};
@@ -610,7 +611,7 @@ class LightCadencePanel extends LitElement {
         return "Antwort zum Beenden erhalten. Prüfe die Wiedergabeübersicht und das tatsächliche Licht.";
       }
       case "recover":return state.manual_result==="confirmed"?"Wiederherstellung nach Zustandsprüfung abgeschlossen (keine optische Bestätigung).":"Wiederherstellung nicht bestätigt. Prüfe das tatsächliche Licht vor einer neuen Entscheidung.";
-      case "manual_set":case "manual_off":case "manual_on":return state.manual_result==="confirmed"?"Gerätezustand durch Rücklesen bestätigt (keine optische Bestätigung).":"Gerätezustand nicht bestätigt. Prüfe die Leuchte vor einer neuen Änderung.";
+      case "manual_set":case "manual_off":case "manual_on":case "manual_brightness":return state.manual_result==="confirmed"?"Gerätezustand durch Rücklesen bestätigt (keine optische Bestätigung).":"Gerätezustand nicht bestätigt. Prüfe die Leuchte vor einer neuen Änderung.";
       case "start":case "scene_start":return state.physical_output_enabled?"Wiedergabe angenommen. Die tatsächliche Lichtwirkung ist nicht bestätigt.":"Vorschau gestartet.";
       case "live_static":return "Live-Ziel übernommen. Tatsächliche Lichtwirkung und Rücklesung prüfen.";
       case "calibration_start":case "calibration_adjust":return "Vergleich angefordert. Warte auf die Ausgabe und prüfe beide Leuchten mit den Augen.";
@@ -628,7 +629,7 @@ class LightCadencePanel extends LitElement {
   private async send(payload: Command) {
     if(!this.hass || !this.entry || !this.online || this.busy) return;
     if(payload.op==="start"&&payload.request_id===this.groupRequest&&payload.instance_id!==this.snapshot?.instance_id){this.status="Die Gruppenanfrage gehört zu einer früheren Lichtsteuerung. Prüfe Leuchten und Wiedergaben.";return;}
-    if((payload.op==="manual_set"||payload.op==="manual_off"||payload.op==="manual_on")&&payload.instance_id!==this.snapshot?.instance_id){this.status=this.ui("Die alte Anfrage gehört zu einer früheren Engine. Prüfe die Leuchte und verwerfe die Anfrage bewusst.","Old instance request: inspect the lamp and explicitly discard.");return;}
+    if((payload.op==="manual_set"||payload.op==="manual_off"||payload.op==="manual_on"||payload.op==="manual_brightness")&&payload.instance_id!==this.snapshot?.instance_id){this.status=this.ui("Die alte Anfrage gehört zu einer früheren Engine. Prüfe die Leuchte und verwerfe die Anfrage bewusst.","Old instance request: inspect the lamp and explicitly discard.");return;}
     if(this.primaryWorkspace&&this.pendingStart?.op==="calibration_start"&&payload!==this.pendingStart&&payload.op!=="stop"&&payload.op!=="recover"){
       this.status="Offenen Lichtabgleich zuerst prüfen.";return;
     }
@@ -642,7 +643,7 @@ class LightCadencePanel extends LitElement {
       }
       if(!this.pendingStart){this.pendingStart=structuredClone(payload);this.calibrationDiscard=false;}
     }
-    const manual=payload.op==="manual_set" || payload.op==="manual_off" || payload.op==="manual_on";
+    const manual=payload.op==="manual_set" || payload.op==="manual_off" || payload.op==="manual_on" || payload.op==="manual_brightness";
     if(manual && !this.candidateMode) return;
     const epoch=++this.epoch; this.refreshing=false; this.busy=true; this.status=this.ui("Anfrage wird bearbeitet …","Applying engine command…");
     if(payload.op==="calibration_project")this.calibrationProjection=undefined;
@@ -683,10 +684,18 @@ class LightCadencePanel extends LitElement {
       if(payload.op==="maintenance_hold"||payload.op==="maintenance_cancel_unused"){this.maintenanceCancelId=undefined;this.quotaReview=undefined;this.quotaMessage="";}
       if(payload.op==="start"||payload.op==="scene_start") this.pendingStart=undefined;
       if(payload.op==="calibration_start"&&this.pendingStart?.op==="calibration_start"&&this.pendingStart.request_id===payload.request_id){this.pendingStart=undefined;this.calibrationDiscard=false;}
+      if(payload.op==="manual_brightness"&&state.manual_result==="confirmed"){
+        const o=state.manual_observation,t=o?.state.target;
+        if(o?.device_id!==payload.device_id||o.state.power!==true||!t||![t.red,t.green,t.blue,t.brightness].every(v=>typeof v==="number"&&Number.isFinite(v)&&v>=0&&v<=1)||Math.round(t.brightness*100)!==payload.brightness_pct)throw new Error("invalid brightness readback");
+      }
       if(manual&&state.manual_result==="confirmed"&&state.instance_id===payload.instance_id){this.pendingManual=undefined;this.manualDiscard=false;if(payload.device_id===this.manualDevice&&this.manualSelectionMatches){this.manualObservedPower=payload.op!=="manual_off";this.manualObservation=this.manualObservationKey;if(payload.op==="manual_set"){
         const target=payload.state;
         this.manualBasis="kelvin" in target?"ct":"rgb";
         this.manualKnownTarget={mode:this.manualBasis,color:"rgb" in target?"#"+target.rgb.map(v=>v.toString(16).padStart(2,"0")).join(""):this.manualColor,kelvin:"kelvin" in target?target.kelvin:this.manualKelvin,brightness:target.brightness_pct};
+      }else if(payload.op==="manual_brightness"&&state.manual_observation){
+        const o=state.manual_observation.state,t=o.target;
+        this.manualBasis=o.kelvin!=null?"ct":"rgb";
+        this.manualKnownTarget={mode:this.manualBasis,color:this.layerHex([t.red,t.green,t.blue]),kelvin:o.kelvin??this.manualKelvin,brightness:payload.brightness_pct};
       }}}
       if(payload.op==="scene_start"){this.quickRequest=undefined;this.quickScene=undefined;this.quickRefusal=undefined;this.uncertainSceneRequest=undefined;this.quickDiscard=false;if(this.view==="play")this.jump("running");}
       if(payload.op==="start"){if(payload.request_id===this.groupRequest){this.groupRequest=undefined;this.groupSelection=[];this.groupMode="rgb";this.groupDiscard=false;if(this.primaryWorkspace)this.jump("running");}else if(payload.trial_fps)this.studioPrepared=undefined;else{this.setSelection([]); this.zone="";if(this.primaryWorkspace)this.jump("running");}}
@@ -1064,15 +1073,15 @@ class LightCadencePanel extends LitElement {
   // Selection-local identity and known target basis. Never carry targets across a rebound
   // or replacement engine, and never turn a slider gesture into an implicit show takeover.
   private manualBinding?:{device:string;entity:string;instance:string};
-  private manualStream?:{view:"manual"|"home";device:string;entity:string;instance:string;observation:string;entry:string;active:Extract<Manual,{op:"manual_set"}>;next?:Extract<Manual,{op:"manual_set"}>};
+  private manualStream?:{view:"manual"|"home";device:string;entity:string;instance:string;observation:string;entry:string;active:ManualTarget;next?:ManualTarget};
   private get manualStreamMatches(){
     const stream=this.manualStream,b=this.manualBinding;
     return !!stream&&!!b&&this.isConnected&&this.view===stream.view&&stream.entry===this.entry&&stream.device===b.device&&stream.entity===b.entity&&stream.instance===b.instance&&stream.observation===this.manualObservationKey&&this.manualSelectionMatches;
   }
   private get manualStreamSending(){return this.manualStreamMatches&&this.busy&&this.pendingManual===this.manualStream?.active;}
   private cancelManualStream(){this.manualStream=undefined;this.requestUpdate();}
-  private sameManualTarget(a:Extract<Manual,{op:"manual_set"}>,b:Extract<Manual,{op:"manual_set"}>){
-    return a.device_id===b.device_id&&a.instance_id===b.instance_id&&JSON.stringify(a.state)===JSON.stringify(b.state);
+  private sameManualTarget(a:ManualTarget,b:ManualTarget){
+    return a.device_id===b.device_id&&a.instance_id===b.instance_id&&(a.op==="manual_set"&&b.op==="manual_set"?JSON.stringify(a.state)===JSON.stringify(b.state):a.op==="manual_brightness"&&b.op==="manual_brightness"&&a.brightness_pct===b.brightness_pct);
   }
   private get manualInputReady(){return this.manualDirectReady||this.manualStreamSending&&this.manualScopeReady&&!this.snapshot?.sessions.some(r=>r.phase!=="stopped"&&r.devices.includes(this.manualDevice));}
   private async drainManualStream(stream:NonNullable<typeof this.manualStream>){
@@ -1167,15 +1176,22 @@ class LightCadencePanel extends LitElement {
     if(!this.manualInputReady||!(this.view==="manual"||this.view==="home")||kind==="rgb"&&this.manualMode!=="rgb"||kind==="ct"&&this.manualMode!=="ct")return;
     const target=this.buildManual(false);
     if(!target||target.op!=="manual_set")return;
+    this.queueManualTarget(target);
+  }
+  private queueManualTarget(target:ManualTarget){
     const stream=this.manualStream;
     if(stream&&this.manualStreamMatches){
       stream.next=this.sameManualTarget(stream.active,target)?undefined:target;
       this.requestUpdate();return;
     }
     if(!this.manualDirectReady||!this.manualBinding||!this.entry)return;
-    const known=this.manualKnownTarget,state=target.state;
-    if(this.manualObservedPower===true&&known&&this.manualObservation===this.manualObservationKey&&
-       known.brightness===state.brightness_pct&&("kelvin" in state?known.mode==="ct"&&known.kelvin===state.kelvin:known.mode==="rgb"&&known.color.toLowerCase()==="#"+state.rgb.map(v=>v.toString(16).padStart(2,"0")).join("")))return;
+    const known=this.manualKnownTarget;
+    if(this.manualObservedPower===true&&known&&this.manualObservation===this.manualObservationKey){
+      if(target.op==="manual_brightness"&&known.brightness===target.brightness_pct)return;
+      if(target.op==="manual_set"){const state=target.state;
+        if(known.brightness===state.brightness_pct&&("kelvin" in state?known.mode==="ct"&&known.kelvin===state.kelvin:known.mode==="rgb"&&known.color.toLowerCase()==="#"+state.rgb.map(v=>v.toString(16).padStart(2,"0")).join("")))return;
+      }
+    }
     const b=this.manualBinding;
     const next={view:this.view as "manual"|"home",device:b.device,entity:b.entity,instance:b.instance,entry:this.entry,observation:this.manualObservationKey,active:target};
     this.manualStream=next;void this.drainManualStream(next);
@@ -1381,7 +1397,11 @@ class LightCadencePanel extends LitElement {
   }
   private homeInputAvailable(l:Light){return this.homeManualAvailable(l)||this.homeStreamFor(l);}
   private homeDisplayTarget(l:Light){
-    if(this.homeStreamFor(l))return {mode:this.manualMode,color:this.manualColor,kelvin:this.manualKelvin,brightness:this.manualBrightness};
+    if(this.homeStreamFor(l)){
+      const latest=this.manualStream!.next??this.manualStream!.active;
+      if(latest.op==="manual_brightness"){const basis=this.manualKnownTarget??this.homeQuickTarget(l);return basis?{...basis,brightness:this.manualBrightness}:undefined;}
+      return {mode:this.manualMode,color:this.manualColor,kelvin:this.manualKelvin,brightness:this.manualBrightness};
+    }
     return this.homeQuickTarget(l);
   }
   private homePower(l:Light):boolean|undefined{
@@ -1403,23 +1423,22 @@ class LightCadencePanel extends LitElement {
       return {mode:"rgb" as const,color:"#"+o.rgb.map(v=>v.toString(16).padStart(2,"0")).join(""),kelvin:4000,brightness};
     return undefined;
   }
-  private homeAdjust(id:string,entity:string,instance:string,expected:string,change:{brightness?:number;color?:string;kelvin?:number}){
+  private homeBrightness(id:string,entity:string,instance:string,observation:string,brightness:number){
     const l=this.controlLights.find(row=>row.id===id&&row.entity_id===entity);
-    if(!l||this.view!=="home"||this.snapshot?.instance_id!==instance||!this.homeInputAvailable(l))return;
-    const continuing=this.homeStreamFor(l),target=this.homeDisplayTarget(l),tr=l.transport;
-    if(!target||!continuing&&JSON.stringify(target)!==expected){this.status="Lichtzustand hat sich geändert. Bitte erneut einstellen.";this.requestUpdate();return;}
-    const brightness=change.brightness??target.brightness,color=change.color??target.color,kelvin=change.kelvin??target.kelvin;
-    if(!Number.isInteger(brightness)||brightness<1||brightness>100)return;
-    if(change.color!==undefined&&(target.mode!=="rgb"||!/^#[0-9a-f]{6}$/i.test(color)||color.toLowerCase()==="#000000"))return;
-    if(change.kelvin!==undefined&&(target.mode!=="ct"||tr?.white_kelvin!==undefined||tr?.ct_min_kelvin===undefined||tr.ct_max_kelvin===undefined||!Number.isInteger(kelvin)||kelvin<tr.ct_min_kelvin||kelvin>tr.ct_max_kelvin))return;
-    if(target.brightness===brightness&&target.color.toLowerCase()===color.toLowerCase()&&target.kelvin===kelvin)return;
+    if(!l?.transport||l.transport.kind==="ha_reported_dimmer"||this.view!=="home"||this.snapshot?.instance_id!==instance||!this.homeInputAvailable(l)||!Number.isInteger(brightness)||brightness<1||brightness>100)return;
+    const continuing=this.homeStreamFor(l);
+    if(!continuing&&JSON.stringify(l.observation??null)!==observation){this.status="Lichtzustand hat sich geändert. Bitte erneut einstellen.";this.requestUpdate();return;}
     if(!continuing&&(this.manualDevice!==id||!this.manualSelectionMatches||this.manualObservation!==this.manualObservationKey))this.selectManual(id);
-    this.manualMode=target.mode;this.manualColor=color;this.manualKelvin=kelvin;this.manualBrightness=brightness;
-    this.directManual(change.color!==undefined?"rgb":change.kelvin!==undefined?"ct":"brightness");
+    this.manualBrightness=brightness;
+    // Keep an explicitly queued colour change when a following brightness
+    // gesture arrives before it was submitted.
+    if(continuing&&this.manualStream?.next?.op==="manual_set"){this.directManual("brightness");return;}
+    this.queueManualTarget({op:"manual_brightness",instance_id:instance,request_id:requestId(),device_id:id,brightness_pct:brightness});
   }
   // Capabilities determine which choices are offered. Cached state is only
   // a starting value, never a prerequisite for an explicit new colour.
   private homeChoiceBrightness(l:Light){
+    if(this.homeStreamFor(l))return this.manualBrightness;
     const target=this.homeDisplayTarget(l);
     if(target)return target.brightness;
     if(this.manualDevice===l.id&&this.manualSelectionMatches&&this.manualObservation===this.manualObservationKey&&this.manualKnownTarget)
@@ -1588,11 +1607,11 @@ class LightCadencePanel extends LitElement {
       ${this.homeArea!==null?html`<div class="home-heading lights-heading"><h3>${selected?.name??"Leuchten"}</h3><span>${shown.length} von ${roomLamps.length}</span></div>`:nothing}
       <div class="home-search"><label>Leuchten suchen <input type="search" aria-label="Leuchten in der Übersicht suchen" placeholder="Name oder Raum" .value=${this.homeSearch} @input=${(e:Event)=>{this.homeSearch=(e.target as HTMLInputElement).value;this.requestUpdate();}}></label>${query?html`<button @click=${()=>{this.homeSearch="";this.requestUpdate();}}>Suche zurücksetzen</button>`:nothing}</div>
       ${physical?this.renderGroup(shown):nothing}
-      ${shown.length?html`<div class="room-grid">${shown.map((l,i)=>{const power=this.homePower(l),instance=this.snapshot?.instance_id??"",target=this.homeDisplayTarget(l),expected=JSON.stringify(target),inputDisabled=!this.homeInputAvailable(l),chosen=this.groupSelection.some(x=>x.id===l.id),block=this.homeManualBlock(l);return html`${physical&&!enrolled.has(l.id)&&(i===0||enrolled.has(shown[i-1].id))?html`<h3 class="home-unconfigured-heading">Weitere Geräte · noch nicht eingerichtet</h3>`:nothing}<article class="light-card" data-enrolled=${String(!physical||enrolled.has(l.id))} data-control-block=${block} data-selected=${String(chosen)} data-power=${power===undefined?"unknown":power?"on":"off"}><div class="lamp-title"><span class="lamp-dot" style=${target?.mode==="rgb"?"--lamp-colour:"+target.color:""} aria-hidden="true"></span><strong>${l.name}</strong></div>
+      ${shown.length?html`<div class="room-grid">${shown.map((l,i)=>{const power=this.homePower(l),instance=this.snapshot?.instance_id??"",target=this.homeDisplayTarget(l),brightness=this.homeChoiceBrightness(l),observation=JSON.stringify(this.controlLights.find(row=>row.id===l.id&&row.entity_id===l.entity_id)?.observation??null),inputDisabled=!this.homeInputAvailable(l),chosen=this.groupSelection.some(x=>x.id===l.id),block=this.homeManualBlock(l);return html`${physical&&!enrolled.has(l.id)&&(i===0||enrolled.has(shown[i-1].id))?html`<h3 class="home-unconfigured-heading">Weitere Geräte · noch nicht eingerichtet</h3>`:nothing}<article class="light-card" data-enrolled=${String(!physical||enrolled.has(l.id))} data-control-block=${block} data-selected=${String(chosen)} data-power=${power===undefined?"unknown":power?"on":"off"}><div class="lamp-title"><span class="lamp-dot" style=${target?.mode==="rgb"?"--lamp-colour:"+target.color:""} aria-hidden="true"></span><strong>${l.name}</strong></div>
       ${physical&&enrolled.has(l.id)?html`<label class="group-mark"><input type="checkbox" aria-label=${"Gemeinsam steuern: "+l.name} .checked=${this.groupSelection.some(x=>x.id===l.id)} ?disabled=${this.busy||!!this.pendingStart||!!this.pendingManual||(!this.groupSelection.some(x=>x.id===l.id)&&!this.groupLampAllowed(l))} @change=${(e:Event)=>this.groupToggle(l,(e.target as HTMLInputElement).checked)}> Gemeinsam</label>`:nothing}
       <small>${this.online&&!this.busy?"":"Zuletzt bekannt: "}${!l.available?"HA meldet nicht verfügbar":power===true?(l.observation?.power===true?"Ein (HA-Status)":"Ein · Rücklesen bestätigt"):power===false?(l.observation?.power===false?"Aus (HA-Status)":"Aus · Rücklesen bestätigt"):"Zustand nicht bestätigt"}</small>
       ${physical&&enrolled.has(l.id)&&block&&!this.busy?html`<small class="lamp-control-note">${block}</small>`:nothing}
-      ${physical&&enrolled.has(l.id)&&target?html`<label class="home-dimmer">Helligkeit <output .value=${target.brightness+"%"}></output><input aria-label=${"Helligkeit: "+l.name} type="range" min="1" max="100" step="1" .value=${String(target.brightness)} .disabled=${live(inputDisabled)} @input=${(e:Event)=>{this.previewRange(e,v=>v+"%");this.homeAdjust(l.id,l.entity_id,instance,expected??"",{brightness:(e.target as HTMLInputElement).valueAsNumber});}} @change=${(e:Event)=>this.homeAdjust(l.id,l.entity_id,instance,expected??"",{brightness:(e.target as HTMLInputElement).valueAsNumber})}></label>`:nothing}
+      ${physical&&enrolled.has(l.id)&&l.transport&&l.transport.kind!=="ha_reported_dimmer"?html`<label class="home-dimmer">Helligkeit <output .value=${brightness+"%"}></output><input aria-label=${"Helligkeit: "+l.name} type="range" min="1" max="100" step="1" .value=${String(brightness)} .disabled=${live(inputDisabled)} @input=${(e:Event)=>{this.previewRange(e,v=>v+"%");this.homeBrightness(l.id,l.entity_id,instance,observation,(e.target as HTMLInputElement).valueAsNumber);}} @change=${(e:Event)=>this.homeBrightness(l.id,l.entity_id,instance,observation,(e.target as HTMLInputElement).valueAsNumber)}></label>${!target?html`<small>Regler zeigt den Ausgangswert für die nächste Änderung. Dimmen erhält die native Lichtfarbe.</small>`:nothing}`:nothing}
       ${physical&&enrolled.has(l.id)?this.renderHomeModeChoices(l):nothing}
       ${physical&&enrolled.has(l.id)&&l.transport?.kind==="ha_reported_dimmer"?html`<small>HA-Dimmer: derzeit gemeinsam dimmbar, Einzelsteuerung noch nicht unterstützt.</small>`:nothing}
       ${physical&&enrolled.has(l.id)?html`<div class="home-light-actions"><button ?disabled=${locked||!ready.has(l.id)||l.transport?.kind==="ha_reported_dimmer"} @click=${()=>{this.selectManual(l.id);this.jump("manual");}}>Licht einstellen</button>

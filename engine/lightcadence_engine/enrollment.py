@@ -690,6 +690,30 @@ class PhysicalSessions:
             return "unconfirmed"
         return "confirmed" if await adapter.observe() == state else "unconfirmed"
 
+    async def manual_brightness(self, device_id, brightness_pct):
+        """One absolute brightness gesture, preserving the fresh native mode."""
+        if type(brightness_pct) is not int or not 1<=brightness_pct<=100:
+            raise ValueError("invalid manual brightness")
+        async with self.manual_handover(device_id):
+            adapter=self._adapters[device_id]
+            current=await adapter.observe()
+            if current.native_hsv is not None:
+                if adapter.profile.transport=="tuya_v35":
+                    from .tuya_lan import decode_state
+                    target=decode_state(True,current.native_hsv[:8]+f"{brightness_pct*10:04x}")
+                else:
+                    from .yeelight_lan import _decode_hsv
+                    hue,sat=(int(current.native_hsv[i:i+4],16) for i in (0,4))
+                    if sat%10:
+                        raise ValueError("native saturation not exactly representable")
+                    target=_decode_hsv("on",brightness_pct,hue,sat//10)
+            else:
+                target=replace(current,power=True,target=replace(current.target,brightness=brightness_pct/100))
+            if not adapter.supports_state(target):
+                raise SessionError("brightness target not supported")
+            result=await self._confirmed_write(adapter,target)
+            return result,target if result=="confirmed" else None
+
     async def manual_power(self, device_id, power):
         """Detach and change power while retaining the fresh complete RGB target."""
         if type(power) is not bool:

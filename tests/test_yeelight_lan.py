@@ -276,7 +276,8 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
                     ("ui-rgb","manual_set",{"state":{"power":True,"rgb":[0,0,255],"brightness_pct":40}},["on","40","255","1"]),
                     ("ui-off","manual_off",{},["off","40","255","1"]),
                     ("ui-on","manual_on",{},["on","40","255","1"]),
-                    ("ui-white","manual_set",{"state":{"power":True,"kelvin":2700,"brightness_pct":35}},["on","35","2700","2"])):
+                    ("ui-white","manual_set",{"state":{"power":True,"kelvin":2700,"brightness_pct":35}},["on","35","2700","2"]),
+                    ("ui-dim-white","manual_brightness",{"brightness_pct":27},["on","27","2700","2"])):
                     payload={**common,"request_id":request,"op":op,**attrs}
                     result=await runtime.command(payload)
                     self.assertEqual(result["manual_result"],"confirmed")

@@ -1934,7 +1934,9 @@ async def main():
                         assert mixed["success"] and mixed["result"]["importable"], mixed
                         mixed_saved = await command(ws, 28, "lightcadence/ha_scene_import", **{**args, "revision": 4, "name": "Mixed copy", "scene_id": mixed_id, "fingerprint": mixed["result"]["fingerprint"]})
                         assert mixed_saved["success"], mixed_saved
-                        fixed = mixed_saved["result"]["library"]["scenes"][-1]
+                        imported_library = mixed_saved["result"]["library"]
+                        assert imported_library["revision"] == 5 and len(imported_library["scenes"]) == 3, imported_library
+                        fixed = imported_library["scenes"][-1]
                         assert fixed["effect"]["kind"] == "mixed_static", fixed
                         assert fixed["effect"]["mixed_targets"][b.id] == {"red":1., "green":1., "blue":1., "brightness":128/255, "kelvin":3000}, fixed
                         assert fixed["effect"]["mixed_targets"][a.id]["power_off"] is True, fixed
@@ -1959,6 +1961,7 @@ async def main():
                     async with await auth(session, admin) as ws:
                         reconnect = await command(ws, 1, "lightcadence/state", entry_id=entry_id)
                         assert reconnect["result"]["sessions"] == [snapshot]
+                        assert reconnect["result"]["library"] == imported_library
                         # Disable a selected light while preview is running.
                         # Stop must remain possible after the catalog changes.
                         registry.async_update_entity(renamed.entity_id, disabled_by=er.RegistryEntryDisabler.USER)
@@ -1972,14 +1975,15 @@ async def main():
                         alias = registry.async_get_or_create("light", "demo", "synthetic-related",
                                                             suggested_object_id="synthetic_related")
                         # This is a new manually drawn floor, not the earlier imported draft.
-                        grouped = {**{k:v for k,v in floor.items() if k!="identity_review"}, "revision": 3, "value": {"name":"Grouped floor", "width":10,"height":8,
+                        grouped = {**{k:v for k,v in floor.items() if k!="identity_review"}, "revision": imported_library["revision"], "value": {"name":"Grouped floor", "width":10,"height":8,
                             "features":[{**feature("primary","lamp",[[1,1]],a.id),"related_device_ids":[alias.id]}]}}
                         rejected = await command(ws, 3, "lightcadence/preview", entry_id=entry_id,
                             payload={**grouped,"value":{**grouped["value"],"features":[
                                 {**grouped["value"]["features"][0],"related_device_ids":[disabled.id]}]}})
                         assert not rejected["success"] and rejected["error"]["code"] == "invalid_selection", rejected
                         added = await command(ws, 4, "lightcadence/preview", entry_id=entry_id, payload=grouped)
-                        assert added["success"] and added["result"]["library"]["revision"] == 4, added
+                        assert added["success"] and added["result"]["library"]["revision"] == imported_library["revision"] + 1, added
+                        grouped_revision = added["result"]["library"]["revision"]
                         alias2 = registry.async_update_entity(alias.entity_id, new_entity_id="light.synthetic_related_renamed")
                         assert alias2.id == alias.id
                         hass.states.async_set(alias2.entity_id,"on",{"color_mode":"hs","hs_color":(90.,50.),"brightness":100})
@@ -1992,16 +1996,17 @@ async def main():
                         before = await command(ws, 7, "lightcadence/state", entry_id=entry_id)
                         assert before["result"]["sessions"] == stopped["result"]["sessions"]
                         source={"schema":"lightcadence-handoff.v1","status":"LOCAL_PRIVATE_REVIEW_ONLY_NOT_LIBRARY_IMPORT","devices":[{"local_key":"one","primary_entity_id":b.entity_id,"related_entity_ids":[],"ha_registry_id":None}],"native_scenes":[{"id":"s","name":"Synthetic","entities":{b.entity_id:{"state":"off"}}}],"scene_matrix":[{"local_key":"one","primary_entity_id":b.entity_id,"null_means":"absent","targets":{"s":{"state":"off"}}}]}
-                        prepare={"op":"scene_draft_prepare","instance_id":instance,"revision":4,"document":source,"name":"Synthetic draft"}
+                        prepare={"op":"scene_draft_prepare","instance_id":instance,"revision":grouped_revision,"document":source,"name":"Synthetic draft"}
                         async with await auth(session,admin) as draft_ws:
                             result=await command(draft_ws,1,"lightcadence/preview",entry_id=entry_id,payload=prepare)
                             assert result["success"],result
                             value=result["result"]["prepared_scene_draft"]
                             assert value["devices"][0]["binding"] is None
                             value["devices"][0]["binding"]={"id":b.id,"entity_id":b.entity_id}
-                            saved=await command(draft_ws,2,"lightcadence/preview",entry_id=entry_id,payload={"op":"library_save","kind":"scene_drafts","instance_id":instance,"revision":4,"id":None,"value":value})
-                            assert saved["success"] and saved["result"]["library"]["revision"]==5,saved
-                            review=await command(draft_ws,3,"lightcadence/preview",entry_id=entry_id,payload={"op":"scene_draft_review","instance_id":instance,"revision":5,"value":value,"scene_key":"s"})
+                            saved=await command(draft_ws,2,"lightcadence/preview",entry_id=entry_id,payload={"op":"library_save","kind":"scene_drafts","instance_id":instance,"revision":grouped_revision,"id":None,"value":value})
+                            assert saved["success"] and saved["result"]["library"]["revision"]==grouped_revision+1,saved
+                            draft_revision = saved["result"]["library"]["revision"]
+                            review=await command(draft_ws,3,"lightcadence/preview",entry_id=entry_id,payload={"op":"scene_draft_review","instance_id":instance,"revision":draft_revision,"value":value,"scene_key":"s"})
                             assert review["success"] and review["result"]["scene_draft_review"]["targets"]["one"]["status"]=="preview_only",review
                             assert review["result"]["sessions"]==before["result"]["sessions"]
                         assert await hass.config_entries.async_unload(entry_id)

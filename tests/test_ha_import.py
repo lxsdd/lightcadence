@@ -46,6 +46,29 @@ class ImportTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 reopened.close()
 
+    def test_fixed_mixed_import_preserves_explicit_goals_and_rejects_partial_membership(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = ProjectLibrary(directory)
+            base = payload()
+            targets = {"a": {"red":1., "green":0., "blue":0., "brightness":.5},
+                       "b": {"red":1., "green":1., "blue":1., "brightness":.4, "kelvin":3000},
+                       "c": {"red":0., "green":0., "blue":0., "brightness":0., "power_off":True}}
+            fixed = {"kind":"mixed_static", "period_seconds":4., "brightness":1.,
+                     "color":[1.,0.,0.], "width":.25, "mixed_targets":targets}
+            with self.assertRaises(ValueError):
+                store.command({**base,"devices":["a","b"],"effect":fixed})
+            self.assertEqual(store.snapshot()["revision"],0)
+            store.command({**base,"devices":["a","b","c"],"effect":fixed})
+            snapshot = store.snapshot()
+            self.assertEqual(snapshot["scenes"][0]["effect"]["mixed_targets"],targets)
+            self.assertEqual(snapshot["scenes"][0]["stop_policy"],"restore")
+            store.close()
+            reopened = ProjectLibrary(directory)
+            try:
+                self.assertEqual(reopened.snapshot(),snapshot)
+            finally:
+                reopened.close()
+
     async def test_instance_fence_and_explicit_start(self):
         runtime = PreviewRuntime()
         token = "x"*40

@@ -86,6 +86,10 @@ def inspect_scene(hass, scene_id, enrolled=None, related=()):
             projection_reason = "Unsupported or ambiguous color mode"
         if projection_reason is not None:
             projection_problems.append({"entity_id":entity_id,"reason":projection_reason})
+        # Explicit OFF and native Kelvin are representable by the existing
+        # fixed mixed scene model, without approximating either as RGB.
+        if projection_reason is None and (state.state == "off" or attrs.get("color_mode") == "color_temp"):
+            continue
         if device is None:
             reason = "Not a visible registered light"
         elif device in related:
@@ -122,7 +126,8 @@ def inspect_scene(hass, scene_id, enrolled=None, related=()):
     content = {"scene_id": entry.id, "name": definition.name, "targets": targets, "problems": problems,
                "projection_targets":projection_targets,"projection_problems":projection_problems}
     digest = sha256(json.dumps(content, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    return {**content, "entity_id": entry.entity_id, "fingerprint": digest, "importable": bool(targets) and not problems}
+    return {**content, "entity_id": entry.entity_id, "fingerprint": digest,
+            "importable": bool(projection_targets) and not problems and not projection_problems}
 
 
 def scene_catalog(hass):
@@ -143,6 +148,31 @@ def import_payload(inspected, revision, instance_id, name):
     if not isinstance(name, str) or not name.strip():
         raise ValueError("select import name")
     targets = inspected["targets"]
+    rows = inspected["projection_targets"]
+    # Preserve the existing RGB-only preset format for compatible imports.
+    # Mixed targets use the existing fixed scene schema and explicit power-only
+    # intent. HS remains review-only because native equivalence is not proven.
+    if any(set(row["raw"]) != {"rgb", "brightness"} for row in rows):
+        mixed = {}
+        for row in rows:
+            raw = row["raw"]
+            if raw == {"state": "off"}:
+                target = {"red": 0., "green": 0., "blue": 0., "brightness": 0., "power_off": True}
+            elif set(raw) == {"kelvin", "brightness"}:
+                target = {"red": 1., "green": 1., "blue": 1., "brightness": raw["brightness"], "kelvin": raw["kelvin"]}
+            elif set(raw) == {"rgb", "brightness"}:
+                red, green, blue = (_linear(c) for c in raw["rgb"])
+                target = {"red": red, "green": green, "blue": blue, "brightness": raw["brightness"]}
+            else:
+                raise ValueError("unsupported fixed scene target")
+            if row["device_id"] in mixed:
+                raise ValueError("duplicate fixed scene target")
+            mixed[row["device_id"]] = target
+        return {"op": "library_import", "instance_id": instance_id, "revision": revision,
+                "name": name.strip(), "devices": list(mixed),
+                "effect": {"kind": "mixed_static", "period_seconds": 4., "brightness": 1.,
+                           "color": [1., 0., 0.], "width": .25, "mixed_targets": mixed},
+                "ha_source": {"registry_id": inspected["scene_id"], "fingerprint": inspected["fingerprint"]}}
     layers = [{"effect": {"kind": "static", "period_seconds": 4., "brightness": t["brightness"] / 255,
                           "color": [_linear(c) for c in t["rgb"]], "width": .25},
                "opacity": 1., "blend": "over", "devices": [t["device_id"]]} for t in targets]

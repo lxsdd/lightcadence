@@ -1742,6 +1742,9 @@ async def main():
                                "entities": {"light.synthetic_b": {"state": "on", "color_mode": "rgb", "rgb_color": [64, 128, 255], "brightness": 120}}},
                               {"id": "synthetic_off_import", "name": "Synthetic off import",
                                "entities": {"light.synthetic_b": {"state": "off"}}},
+                              {"id": "synthetic_mixed_import", "name": "Synthetic mixed import",
+                               "entities": {"light.synthetic_b": {"state": "on", "color_mode": "color_temp", "color_temp_kelvin": 3000, "brightness": 128},
+                                            "light.synthetic_renamed": {"state": "off"}}},
                               {"id": "synthetic_hs_import", "name": "Synthetic HS import",
                                "entities": {"light.synthetic_b": {"state": "on","color_mode":"hs","hs_color":[120,100],"brightness":128}}}],
                 }, hass)
@@ -1901,14 +1904,15 @@ async def main():
                         target = inspection["result"]
                         assert target["importable"] and target["targets"] == [{"device_id": b.id, "entity_id": b.entity_id, "rgb": [64,128,255], "brightness": 120}], target
                         unsupported = await command(ws, 20, "lightcadence/ha_scene_inspect", entry_id=entry_id, scene_id=off_id)
-                        assert unsupported["success"] and not unsupported["result"]["importable"], unsupported
+                        assert unsupported["success"] and unsupported["result"]["importable"], unsupported
                         assert unsupported["result"]["projection_targets"][0]["raw"] == {"state":"off"}, unsupported
                         args = {"entry_id": entry_id, "scene_id": rgb_id, "fingerprint": target["fingerprint"],
                                 "instance_id": instance, "revision": 2, "name": "Imported synthetic RGB"}
                         changed = await command(ws, 21, "lightcadence/ha_scene_import", **{**args, "fingerprint": "0"*64})
                         assert not changed["success"] and changed["error"]["code"] == "stale_revision", changed
-                        denied_off = await command(ws, 22, "lightcadence/ha_scene_import", **{**args, "scene_id": off_id, "fingerprint": unsupported["result"]["fingerprint"]})
-                        assert not denied_off["success"], denied_off
+                        hs_id = native["scene.synthetic_hs_import"]["id"]
+                        hs = await command(ws, 22, "lightcadence/ha_scene_inspect", entry_id=entry_id, scene_id=hs_id)
+                        assert hs["success"] and not hs["result"]["importable"], hs
                         imported = await command(ws, 23, "lightcadence/ha_scene_import", **args)
                         assert imported["success"], imported
                         lib = imported["result"]["library"]
@@ -1919,6 +1923,24 @@ async def main():
                         assert hass.states.get(b.entity_id) == before_b
                         repeated = await command(ws, 24, "lightcadence/ha_scene_import", **args)
                         assert not repeated["success"] and repeated["error"]["code"] == "stale_revision"
+                        denied_hs = await command(ws, 25, "lightcadence/ha_scene_import", **{**args, "revision": 3, "scene_id": hs_id, "fingerprint": hs["result"]["fingerprint"]})
+                        assert not denied_hs["success"], denied_hs
+                        off_saved = await command(ws, 26, "lightcadence/ha_scene_import", **{**args, "revision": 3, "name": "Off copy", "scene_id": off_id, "fingerprint": unsupported["result"]["fingerprint"]})
+                        assert off_saved["success"], off_saved
+                        off_scene = off_saved["result"]["library"]["scenes"][-1]
+                        assert off_scene["effect"]["mixed_targets"][b.id] == {"red":0., "green":0., "blue":0., "brightness":0., "power_off":True}, off_scene
+                        mixed_id = native["scene.synthetic_mixed_import"]["id"]
+                        mixed = await command(ws, 27, "lightcadence/ha_scene_inspect", entry_id=entry_id, scene_id=mixed_id)
+                        assert mixed["success"] and mixed["result"]["importable"], mixed
+                        mixed_saved = await command(ws, 28, "lightcadence/ha_scene_import", **{**args, "revision": 4, "name": "Mixed copy", "scene_id": mixed_id, "fingerprint": mixed["result"]["fingerprint"]})
+                        assert mixed_saved["success"], mixed_saved
+                        fixed = mixed_saved["result"]["library"]["scenes"][-1]
+                        assert fixed["effect"]["kind"] == "mixed_static", fixed
+                        assert fixed["effect"]["mixed_targets"][b.id] == {"red":1., "green":1., "blue":1., "brightness":128/255, "kelvin":3000}, fixed
+                        assert fixed["effect"]["mixed_targets"][a.id]["power_off"] is True, fixed
+                        assert fixed["stop_policy"] == "restore"
+                        assert mixed_saved["result"]["sessions"] == [snapshot]
+                        assert hass.states.get(b.entity_id) == before_b
                     async with await auth(session, ordinary) as ws:
                         panels = await command(ws, 1, "get_panels")
                         assert "lightcadence" not in panels["result"] and "lightcadence-simulation" not in panels["result"]

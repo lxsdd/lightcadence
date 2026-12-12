@@ -647,7 +647,11 @@ try {
       const review=main.locator("#native-ha-scenes");
       await review.getByLabel("Home-Assistant-Szene",{exact:true}).locator('option[value="native-a"]').waitFor({state:"attached"});
       assert.equal(await review.isVisible(),true);
-      assert.equal(await review.locator('option[value="external"]').isDisabled(),true);
+      // Verify the actual HTML option disabled property, not the generic
+      // Playwright enabled-state interpretation of an option element.
+      assert.equal(await review.locator('option[value="external"]').evaluate(el=>el.disabled),true);
+      await review.getByLabel("Home-Assistant-Szene",{exact:true}).evaluate(el=>{el.value="external";el.dispatchEvent(new Event("change",{bubbles:true}));});
+      assert.equal(await review.getByRole("button",{name:"Gespeicherte Lichtwerte prüfen",exact:true}).isDisabled(),true);
       assert.deepEqual(await page.evaluate(()=>window.nativePrimary.calls.map(x=>x.type)),["lightcadence/ha_scenes"]);
       await review.getByLabel("Home-Assistant-Szene",{exact:true}).selectOption("native-a");
       await review.getByRole("button",{name:"Gespeicherte Lichtwerte prüfen",exact:true}).click();

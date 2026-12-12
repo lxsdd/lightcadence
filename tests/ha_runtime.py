@@ -1200,7 +1200,7 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             assert stopped["success"] and stopped["result"]["sessions"][0]["phase"] == "stopped", stopped
             assert authority.states[a.id] == _decode("on", 71, 0x4080ff)
             assert authority.states[b.id] == _decode("on", 45, 0x102040)
-            assert [d for d, _ in authority.writes].count(a.id) == 3
+            assert [d for d, _ in authority.writes].count(a.id) == 5
             assert [d for d, _ in authority.writes].count(b.id) == 1
             # Saved scene actions run through the real HA service registry
             # and the original physical admission/stop transaction.

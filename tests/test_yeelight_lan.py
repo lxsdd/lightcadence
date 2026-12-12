@@ -271,7 +271,7 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
                 # not an RGB-only synthetic browser response. Verify a
                 # native CT -> RGB -> off -> on -> CT sequence on the same
                 # enrolled dual-mode TCP profile and native loopback peer.
-                common={"device_id":"dual","instance_id":runtime.instance_id}
+                common={"device_id":"dual"} # HTTP boundary verifies and removes instance_id
                 for request,op,attrs,expected in (
                     ("ui-rgb","manual_set",{"state":{"power":True,"rgb":[0,0,255],"brightness_pct":40}},["on","40","255","1"]),
                     ("ui-off","manual_off",{},["off","40","255","1"]),

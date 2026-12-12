@@ -1584,7 +1584,7 @@ try {
           window.focusCalls.push(structuredClone(msg));
           if(msg.workspace==="simulation")throw new Error("No simulation configured");
           if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["primary"],physical_output_enabled:true,lights:window.focusCatalogMode==="missing"?[lamp]:window.focusCatalogMode==="rebound"?[lamp,{...other,entity_id:"light.b_rebound"}]:window.focusCatalogMode==="ct"?[lamp,{...other,observation:{source:"ha_cache",status:"cached_kelvin",power:true,kelvin:3000,brightness:102}}]:[lamp,other],spatial_lights:[lamp,other,missing]};
-          if(msg.payload?.op==="manual_set"||msg.payload?.op==="manual_off"){if(window.focusManualHold)await new Promise(resolve=>window.focusManualRelease=resolve);if(window.focusManualResult==="uncertain")throw {code:"engine_error"};return {...s,manual_result:window.focusManualResult};}
+          if(["manual_set","manual_off","manual_on"].includes(msg.payload?.op)){if(window.focusManualHold)await new Promise(resolve=>window.focusManualRelease=resolve);if(window.focusManualResult==="uncertain")throw {code:"engine_error"};return {...s,manual_result:window.focusManualResult};}
           if(msg.payload?.op==="start"){const p=msg.payload;s.sessions=[{id:"editor-show",zone_id:p.zone_id,phase:"running",revision:1,generation:1,devices:p.devices,effect:p.effect}];}
           if(msg.payload?.op==="calibration_start"){const p=msg.payload;const toLinear=v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;};s.sessions=[{id:"comparison",zone_id:"Calibration comparison",phase:"running",revision:1,generation:1,devices:p.devices,effect:{kind:"static"},comparison:{reference:p.reference,targets:Object.fromEntries(Object.entries(p.targets).map(([id,t])=>[id,{red:toLinear(t.rgb[0]),green:toLinear(t.rgb[1]),blue:toLinear(t.rgb[2]),brightness:t.brightness}]))}}];s.transport_status=Object.fromEntries(p.devices.map(id=>[id,{session_id:"comparison",generation:1,outcome:"submitted_unverified"}]));}
           if(msg.payload?.op==="scene_start"){const p=msg.payload;if(window.focusStartUncertain)throw {code:"engine_error"};if(window.focusStartRefusal==="known")throw {code:"admission_refused",message:JSON.stringify({admission_failures:[{participant:0,phase:"state_read",reason:"native_quota_rejected"}]})};if(window.focusStartRefusal==="malformed")throw {code:"admission_refused",message:JSON.stringify({admission_failures:[{participant:99,phase:"state_read",reason:"native_quota_rejected"}]})};if(window.focusStartRefusal==="conflict")throw {code:"device_conflict"};const scene=s.library.scenes.find(r=>r.id===p.scene_id);s.sessions=[{id:"played",zone_id:scene.zone_id,phase:"running",revision:1,generation:1,devices:p.devices,effect:scene.effect,scene_origin:{scene_id:scene.id,scene_revision:scene.revision,scene_name:scene.name}}];}
@@ -1912,16 +1912,16 @@ try {
       assert.equal(await main.locator(".home-summary .light-card").count(),3);
       assert.equal(await main.getByLabel("Helligkeit: Reference A",{exact:true}).count(),0);
       assert.equal(await main.getByLabel("Helligkeit: Tresen",{exact:true}).count(),0);
-      assert.equal(await main.getByLabel("Farbe: Reference A",{exact:true}).count(),0);
+      assert.equal(await main.getByLabel("Farbe: Reference A",{exact:true}).count(),1);
       assert.equal(await main.getByLabel("Farbe: Tresen",{exact:true}).count(),0);
-      // A catalog update to a known native CT state must switch the card
-      // controls without a write, and a second slider change must still render.
+      // A catalog update changes the observed mode, not the available controls.
+      // Both controls remain mounted and the CT slider still streams.
       await page.evaluate(()=>window.focusCatalogMode="ct");
       await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
       const ct=main.getByLabel("Weißlicht: Reference B",{exact:true});
       await ct.waitFor();
       assert.equal(await ct.inputValue(),"3000");
-      assert.equal(await main.getByLabel("Farbe: Reference B",{exact:true}).count(),0);
+      assert.equal(await main.getByLabel("Farbe: Reference B",{exact:true}).count(),1);
       const ctBefore=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length);
       await page.evaluate(()=>window.focusManualHold=true);
       await ct.evaluate(el=>{el.value="3400";el.dispatchEvent(new Event("input",{bubbles:true}));});
@@ -1961,8 +1961,7 @@ try {
       const lastDrag=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="manual_set").slice(-2).map(x=>x.payload.state.brightness_pct));
       assert.deepEqual(lastDrag,[51,67]);
       await main.evaluate(el=>el.updateComplete);
-      // The overview offers capabilities independently of the current CT or
-      // unknown power state. Expanding choices must not issue a lamp command.
+      // Everyday controls remain visible even with CT or unknown power state.
       await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
       const quickB=main.locator(".light-card").filter({hasText:"Reference B"});
       const quickA=main.locator(".light-card").filter({hasText:"Reference A"});
@@ -1970,12 +1969,12 @@ try {
       const modeBefore=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length);
       assert.equal(await quickMissing.getByRole("group",{name:"Direkte Farben: Tresen"}).count(),0);
       assert.equal(await quickMissing.getAttribute("data-enrolled"),"false");
-      await quickB.locator(".home-mode-choices summary").click();
+      assert.equal(await quickB.getByLabel("Farbe: Reference B",{exact:true}).isVisible(),true);
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),modeBefore);
       await quickB.getByRole("button",{name:"Direkt Rot: Reference B",exact:true}).click();
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload.state),{power:true,rgb:[255,0,0],brightness_pct:67});
-      await quickA.locator(".home-mode-choices summary").click();
+      assert.equal(await quickA.getByLabel("Farbe: Reference A",{exact:true}).isVisible(),true);
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),modeBefore+1);
       await quickA.getByRole("button",{name:"Direkt Blau: Reference A",exact:true}).click();
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
@@ -1983,6 +1982,23 @@ try {
       assert.equal(explicitCold.device_id,"a");
       assert.deepEqual(explicitCold.state,{power:true,rgb:[0,0,255],brightness_pct:50});
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),modeBefore+2);
+      // Changing mode must not replace the input or drop the last drag value.
+      await main.locator('input[aria-label="Farbe: Reference B"]:enabled').waitFor();
+      await page.evaluate(()=>window.focusManualHold=true);
+      const stablePicker=quickB.getByLabel("Farbe: Reference B",{exact:true});
+      await stablePicker.evaluate(el=>{window.stablePicker=el;el.value="#336699";el.dispatchEvent(new Event("input",{bubbles:true}));});
+      await page.waitForFunction(n=>window.focusCalls.filter(x=>x.payload).length===n+3,modeBefore);
+      assert.equal(await stablePicker.evaluate(el=>el===window.stablePicker&&!el.disabled),true);
+      await stablePicker.evaluate(el=>{el.value="#224488";el.dispatchEvent(new Event("input",{bubbles:true}));el.value="#884422";el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));});
+      await page.evaluate(()=>{window.focusManualHold=false;window.focusManualRelease();});
+      await page.waitForFunction(n=>window.focusCalls.filter(x=>x.payload).length===n+4,modeBefore);
+      await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
+      assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload.state.rgb),[136,68,34]);
+      await quickB.getByRole("button",{name:"Ausschalten: Reference B",exact:true}).click();
+      await quickB.getByRole("button",{name:"Einschalten: Reference B",exact:true}).click();
+      await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
+      assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-2).map(x=>x.payload.op)),["manual_off","manual_on"]);
+      assert.equal(await main.locator(".home-summary").isVisible(),true);
       assert.deepEqual(pageErrors,[]);
       await page.close();
     }

@@ -99,7 +99,10 @@ export const workspaceStyles=css`
   .home-unconfigured-heading{grid-column:1/-1;margin:8px 0 0!important;font-size:1rem}
   .light-card[data-enrolled="false"]{background:transparent;gap:4px;padding-block:9px;border-style:dashed}
   .home-mode-choices{inline-size:100%;margin:0;box-sizing:border-box}
-  .home-mode-choices summary{cursor:pointer;font-weight:600;min-block-size:32px;align-content:center;color:var(--primary-color,#237db8)}
+  .home-mode-choices{display:grid;gap:6px}
+  .home-white-controls{display:grid;gap:4px;inline-size:100%}
+  .home-mode-swatches button[aria-pressed="true"]{outline:2px solid var(--primary-color);outline-offset:-2px}
+  .home-summary .room-grid:has(>.light-card){grid-template-columns:repeat(auto-fit,minmax(min(100%,19rem),1fr))}
   .home-mode-swatches{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;margin-block:6px}
   .home-mode-swatches button{display:flex;align-items:center;gap:5px;min-inline-size:0;min-block-size:44px;padding:4px;overflow-wrap:anywhere;font-size:.8rem;margin:0}
   .home-mode-swatches button span{inline-size:14px;block-size:14px;flex:none;border-radius:50%;border:1px solid var(--divider-color,#888)}
@@ -120,7 +123,7 @@ export const workspaceStyles=css`
   .scene-sample{display:block;inline-size:100%;block-size:30px;border-radius:6px;border:1px solid var(--divider-color,#596273)}
   .home-summary h3{margin-block-start:24px}
   .home-summary .room-grid+h3{margin-block-start:24px}
-  @container lightcadence (max-width:480px){.room-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.room-card,.light-card,.scene-card{padding:10px}}
+  @container lightcadence (max-width:480px){.room-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.home-summary .room-grid:has(>.light-card){grid-template-columns:minmax(0,1fr)}.room-card,.light-card,.scene-card{padding:10px}}
   @container lightcadence (max-width:300px){.room-grid{grid-template-columns:minmax(0,1fr)}}
   .quick-play{max-inline-size:48rem;inline-size:100%;align-self:center;display:flex;flex-direction:column;gap:12px}
   .quick-play h2,.quick-play h3,.quick-play p{margin:0}

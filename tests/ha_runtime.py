@@ -1162,6 +1162,16 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             result = await command(ws, 8, "lightcadence/physical", entry_id=entry_id, payload=off)
             assert result["success"] and result["result"]["manual_result"] == "confirmed", result
             assert authority.states[a.id] == _decode("off", 71, 0x4080ff)
+            # Verify the same direct native power command used by the home UI.
+            async with await auth(session,admin) as power_ws:
+                on={**off,"op":"manual_on","request_id":"panel-power-on"}
+                result=await command(power_ws,1,"lightcadence/physical",entry_id=entry_id,payload=on)
+                assert result["success"] and result["result"]["manual_result"]=="confirmed",result
+                assert authority.states[a.id]==_decode("on",71,0x4080ff)
+                replay=await command(power_ws,2,"lightcadence/physical",entry_id=entry_id,payload=on)
+                assert replay["success"] and len(authority.writes)==3
+                result=await command(power_ws,3,"lightcadence/physical",entry_id=entry_id,payload={**off,"request_id":"panel-power-off-again"})
+                assert result["success"] and authority.states[a.id]==_decode("off",71,0x4080ff)
             # An explicit HA automation action uses the same engine reservation,
             # not a second LAN writer. Invalid and unenrolled actions do not detach.
             for service, data in (("turn_on", {"entity_id": c.entity_id}),
@@ -1170,7 +1180,7 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
                                        domain="lightcadence", service=service, service_data=data)
                 assert not denied["success"], denied
             assert runtime.manager.owner(b.id) == s["id"]
-            assert len(authority.writes) == 2
+            assert len(authority.writes) == 4
             turned_on = await command(ws, 11, "call_service", domain="lightcadence", service="turn_on",
                                       service_data={"entity_id": a.entity_id})
             assert turned_on["success"], turned_on

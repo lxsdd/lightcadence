@@ -2021,6 +2021,29 @@ try {
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-2).map(x=>x.payload.op)),["manual_off","manual_on"]);
       assert.equal(await main.locator(".home-summary").isVisible(),true);
+      // A new HA cached observation is not a new identity. An idle open
+      // editor follows it without sending a command or needing reselection.
+      await quickB.getByRole("button",{name:"Licht einstellen"}).click();
+      const manualSection=main.locator("section[aria-labelledby=manual]");
+      const externalBefore=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length);
+      await page.evaluate(()=>window.focusCatalogMode="normal");
+      await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
+      await manualSection.getByLabel("Leuchtenfarbe",{exact:true}).waitFor();
+      await page.waitForFunction(()=>{const el=document.querySelector("lightcadence-ha-panel");return !el.refreshing&&el.manualObservation===el.manualObservationKey;});
+      assert.equal(await manualSection.getByLabel("Leuchtenfarbe",{exact:true}).inputValue(),"#204080");
+      assert.equal(await manualSection.getByLabel("Leuchtenhelligkeit (%)",{exact:true}).inputValue(),"40");
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),externalBefore);
+      await manualSection.getByLabel("Leuchtenhelligkeit (%)",{exact:true}).evaluate(el=>{el.value="62";el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));});
+      await page.waitForFunction(n=>window.focusCalls.filter(x=>x.payload).length===n+1,externalBefore);
+      await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
+      assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload.state),{power:true,rgb:[32,64,128],brightness_pct:62});
+      // A different HA entity is not a cache refresh: retain the identity
+      // fence and do not send a command to the rebound lamp.
+      await page.evaluate(()=>window.focusCatalogMode="rebound");
+      await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
+      await page.waitForFunction(()=>{const el=document.querySelector("lightcadence-ha-panel");return !el.refreshing&&!el.manualSelectionMatches;});
+      assert.equal(await manualSection.getByLabel("Leuchtenhelligkeit (%)",{exact:true}).isDisabled(),true);
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),externalBefore+1);
       assert.deepEqual(pageErrors,[]);
       await page.close();
     }

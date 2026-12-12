@@ -1987,7 +1987,7 @@ try {
       await page.close();
     }
   });
-  await test("mixed room group uses native static white and blocks rebound or unresolved replay",async()=>{
+  await test("mixed room group keeps neutral fixtures and live colour in one session, blocks rebound or unresolved replay",async()=>{
     for(const viewport of [{width:1280,height:850},{width:390,height:844}]){
       const page=await browser.newPage({viewport});
       try{
@@ -2015,9 +2015,11 @@ try {
         const main=page.locator("lightcadence-ha-panel"),group=main.getByRole("region",{name:"Leuchten gemeinsam steuern"});
         await main.getByText("Verbunden",{exact:true}).waitFor();
         await group.getByRole("button",{name:"Alle freien Leuchten (3)",exact:true}).click();
-        assert.equal(await group.getByRole("button",{name:"Farbe",exact:true}).isDisabled(),true);
+        assert.equal(await group.getByRole("button",{name:"Farbe",exact:true}).isDisabled(),false);
         assert.equal(await group.getByRole("button",{name:"Weißlicht",exact:true}).getAttribute("aria-pressed"),"true");
-        assert.equal(await group.getByLabel("Gruppenfarbe").count(),0);
+        await group.getByRole("button",{name:"Farbe",exact:true}).click();
+        await group.getByLabel("Gruppenfarbe").waitFor();
+        await group.getByRole("button",{name:"Weißlicht",exact:true}).click();
         assert.deepEqual(await page.evaluate(()=>window.mixedGroup.calls),[]);
         await group.getByRole("button",{name:"Neue Show aus Auswahl gestalten",exact:true}).click();
         const editor=main.locator("section[aria-labelledby=setup]");
@@ -2041,7 +2043,8 @@ try {
         await group.getByLabel("Gruppenhelligkeit").evaluate(el=>{el.value="45";el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));});
         const live=main.getByRole("region",{name:"Live-Lichtregie"});
         await live.waitFor();
-        assert.equal(await live.getByLabel("Live-Farbe").count(),0);
+        await live.getByLabel("Live-Farbe").waitFor();
+        assert.deepEqual(await page.evaluate(()=>window.mixedGroup.calls[0].effect.neutral_devices),["b","c"]);
         assert.deepEqual(await page.evaluate(()=>window.mixedGroup.calls[0].effect.color),[1,1,1]);
         assert.deepEqual(await page.evaluate(()=>window.mixedGroup.calls[0].devices),["a","b","c"]);
         assert.equal(await page.evaluate(()=>window.mixedGroup.calls[0].effect.brightness),.45);
@@ -2059,15 +2062,20 @@ try {
         await main.locator(".toolbar").getByText("Live-Ziel übernommen.",{exact:false}).waitFor();
         await main.evaluate(el=>el.updateComplete);
         assert.deepEqual(await page.evaluate(()=>window.mixedGroup.calls.slice(1).map(p=>[p.revision,p.color,p.brightness])),[[1,[1,1,1],.51],[2,[1,1,1],.7]]);
+        await live.getByRole("button",{name:"Blau",exact:true}).click();
+        await page.waitForFunction(()=>window.mixedGroup.calls.length===4);
+        await live.getByRole("button",{name:"Blau",exact:true,pressed:true}).waitFor();
+        await main.locator(".toolbar").getByText("Live-Ziel übernommen.",{exact:false}).waitFor();
+        assert.deepEqual(await page.evaluate(()=>window.mixedGroup.calls[3].color),[0,0,1]);
         // An uncertain update may have reached the engine. Discard its
         // queued value rather than silently sending a replacement.
         await page.evaluate(()=>{window.mixedGroup.liveHold=true;window.mixedGroup.liveUncertain=true;});
         await slider.evaluate(el=>{el.value="0.72";el.dispatchEvent(new Event("input",{bubbles:true}));});
-        await page.waitForFunction(()=>window.mixedGroup.calls.length===4);
+        await page.waitForFunction(()=>window.mixedGroup.calls.length===5);
         await slider.evaluate(el=>{el.value="0.8";el.dispatchEvent(new Event("input",{bubbles:true}));});
         await page.evaluate(()=>{window.mixedGroup.liveHold=false;window.mixedGroup.liveRelease();});
         await page.waitForFunction(()=>{const el=document.querySelector("lightcadence-ha-panel");return !el.busy&&!el.liveStream;});
-        assert.equal(await page.evaluate(()=>window.mixedGroup.calls.length),4);
+        assert.equal(await page.evaluate(()=>window.mixedGroup.calls.length),5);
         await main.getByRole("button",{name:"Beenden: Gemeinsames Licht",exact:true}).click();
         await main.getByRole("heading",{name:"Aktive Wiedergaben · 0",exact:true}).waitFor();
         await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
@@ -2079,7 +2087,7 @@ try {
         await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
         await group.getByText(/früheren Lichtsteuerung/).waitFor();
         assert.equal(await group.getByRole("button",{name:"Gleiche Gruppenanfrage prüfen"}).isDisabled(),true);
-        assert.deepEqual(await page.evaluate(()=>window.mixedGroup.calls.map(p=>p.op)),["start","live_static","live_static","live_static","stop","start"]);
+        assert.deepEqual(await page.evaluate(()=>window.mixedGroup.calls.map(p=>p.op)),["start","live_static","live_static","live_static","live_static","stop","start"]);
       }finally{await page.close();}
     }
   });

@@ -2,7 +2,7 @@
 import unittest
 from aiohttp import ClientSession
 from aiohttp.test_utils import TestServer
-from engine.lightcadence_engine.effects import Effect, EffectKind, Layer, Blend, Track, Clip, LightTarget
+from engine.lightcadence_engine.effects import Effect, EffectKind, Layer, Blend, Track, Clip, LightTarget, decode_effect, encode_preset
 from engine.lightcadence_engine.sessions import SessionManager, DeviceState, StopPolicy, StaleRevision, SessionError
 from engine.lightcadence_engine.runtime import PreviewRuntime
 from engine.lightcadence_engine.server import create_app
@@ -13,6 +13,39 @@ ORIGINAL = DeviceState(True, LightTarget(0., 1., 0., .5))
 
 
 class MixerTests(unittest.IsolatedAsyncioTestCase):
+    def test_adaptive_room_target_revisions_and_detach(self):
+        raw={"kind":"static","color":[1.,0.,0.],"brightness":.5,"neutral_devices":["b","c"]}
+        effect=decode_effect(raw)
+        with self.assertRaises(ValueError):
+            decode_effect(raw,template=True)
+        with self.assertRaises(ValueError):
+            encode_preset(effect)
+        with self.assertRaises(ValueError):
+            decode_effect({**raw,"neutral_devices":["b","b"]})
+        with self.assertRaises(ValueError):
+            effect.validate_targets(["a","b"])
+        manager=SessionManager(lambda:10.)
+        originals={d:ORIGINAL for d in ("a","b","c")}
+        s=manager.start("adaptive","room",originals,effect)
+        manager.render(s.id)
+        self.assertEqual(manager.peek_latest("a").target,LightTarget(1,0,0,.5))
+        self.assertEqual(manager.peek_latest("b").target,LightTarget(1,1,1,.5))
+        old=manager.peek_latest("a")
+        s=manager.live_static(s.id,s.revision,[0,0,1],.7,lambda e,d:e.validate_targets(d))
+        self.assertFalse(manager.frame_is_current(old))
+        manager.render(s.id)
+        self.assertEqual(manager.peek_latest("a").target,LightTarget(0,0,1,.7))
+        self.assertEqual(manager.peek_latest("c").target,LightTarget(1,1,1,.7))
+        with self.assertRaises(SessionError):
+            manager.mix_control(s.id,s.revision,"master",0)
+        s=manager.detach(s.id,s.revision,"b")
+        self.assertEqual(s.effect.neutral_devices,("c",))
+        self.assertIsNone(manager.owner("b"))
+        s=manager.live_static(s.id,s.revision,[0,1,0],.4,lambda e,d:e.validate_targets(d))
+        manager.render(s.id)
+        self.assertEqual(manager.peek_latest("c").target,LightTarget(1,1,1,.4))
+        self.assertEqual(manager.peek_latest("a").target,LightTarget(0,1,0,.4))
+
     def test_group_master_solo_mute_detach_and_other_zone(self):
         manager = SessionManager(lambda: 10.)
         effect = Effect(EffectKind.LAYERED, layers=(

@@ -411,6 +411,12 @@ class DeploymentTests(unittest.IsolatedAsyncioTestCase):
                 old_key=runtime.physical.journal.keys["fixture-ha"]
                 self.assertEqual(runtime.ha_channel.bindings,{"fixture-ha":"a"*64})
                 self.assertEqual(runtime.state()["ha_extension_profiles"],[row])
+                from engine.lightcadence_engine.effects import decode_effect
+                group={"kind":"static","color":[0,0,1],"brightness":.6,"neutral_devices":["fixture-ha"]}
+                self.assertTrue(runtime.effect_compatibility(decode_effect(group),["synthetic","fixture-ha"])["clear"])
+                self.assertFalse(runtime.effect_compatibility(decode_effect({k:v for k,v in group.items() if k!="neutral_devices"}),["synthetic","fixture-ha"])["clear"])
+                with self.assertRaises(ValueError):
+                    runtime.effect_compatibility(decode_effect({**group,"neutral_devices":["synthetic"]}),["synthetic","fixture-ha"])
                 self.assertFalse(runtime.ha_channel.connected)
                 self.assertTrue(any(r.resource.canonical=="/v1/ha-channel" for r in app.router.routes()))
             finally:

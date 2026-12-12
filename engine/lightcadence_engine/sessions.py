@@ -13,7 +13,7 @@ from time import monotonic
 from uuid import uuid4
 from typing import Callable, Mapping
 
-from .effects import Effect, EffectKind, LightTarget
+from .effects import Effect, EffectKind, LightTarget, GroupStaticEffect
 
 
 def ordered_positions(devices):
@@ -305,6 +305,8 @@ class SessionManager:
         del self._owners[device_id]
         del session.positions[device_id]
         del session.originals[device_id]
+        if isinstance(session.effect,GroupStaticEffect) and device_id in session.effect.neutral_devices:
+            session.effect=replace(session.effect,neutral_devices=tuple(d for d in session.effect.neutral_devices if d!=device_id))
         session.latest.pop(device_id, None)
         session.pending_stop.pop(device_id, None)
         session.stop_failed.discard(device_id)
@@ -418,7 +420,7 @@ class SessionManager:
 
     def mix_control(self, session_id, revision, action, value, index=None):
         session = self._revision(session_id, revision)
-        if session.phase is not Phase.RUNNING or session.comparison is not None or session.effect.kind is EffectKind.MIXED_STATIC:
+        if session.phase is not Phase.RUNNING or session.comparison is not None or isinstance(session.effect,GroupStaticEffect) or session.effect.kind is EffectKind.MIXED_STATIC:
             raise SessionError("session not controllable")
         if action in ("master", "gain"):
             if type(value) not in (int, float) or not isfinite(value) or not 0 <= value <= 1:

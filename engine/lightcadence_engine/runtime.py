@@ -7,7 +7,7 @@ from math import isfinite, ceil, floor
 from time import monotonic, time
 from uuid import uuid4
 
-from .effects import LightTarget, KelvinTarget, PowerOffTarget, linear_channel, decode_effect, Effect, EffectKind
+from .effects import LightTarget, KelvinTarget, PowerOffTarget, linear_channel, decode_effect, Effect, EffectKind, GroupStaticEffect
 from .calibration import compile_profiles, raw_targets, selector, supports_native_white, validate_raw, Correction, native_ct_command, decode_draft, scene_raw_target
 from .sessions import DeviceState, Phase, SessionManager, StopPolicy, ordered_positions
 from .enrollment import PhysicalSessions, AdmissionFailureDetails
@@ -278,7 +278,7 @@ class PreviewRuntime:
             result["comparison"] = {"reference": comparison["reference"], "targets": {d:asdict(t) for d,t in comparison["targets"].items()}}
             if "variant" in comparison:
                 result["comparison"]["variant"] = comparison["variant"]
-        elif session.phase is Phase.RUNNING and session.effect.kind is not EffectKind.MIXED_STATIC:
+        elif session.phase is Phase.RUNNING and not isinstance(session.effect,GroupStaticEffect) and session.effect.kind is not EffectKind.MIXED_STATIC:
             result["mix"] = self.manager.mix_state(session.id)
         timeline = self.manager.timeline_state(session.id)
         if timeline is not None:
@@ -788,6 +788,11 @@ class PhysicalRuntime(PreviewRuntime):
         if self.library.fault:
             raise OSError("calibration library unavailable")
         effect.validate_targets(devices)
+        if isinstance(effect,GroupStaticEffect):
+            required={d for d in devices if (self.device_transports.get(d,{}).get("kind")=="ha_reported_dimmer"
+                      or self.device_transports.get(d,{}).get("white_kelvin") is not None)}
+            if set(effect.neutral_devices)!=required:
+                raise ValueError("group profile mask differs from configured capabilities")
         rows = {}
         for device in devices:
             row = {"status":"clear_declared_limits","ranges":[],"reasons":[]}
@@ -796,7 +801,8 @@ class PhysicalRuntime(PreviewRuntime):
                 row.update(status="incompatible",reasons=["Device not enrolled"])
                 continue
             if self.device_bindings[device]["transport"]=="ha_reported_dimmer":
-                if (effect.kind is not EffectKind.STATIC or effect.color!=(1.,1.,1.)
+                if (effect.kind is not EffectKind.STATIC or
+                        (effect.color!=(1.,1.,1.) and not (isinstance(effect,GroupStaticEffect) and device in effect.neutral_devices))
                         or round(effect.brightness*255)<1):
                     row.update(status="incompatible",reasons=["HA dimmer requires positive static white brightness"])
                 continue
@@ -846,7 +852,7 @@ class PhysicalRuntime(PreviewRuntime):
                     row["status"]="potential_overlap"
             if row["status"]=="potential_overlap":
                 row["reasons"].append("Whole-effect envelope intersects excluded native CT range")
-        return {"scope":"declared_native_ct_exclusions","covers_live_mixer":effect.kind is not EffectKind.MIXED_STATIC,
+        return {"scope":"declared_native_ct_exclusions","covers_live_mixer":not isinstance(effect,GroupStaticEffect) and effect.kind is not EffectKind.MIXED_STATIC,
                 "covers_all_elapsed":True,"hardware_qualified":False,
                 "clear":all(row["status"]=="clear_declared_limits" for row in rows.values()),
                 "devices":rows}

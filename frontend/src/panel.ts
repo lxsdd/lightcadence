@@ -25,7 +25,7 @@ type Light = {setup?:DeviceSetup;id: string; entity_id: string; name: string; ar
 type Enrollment = {id:string;entity_id:string|null;name:string|null;status:string;shared_ha_device:boolean;observation?:Light["observation"]|null};
 type Catalog = {native_simulation?:boolean;simulation_only?:boolean;private_reference?:boolean;schema_version: 1; entries: string[]; lights: Light[]; physical_output_enabled: boolean; enrollment?:Enrollment[]; spatial_lights?:Light[]};
 type MixState={master:number;groups:{gain:number;muted:boolean;solo:boolean}[]};
-type Session = {generation?:number;comparison?:{reference:string|null;variant?:"A"|"B";targets:Record<string,RGB>};scene_origin?:{scene_id:string;scene_revision:number;scene_name:string};mix?:MixState;timeline?:{beat?:number;duration_beats?:number;markers?:{name:string;time:number;seconds:number}[];duration:number;playhead:number;ended:boolean;loop:boolean;paused?:boolean;auto_end?:boolean;ending?:boolean;clock_locked?:boolean};id: string; zone_id: string; phase: string; revision: number; devices: string[]; effect: {kind: string; color?:number[];brightness?:number;kelvin?:number|null;audio_source?:string;tracks?:{name:string}[];layers?:{effect:{kind:string}}[]}};
+type Session = {generation?:number;comparison?:{reference:string|null;variant?:"A"|"B";targets:Record<string,RGB>};scene_origin?:{scene_id:string;scene_revision:number;scene_name:string};mix?:MixState;timeline?:{beat?:number;duration_beats?:number;markers?:{name:string;time:number;seconds:number}[];duration:number;playhead:number;ended:boolean;loop:boolean;paused?:boolean;auto_end?:boolean;ending?:boolean;clock_locked?:boolean};id: string; zone_id: string; phase: string; revision: number; devices: string[]; effect: {kind: string; color?:number[];brightness?:number;neutral_devices?:string[];kelvin?:number|null;audio_source?:string;tracks?:{name:string}[];layers?:{effect:{kind:string}}[]}};
 type LiveTarget = {color:number[];brightness:number;kelvin?:number};
 type RGB = {red: number; green: number; blue: number; brightness: number; kelvin?:number;power_off?:boolean};
 type Recovery = {device_id:string; record_id:string; original:{power:boolean;target:RGB;kelvin?:number}; policy:string; binding_matches:boolean};
@@ -61,7 +61,7 @@ type AdmissionRow={device_id:string;phase:string;reason:string;power?:boolean;mo
 type TrialPreparation={template:string;request:Start;library_revision:number;device_io:false};
 type Snapshot = {ha_extension_profiles?:HAProfileRow[];tuya_static_readback?:Record<string,{session_id:string;generation:number;readback_generation?:number;sequence:number;outcome:"confirmed"|"unconfirmed";expected_hsv:string;reported_hsv:string|null;reported_power:boolean|null}>;published_scene_id?:string;trial_result?:TrialResult;test_history?:TestHistory;trial_templates?:TrialTemplate[];trial_preparation?:TrialPreparation;admission_review?:{devices:AdmissionRow[];state_read_only:true;hardware_qualified:false};trial_frame_rates?:Record<string,number>;trial_evidence?:Record<string,{positions:Record<string,number>;stop_reason:string|null;active_seconds:number|null}>;maintenance_holds?:MaintenanceHold[];maintenance_supported_devices?:string[];quota_monitor?:QuotaMonitor;simulation_only?:boolean;effect_template_review?:EffectTemplateReview;prepared_scene_draft?:DraftValue;scene_draft_review?:DraftReview;communication_budgets?:Record<string,CommunicationBudget>;saved_scene_review?:SavedReview;calibration_coverage?:Coverage;transport_metrics?:Record<string,TransportMetrics>;transport_status?:Record<string,{session_id:string;generation:number;outcome:string;sequence?:number|null}>;calibration_projection?:Projection;calibration_bindings?:Record<string,{model:string;firmware:string;transport:string}>;library?:Library;audio_sources?:AudioSource[];recovery_required?:Recovery[]; recovery_journal_fault?:boolean; schema_version: 1; instance_id: string; output_mode: "preview" | "physical_candidate" | "simulation"; physical_output_enabled: boolean; hardware_qualified?: boolean; enrolled_devices?: string[]; manual_result?: "confirmed" | "unconfirmed"; sessions: Session[]; targets: Record<string, {target: RGB}>};
 type StopPolicy = "restore" | "hold" | "off";
-type Start = {trial_fps?:number;stop_policy?: StopPolicy; instance_id?: string; op: "start"; request_id: string; zone_id: string; devices: string[]; positions?:Record<string,number>; effect: Timing & {kind: string; period_seconds: number; brightness: number; color?:number[];width?:number;kelvin?:number;audio_source?:string;layers?:Layer[];tracks?:Track[];loop?:boolean;auto_end?:boolean}};
+type Start = {trial_fps?:number;stop_policy?: StopPolicy; instance_id?: string; op: "start"; request_id: string; zone_id: string; devices: string[]; positions?:Record<string,number>; effect: Timing & {kind: string; period_seconds: number; brightness: number; color?:number[];width?:number;kelvin?:number;neutral_devices?:string[];audio_source?:string;layers?:Layer[];tracks?:Track[];loop?:boolean;auto_end?:boolean}};
 type CalibrationStartRequest=Extract<CalibrationCommand,{op:"calibration_start"}>&{trial_fps?:never};
 type SceneStart={audio_source?:string;expected_content_fingerprint?:string;op:"scene_start";instance_id:string;request_id:string;scene_id:string;library_revision:number;devices:string[];trial_fps?:never};
 type Manual = {instance_id: string; op: "manual_set"; request_id: string; device_id: string; state: {power: true; brightness_pct: number} & ({rgb:number[]}|{kelvin:number})} | {instance_id: string; op: "manual_off"; request_id: string; device_id: string};
@@ -481,10 +481,16 @@ class LightCadencePanel extends LitElement {
   }
   private liveStream?:{entry:string;instance:string;session:string;bindings:string;revision:number;epoch:number;active:LiveTarget;next?:LiveTarget};
   private liveBindings(s:Session){
-    return JSON.stringify(s.devices.map(id=>{const lamp=this.controlLights.find(l=>l.id===id);return [id,lamp?.entity_id??null,...(s.effect.kind==="white"?[lamp?.transport??null]:[])];}));
+    return JSON.stringify([s.effect.neutral_devices??null,s.devices.map(id=>{const lamp=this.controlLights.find(l=>l.id===id);return [id,lamp?.entity_id??null,...(s.effect.kind==="white"||s.effect.neutral_devices?[lamp?.transport??null]:[])];})]);
   }
   private liveColourAllowed(s:Session){
-    return s.effect.kind==="static"&&s.devices.every(id=>{const tr=this.controlLights.find(l=>l.id===id)?.transport;return !!tr&&tr.kind!=="ha_reported_dimmer"&&tr.white_kelvin===undefined;});
+    if(s.effect.kind!=="static")return false;
+    const neutral=s.effect.neutral_devices;
+    const supportsColour=(id:string)=>{const tr=this.controlLights.find(l=>l.id===id)?.transport;return !!tr&&tr.kind!=="ha_reported_dimmer"&&tr.white_kelvin===undefined;};
+    if(!neutral)return s.devices.every(supportsColour);
+    return s.devices.some(supportsColour)&&s.devices.every(id=>{const tr=this.controlLights.find(l=>l.id===id)?.transport;
+      return !!tr&&(neutral.includes(id)?!supportsColour(id):supportsColour(id));
+    });
   }
   private liveScope(s:Session){
     return this.isConnected&&this.view==="running"&&this.online&&!this.pendingStart&&!this.pendingManual&&this.liveStaticAvailable(s)&&
@@ -573,6 +579,7 @@ class LightCadencePanel extends LitElement {
     return html`<section class="live-colour" aria-label="Live-Lichtregie">
       <div class="live-heading"><h3>${white?"Weißlicht und Helligkeit live ändern":colourAllowed?"Farbe und Helligkeit live ändern":"Helligkeit live ändern"}</h3><span class="live-label">Laufende Wiedergabe</span></div>
       <p>Änderungen wirken direkt auf diese Wiedergabe. Die gespeicherte Lichtstimmung und der ursprüngliche Lichtzustand bleiben erhalten.</p>
+      ${s.effect.neutral_devices?.length?html`<small>Weißlicht und Helligkeit: ${s.effect.neutral_devices.map(id=>this.name(id)).join(" · ")}. Farbwahl wirkt auf die übrigen Leuchten.</small>`:nothing}
       ${white&&target.kelvin!==undefined?this.renderWhiteChoice(target.kelvin,white.min,white.max,disabled,k=>this.changeLiveStatic(s,{kelvin:k}),"Live: ","Live-Weißlichtregler",true):html`<div class="live-colour-preview" style=${"background:"+hex}></div>`}
       ${colourAllowed?html`<div class="colour-palette">${[["Rot","#ff0000"],["Orange","#ff8000"],["Warmweiß (RGB)","#ffd1a0"],["Weiß (RGB)","#ffffff"],["Grün","#00ff00"],["Türkis","#00ffff"],["Blau","#0000ff"],["Violett","#a000ff"]].map(([name,value])=>html`<button class="colour-choice" aria-label=${name} aria-pressed=${String(hex===value)} ?disabled=${disabled} @click=${()=>this.changeLiveStatic(s,{hex:value})}><span style=${"background:"+value}></span>${name}</button>`)}</div>
       <label>Eigene Farbe <input aria-label="Live-Farbe" type="color" .value=${hex} ?disabled=${disabled} @input=${(e:Event)=>this.changeLiveStatic(s,{hex:(e.target as HTMLInputElement).value})} @change=${(e:Event)=>this.changeLiveStatic(s,{hex:(e.target as HTMLInputElement).value})}></label>${this.renderColourWheel(hex,disabled,value=>this.changeLiveStatic(s,{hex:value}),"Live: ",true)}`:nothing}
@@ -1233,9 +1240,13 @@ class LightCadencePanel extends LitElement {
     return this.homeManualAvailable(l)&&!!tr&&["chroma_v2","yeelight_tcp","tuya_v35","ha_reported_dimmer"].includes(tr.kind)&&
       (tr.kind!=="ha_reported_dimmer"||c?.setup?.ha_channel_connected===true&&c.setup.ha_channel_retired!==true);
   }
+  private get groupNeutralDevices(){
+    return this.groupSelection.filter(x=>{const tr=this.controlLights.find(l=>l.id===x.id&&l.entity_id===x.entity)?.transport;
+      return !!tr&&(tr.kind==="ha_reported_dimmer"||tr.white_kelvin!==undefined);
+    }).map(x=>x.id);
+  }
   private get groupColourAllowed(){
-    return this.groupSelection.length>0&&this.groupSelection.every(x=>{
-      const c=this.controlLights.find(l=>l.id===x.id&&l.entity_id===x.entity),tr=c?.transport;
+    return this.groupSelection.some(x=>{const tr=this.controlLights.find(l=>l.id===x.id&&l.entity_id===x.entity)?.transport;
       return !!tr&&tr.kind!=="ha_reported_dimmer"&&tr.white_kelvin===undefined;
     });
   }
@@ -1245,14 +1256,14 @@ class LightCadencePanel extends LitElement {
     if(checked&&(!instance||!this.groupLampAllowed(l)))return;
     this.groupSelection=this.groupSelection.filter(x=>x.id!==l.id);
     if(checked&&instance)this.groupSelection=[...this.groupSelection,{id:l.id,entity:l.entity_id,instance}];
-    if(this.groupSelection.length&&!this.groupColourAllowed)this.groupMode="white";
+    if(this.groupSelection.length&&(!this.groupColourAllowed||this.groupNeutralDevices.length))this.groupMode="white";
     this.requestUpdate();
   }
   private groupSelectRoom(lamps:Light[]){
     if(this.busy||this.pendingStart||this.pendingManual||!this.snapshot)return;
     const instance=this.snapshot.instance_id;
     this.groupSelection=lamps.filter(l=>this.groupLampAllowed(l)).map(l=>({id:l.id,entity:l.entity_id,instance}));
-    if(this.groupSelection.length&&!this.groupColourAllowed)this.groupMode="white";
+    if(this.groupSelection.length&&(!this.groupColourAllowed||this.groupNeutralDevices.length))this.groupMode="white";
     this.requestUpdate();
   }
   private groupProblem(){
@@ -1274,12 +1285,12 @@ class LightCadencePanel extends LitElement {
     this.zone=matches.length===1?matches[0].name:"Gemeinsames Licht";
     this.sceneName="";this.selectedScene="";this.spatialPath="";this.loadedLibraryRevision=lib?.revision??-1;
     this.effect=kelvin===undefined?"static":"white";
-    this.effectColor=this.groupMode==="white"?[1,1,1]:this.fromHex(this.groupColour);
+    this.effectColor=this.groupMode==="white"||this.groupNeutralDevices.length?[1,1,1]:this.fromHex(this.groupColour);
     this.effectKelvin=kelvin??3000;this.brightness=this.groupBrightness/100;
     this.period=4;this.effectWidth=.25;this.stopPolicy="restore";this.audioSource="";
     this.layers=[];this.tracks=[];this.timing={};this.timelineLoop=true;this.timelineAutoEnd=false;
     this.templateSample="";this.resetTimelineHistory();
-    this.status="Auswahl für neue Show übernommen. Noch nichts gestartet oder gespeichert.";
+    this.status=this.groupMode==="rgb"&&this.groupNeutralDevices.length?"Auswahl übernommen. Der Show-Entwurf beginnt mit gemeinsamem Weißlicht; die laufende Farbauswahl wird nicht als Show gespeichert.":"Auswahl für neue Show übernommen. Noch nichts gestartet oder gespeichert.";
     this.jump("setup");
   }
   private stageGroupScene(){
@@ -1310,8 +1321,10 @@ class LightCadencePanel extends LitElement {
   private groupStart(){
     if(this.view!=="home"||this.groupProblem()||!this.snapshot)return;
     const kelvin=this.groupMode==="white"?this.groupWhiteTarget:undefined;
+    const neutral=this.groupNeutralDevices;
+    const mask=kelvin===undefined&&neutral.length&&this.groupColourAllowed?{neutral_devices:neutral}:{};
     const payload:Start={op:"start",request_id:requestId(),instance_id:this.snapshot.instance_id,zone_id:"Gemeinsames Licht",devices:this.groupSelection.map(x=>x.id),
-      effect:{kind:kelvin===undefined?"static":"white",period_seconds:4,brightness:this.groupBrightness/100,color:this.groupMode==="white"?[1,1,1]:this.fromHex(this.groupColour),width:.25,...(kelvin===undefined?{}:{kelvin})},stop_policy:"restore"};
+      effect:{kind:kelvin===undefined?"static":"white",period_seconds:4,brightness:this.groupBrightness/100,color:this.groupMode==="white"?[1,1,1]:this.fromHex(this.groupColour),width:.25,...(kelvin===undefined?{}:{kelvin}),...mask},stop_policy:"restore"};
     this.groupRequest=payload.request_id;this.groupDiscard=false;this.pendingStart=payload;void this.send(payload);
   }
   private renderGroup(shown:Light[]){
@@ -1328,6 +1341,7 @@ class LightCadencePanel extends LitElement {
         <div class="group-actions"><button ?disabled=${eligible.length<2} @click=${()=>this.groupSelectRoom(shown)}>Alle freien Leuchten (${eligible.length})</button>
         <button ?disabled=${!this.groupSelection.length||this.busy||!!this.pendingStart||!!this.pendingManual} @click=${()=>{this.groupSelection=[];this.groupMode="rgb";this.requestUpdate();}}>Gruppenauswahl leeren</button></div>
         ${this.groupSelection.length?html`<p>${this.groupSelection.map(x=>this.name(x.id)).join(" · ")}</p>
+          ${this.groupColourAllowed&&this.groupNeutralDevices.length?html`<small>Farbe für Farbleuchten · gemeinsame Helligkeit für alle. ${this.groupNeutralDevices.map(id=>this.name(id)).join(" · ")} bleiben bei Weißlicht.</small>`:nothing}
           <div class="mode-switch" role="group" aria-label="Gemeinsamer Lichtmodus"><button aria-pressed=${this.groupMode==="rgb"} ?disabled=${!this.groupColourAllowed||this.busy||!!this.pendingStart||!!this.pendingManual} @click=${()=>{this.groupMode="rgb";this.requestUpdate();}}>Farbe</button><button aria-pressed=${this.groupMode==="white"} ?disabled=${this.busy||!!this.pendingStart||!!this.pendingManual} @click=${()=>{this.groupMode="white";this.requestUpdate();}}>Weißlicht</button></div>
           ${this.groupMode==="white"?this.groupWhiteRange&&this.groupWhiteTarget!==undefined?this.renderWhiteChoice(this.groupWhiteTarget,this.groupWhiteRange.min,this.groupWhiteRange.max,!!problem,k=>this.groupAdjust({kelvin:k}),"Gruppe: ","Gruppenweißlichtregler",true):html`<small>Keine gemeinsame veränderbare Weißlichtfarbe für diese Auswahl. Die Leuchten verwenden ihr unterstütztes Weißlicht bzw. RGB-Weiß; nur die Helligkeit wird gemeinsam geregelt.</small>`:nothing}
           <div class="group-actions">${this.groupMode==="rgb"?html`<label>Gemeinsame Farbe <input aria-label="Gruppenfarbe" type="color" .value=${this.groupColour} ?disabled=${!!problem} @input=${(e:Event)=>this.groupAdjust({hex:(e.target as HTMLInputElement).value})} @change=${(e:Event)=>this.groupAdjust({hex:(e.target as HTMLInputElement).value})}></label>`:nothing}

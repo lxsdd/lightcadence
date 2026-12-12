@@ -298,6 +298,33 @@ class Effect:
 
 
 @dataclass(frozen=True, slots=True)
+class GroupStaticEffect(Effect):
+    """Live-only shared colour/brightness with explicit neutral-only members.
+
+    The physical runtime verifies the exact mask against configured profiles.
+    The original session owns every member; there is no secondary writer.
+    """
+    neutral_devices: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        Effect.__post_init__(self)
+        if (self.kind is not EffectKind.STATIC or not isinstance(self.neutral_devices,tuple)
+                or not all(isinstance(d,str) and d.strip() for d in self.neutral_devices)
+                or len(set(self.neutral_devices))!=len(self.neutral_devices)
+                or not .01<=self.brightness<=1 or not any(self.color)):
+            raise ValueError("invalid adaptive group target")
+
+    def validate_targets(self, devices):
+        Effect.validate_targets(self,devices)
+        if not set(self.neutral_devices)<=set(devices):
+            raise ValueError("neutral group members outside selection")
+
+    def render(self,elapsed,position,audio=None,device_id=None,group_gains=None):
+        target=Effect.render(self,elapsed,position,audio,device_id,group_gains)
+        return LightTarget(1.,1.,1.,target.brightness) if device_id in self.neutral_devices else target
+
+
+@dataclass(frozen=True, slots=True)
 class MixedStaticEffect(Effect):
     """Fixed nominal intent; unchanged (None) never becomes a lease member."""
     mixed_targets: tuple[tuple[str, LightTarget | None], ...] = ()
@@ -409,7 +436,7 @@ class Layer:
 
     def __post_init__(self):
         validate_mask(self.devices)
-        if not isinstance(self.effect, Effect) or self.effect.kind in (EffectKind.LAYERED, EffectKind.TIMELINE, EffectKind.MIXED_STATIC):
+        if not isinstance(self.effect, Effect) or isinstance(self.effect,GroupStaticEffect) or self.effect.kind in (EffectKind.LAYERED, EffectKind.TIMELINE, EffectKind.MIXED_STATIC):
             raise ValueError("invalid layer effect")
         if type(self.opacity) not in (int, float) or not isfinite(self.opacity) or not 0 <= self.opacity <= 1:
             raise ValueError("invalid layer opacity")
@@ -536,6 +563,14 @@ def decode_effect(value, *, template=False):
     """Shared API/preset parser. Persisted presets never contain live source IDs."""
     if isinstance(value,dict) and value.get("kind") == "mixed_static":
         return decode_mixed_static(value)
+    if isinstance(value,dict) and "neutral_devices" in value:
+        raw=value["neutral_devices"]
+        if (template or value.get("kind")!="static" or not isinstance(raw,list) or not raw):
+            raise ValueError("neutral group mask is live-only")
+        common=decode_effect({k:v for k,v in value.items() if k!="neutral_devices"})
+        return GroupStaticEffect(common.kind,period_seconds=common.period_seconds,
+            brightness=common.brightness,color=common.color,width=common.width,
+            neutral_devices=tuple(raw))
     base = {"kind", "period_seconds", "brightness", "color", "width"}
     if not isinstance(value, dict) or "kind" not in value or not value.keys() <= base | {"kelvin", "layers", "tracks", "loop", "auto_end", "tempo_map", "markers"} | (set() if template else {"audio_source"}):
         raise ValueError("invalid effect fields")
@@ -617,6 +652,8 @@ def decode_effect(value, *, template=False):
 
 
 def encode_preset(spec):
+    if isinstance(spec,GroupStaticEffect):
+        raise ValueError("live group must be authored as a scene before saving")
     result = {"kind": spec.kind.value, "period_seconds": spec.period_seconds,
               "brightness": spec.brightness, "color": list(spec.color), "width": spec.width}
     if isinstance(spec,MixedStaticEffect):

@@ -283,7 +283,17 @@ try {
     await page.getByRole("checkbox").check();
     await page.getByLabel("Effect",{exact:true}).selectOption("audio_spectrum");
     assert.equal(await page.getByRole("button",{name:"Start preview"}).isDisabled(),true);
+    await page.evaluate(()=>{window.audioFixture.audio_sources[0].status="waiting";});
+    await page.getByRole("option",{name:"Local PCM · waiting"}).waitFor({state:"attached"});
     await page.getByLabel("Audio source",{exact:true}).selectOption("pcm");
+    assert.equal(await page.getByRole("button",{name:"Start preview"}).isDisabled(),true);
+    await page.getByText("A new audio show requires an active PCM signal.",{exact:true}).waitFor();
+    await page.evaluate(()=>{window.audioFixture.audio_sources[0].status="lost";});
+    await page.getByRole("option",{name:"Local PCM · lost"}).waitFor({state:"attached"});
+    assert.equal(await page.getByRole("button",{name:"Start preview"}).isDisabled(),true);
+    assert.equal(await page.evaluate(()=>window.audioCalls.length),0);
+    await page.evaluate(()=>{window.audioFixture.audio_sources[0].status="live";});
+    await page.getByRole("option",{name:"Local PCM · live"}).waitFor({state:"attached"});
     await page.getByRole("button",{name:"Start preview"}).click();
     await page.getByRole("heading",{name:"Music",exact:true}).waitFor();
     assert.equal(await page.evaluate(()=>window.audioCalls[0].effect.audio_source),"pcm");

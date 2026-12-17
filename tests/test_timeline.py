@@ -134,17 +134,24 @@ class TimelineTests(unittest.TestCase):
     def test_paused_audio_is_frozen_and_loop_seek_wraps(self):
         at=[10.]
         rt=PreviewRuntime(clock=lambda:at[0])
-        bands=[(1.,0.,0.)]
+        from test_audio import tone, SILENCE
         source=rt.audio.open("synthetic")
-        rt.manager.audio_provider=lambda source,now:bands[0]
         raw={**timeline([clip(kind="audio_spectrum")]),"audio_source":source}
-        rt.command(dict(op="start",request_id="r",zone_id="z",devices=["a"],effect=raw))
+        body=dict(op="start",request_id="r",zone_id="z",devices=["a"],effect=raw)
+        # A registered source without frames cannot start a real audio show.
+        with self.assertRaisesRegex(ValueError, "audio source not live"):
+            rt.command(body)
+        self.assertEqual(rt.manager.snapshots(), ())
+        rt.audio.push(source,0,tone(94))
+        rt.command(body)
         s=rt.manager.snapshots()[0]
+        before=rt.state()["targets"]["a"]["target"]["brightness"]
+        self.assertGreater(before,.25)
         p=rt.manager.timeline_control(s.id,s.revision,"pause")
-        bands[0]=(0.,0.,0.)
         at[0]=11.
+        rt.audio.push(source,1,SILENCE)
         rt.tick()
-        self.assertEqual(rt.state()["targets"]["a"]["target"]["brightness"],1.)
+        self.assertEqual(rt.state()["targets"]["a"]["target"]["brightness"],before)
         q=rt.manager.timeline_control(s.id,p.revision,"seek",4.)
         self.assertEqual(rt.manager.timeline_state(s.id)["playhead"],0.)
         rt.manager.timeline_control(s.id,q.revision,"resume")

@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from .effects import LightTarget, KelvinTarget, PowerOffTarget, linear_channel, decode_effect, Effect, EffectKind, GroupStaticEffect
 from .calibration import compile_profiles, raw_targets, selector, supports_native_white, validate_raw, Correction, native_ct_command, decode_draft, scene_raw_target
-from .sessions import DeviceState, Phase, SessionManager, StopPolicy, ordered_positions
+from .sessions import Conflict, DeviceState, Phase, SessionManager, StopPolicy, ordered_positions
 from .enrollment import PhysicalSessions, AdmissionFailureDetails
 from .audio import AudioHub
 from .library import ProjectLibrary
@@ -1316,7 +1316,7 @@ class PhysicalRuntime(PreviewRuntime):
             self.library_command(body)
             return self.state()
         fields(body, ("op",), ("request_id", "zone_id", "devices", "effect", "positions",
-                               "session_id", "revision", "device_id", "stop_policy", "state", "record_id", "decision", "trial_fps", "brightness_pct"))
+                               "session_id", "revision", "device_id", "stop_policy", "state", "record_id", "decision", "trial_fps", "brightness_pct", "require_unleased"))
         op = body["op"]
         manual_result = None
         manual_observation = None
@@ -1351,14 +1351,18 @@ class PhysicalRuntime(PreviewRuntime):
             manual_result = await self.physical.recover(identity(body["device_id"]),
                 identity(body["record_id"]), body["decision"])
         elif op in ("manual_set", "manual_off", "manual_on", "manual_brightness"):
-            fields(body, ("op", "request_id", "device_id") + (("state",) if op=="manual_set" else ("brightness_pct",) if op=="manual_brightness" else ()))
+            fields(body, ("op", "request_id", "device_id") + (("state",) if op=="manual_set" else ("brightness_pct",) if op=="manual_brightness" else ()),
+                   ("require_unleased",))
+            require_unleased = "require_unleased" in body
+            if require_unleased and body["require_unleased"] is not True:
+                raise ValueError("invalid manual ownership guard")
             request_id = identity(body["request_id"])
             device = identity(body["device_id"])
             self.validate_primary_devices([device])
             state = parse_manual_state(body["state"]) if op == "manual_set" else body["brightness_pct"] if op=="manual_brightness" else None
             if op=="manual_brightness" and (type(state) is not int or not 1<=state<=100):
                 raise ValueError("invalid manual brightness")
-            fingerprint = (op, device, state)
+            fingerprint = (op, device, state, require_unleased)
             previous = self._manual.get(request_id)
             if previous is not None:
                 if previous[0] != fingerprint or previous[1] is None:
@@ -1366,10 +1370,21 @@ class PhysicalRuntime(PreviewRuntime):
                 manual_result,manual_observation = previous[1]
             else:
                 self._manual[request_id] = (fingerprint, None)
-                self._manual_latest[device] = request_id
                 # Never replay an uncertain manual write under the same ID,
                 # even after cancellation or loss of the HTTP response.
                 try:
+                    # No suspension between this check and manual_handover's
+                    # reservation. Only legacy calls may detach a session.
+                    if require_unleased:
+                        owner = self.manager.owner(device)
+                        if owner is not None:
+                            raise Conflict({device: owner})
+                    # An overlapping request cannot write until the holder
+                    # finishes. Keep its ID for deduplication but don't hide
+                    # the holder's readback behind a rejected request.
+                    latest = self._manual_latest.get(device)
+                    if device in self.device_transports and (latest is None or self._manual[latest][1] is not None):
+                        self._manual_latest[device] = request_id
                     if op=="manual_brightness":
                         manual_result,manual_observation=await self.physical.manual_brightness(device,state)
                     else:

@@ -1573,12 +1573,13 @@ try {
       await page.evaluate(async()=>{
         await customElements.whenDefined("lightcadence-ha-panel");
         document.querySelector("lightcadence-panel")?.remove();
-        window.focusCalls=[];window.focusNativeTargets={};
+        window.focusCalls=[];window.focusNativeTargets={};window.focusStarts=[];
         const el=document.createElement("lightcadence-ha-panel");
         const lamp={id:"a",name:"Reference A",entity_id:"light.a",available:true,area_id:"living",area_name:"Wohnzimmer",transport:{kind:"chroma_v2",interval_seconds:.1,ct_min_kelvin:1700,ct_max_kelvin:6500}};
         const other={...lamp,id:"b",name:"Reference B",entity_id:"light.b",area_id:"bedroom",area_name:"Schlafzimmer",observation:{source:"ha_cache",status:"cached_rgb",power:true,rgb:[32,64,128],brightness:102}};
         const missing={id:"t",name:"Tresen",entity_id:"light.tresen",available:true,area_id:"living",area_name:"Wohnzimmer",platform:"tuya_local"};
         const s={schema_version:1,instance_id:"focused",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a","b"],sessions:[],targets:{},library:{revision:1,zones:[{id:"zone",name:"Wohnzimmer",revision:1,devices:["a"]}],scenes:[{id:"scene",name:"Sofalicht",revision:1,zone_id:"zone",effect:{kind:"static",period_seconds:4,brightness:.5,color:[1,.5,0],width:.25},stop_policy:"restore"}],floorplans:[],calibrations:[],persistent:true,fault:false},calibration_bindings:{a:{model:"color4",firmware:"synthetic",transport:"chroma_v2"},b:{model:"color4",firmware:"synthetic",transport:"chroma_v2"}}};
+        window.focusLampA=lamp;
         window.focusState=s;window.focusStartUncertain=false;window.focusStartRefusal=null;window.focusStopPending=false;window.focusManualResult="confirmed";window.focusCatalogMode="normal";
         el.hass={callWS:async msg=>{
           window.focusCalls.push(structuredClone(msg));
@@ -1590,7 +1591,12 @@ try {
             return {schema_version:1,entries:["primary"],physical_output_enabled:true,lights:structuredClone(lights),spatial_lights:structuredClone([lamp,other,missing].map(({transport,...row})=>row))};
           }
           if(["manual_set","manual_off","manual_on","manual_brightness"].includes(msg.payload?.op)){
-            if(window.focusManualHold)await new Promise(resolve=>window.focusManualRelease=resolve);
+            window.focusStarts.push({id:msg.payload.device_id,op:msg.payload.op,at:performance.now()});
+            const reply=structuredClone(s);
+            if(window.focusManualHold===true||window.focusManualHold===msg.payload.device_id)
+              await new Promise(resolve=>window.focusManualRelease=resolve);
+            if(window.focusManualResult==="wrong-instance")
+              return {...reply,instance_id:"unexpected-engine",manual_result:"confirmed"};
             if(window.focusManualResult==="uncertain")throw {code:"engine_error"};
             const p=msg.payload;
             if(window.focusManualResult==="confirmed"&&p.op==="manual_set")window.focusNativeTargets[p.device_id]=structuredClone(p.state);
@@ -1599,9 +1605,9 @@ try {
               const toLinear=v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;};
               const rgb=native.kelvin?[1,1,1]:native.rgb.map(toLinear);
               window.focusNativeTargets[p.device_id]={...native,power:true,brightness_pct:p.brightness_pct};
-              return {...s,manual_result:"confirmed",manual_observation:{device_id:p.device_id,state:{power:true,kelvin:native.kelvin??null,target:{red:rgb[0],green:rgb[1],blue:rgb[2],brightness:p.brightness_pct/100}}}};
+              return {...reply,manual_result:"confirmed",manual_observation:{device_id:p.device_id,state:{power:true,kelvin:native.kelvin??null,target:{red:rgb[0],green:rgb[1],blue:rgb[2],brightness:p.brightness_pct/100}}}};
             }
-            return {...s,manual_result:window.focusManualResult};
+            return {...reply,manual_result:window.focusManualResult};
           }
           if(msg.payload?.op==="start"){const p=msg.payload;s.sessions=[{id:"editor-show",zone_id:p.zone_id,phase:"running",revision:1,generation:1,devices:p.devices,effect:p.effect}];}
           if(msg.payload?.op==="calibration_start"){const p=msg.payload;const toLinear=v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;};s.sessions=[{id:"comparison",zone_id:"Calibration comparison",phase:"running",revision:1,generation:1,devices:p.devices,effect:{kind:"static"},comparison:{reference:p.reference,targets:Object.fromEntries(Object.entries(p.targets).map(([id,t])=>[id,{red:toLinear(t.rgb[0]),green:toLinear(t.rgb[1]),blue:toLinear(t.rgb[2]),brightness:t.brightness}]))}}];s.transport_status=Object.fromEntries(p.devices.map(id=>[id,{session_id:"comparison",generation:1,outcome:"submitted_unverified"}]));}
@@ -1612,6 +1618,13 @@ try {
         document.body.append(el);
       });
       const main=page.locator("lightcadence-ha-panel");
+      // A prior success message can remain visible during the per-lamp cooldown.
+      // Wait for this gesture's actual WS submission before checking its result.
+      const waitForWrites=async count=>{
+        await page.waitForFunction(n=>window.focusCalls.filter(x=>x.payload).length>=n,count);
+        await main.evaluate(el=>el.updateComplete);
+        assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),count);
+      };
       await main.getByText("Verbunden",{exact:true}).waitFor();
       await main.getByRole("button",{name:"Aktualisieren",exact:true}).waitFor();
       await main.getByRole("heading",{name:"Dein Licht im Überblick"}).waitFor();
@@ -1691,10 +1704,12 @@ try {
       assert.equal(await main.locator("section[aria-labelledby=library]").isVisible(),false);
       assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).map(x=>x.payload.op)),["scene_start","scene_start","scene_start","scene_start","stop","stop"]);
       await main.getByRole("button",{name:"Warmweiß",exact:true}).click();
+      await waitForWrites(7);
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       assert.deepEqual(await page.evaluate(()=>window.focusCalls.find(x=>x.payload?.op==="manual_set").payload.state),{power:true,kelvin:2700,brightness_pct:50});
       await page.evaluate(()=>window.focusManualResult="unconfirmed");
       await main.getByLabel("Weißlichtregler",{exact:true}).evaluate(el=>{el.value="2800";el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));});
+      await waitForWrites(8);
       await main.getByRole("status").filter({hasText:"Gerätezustand nicht bestätigt. Prüfe die Leuchte vor einer neuen Änderung."}).waitFor();
       // Even a delivered but unconfirmed write must not permit an overlapping show.
       const editor=main.locator("section[aria-labelledby=setup]");
@@ -1731,6 +1746,7 @@ try {
       assert.equal(await main.getByRole("button",{name:"Anfrage bewusst verwerfen",exact:true}).isDisabled(),true);
       await page.evaluate(()=>window.focusManualResult="confirmed");
       await main.getByRole("button",{name:"Gleiche Lichtänderung prüfen",exact:true}).click();
+      await waitForWrites(12);
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       const manualRequests=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="manual_set").map(x=>x.payload));
       assert.equal(manualRequests.length,4);assert.deepEqual(manualRequests[2],manualRequests[3]);
@@ -1820,36 +1836,51 @@ try {
       await main.locator(".light-card").filter({hasText:"Reference B"}).getByRole("button",{name:"Licht einstellen"}).click();
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),before);
       await main.getByRole("button",{name:"Blau",exact:true}).click();
+      await waitForWrites(before+1);
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       const direct=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload);
       assert.equal(direct.device_id,"b");assert.equal(direct.instance_id,"new-engine");
       assert.deepEqual(direct.state,{power:true,rgb:[64,128,255],brightness_pct:40});
+      assert.equal(direct.expected_entity_id,"light.b");assert.equal(direct.require_unleased,true);
       assert.equal(await main.getByRole("button",{name:"Farbe anwenden",exact:true}).count(),0);
       await main.getByLabel("Leuchtenfarbe",{exact:true}).fill("#22aa44");
+      await waitForWrites(before+2);
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload.state),{power:true,rgb:[34,170,68],brightness_pct:40});
       const wheel=main.locator(".manual-wheel");
       await wheel.click({position:{x:100,y:20}});
+      await waitForWrites(before+3);
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       const wheelTarget=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload.state.rgb);
       assert.equal(wheelTarget.length,3);assert.notDeepEqual(wheelTarget,[34,170,68]);
+      // Three independent gestures, each with a prompt reply. Allow slight clock quantisation.
+      const gestureStarts=await page.evaluate(()=>window.focusStarts.filter(r=>r.id==="b"&&r.op==="manual_set").slice(-3));
+      assert.equal(gestureStarts.length,3);
+      assert.ok(gestureStarts.slice(1).every((r,i)=>r.at-gestureStarts[i].at>=195),JSON.stringify(gestureStarts));
       await page.evaluate(()=>window.focusManualResult="unconfirmed");
       await main.getByLabel("Leuchtenhelligkeit (%)",{exact:true}).evaluate(el=>{el.value="60";el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));});
+      await waitForWrites(before+4);
       await main.getByRole("button",{name:"Gleiche Lichtänderung prüfen",exact:true}).waitFor();
       assert.equal(await main.getByLabel("Leuchtenfarbe",{exact:true}).isDisabled(),true);
       assert.equal(await main.getByRole("group",{name:"Direkte Farbauswahl"}).count(),0);
       const last=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload);
-      assert.deepEqual(last.state,{power:true,rgb:wheelTarget,brightness_pct:60});
+      assert.equal(last.op,"manual_brightness");assert.equal(last.device_id,"b");
+      assert.equal(last.brightness_pct,60);assert.equal("state" in last,false);
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),before+4);
       await page.evaluate(()=>window.focusManualResult="confirmed");
       await main.getByRole("button",{name:"Gleiche Lichtänderung prüfen",exact:true}).click();
+      await waitForWrites(before+5);
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
+      assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).at(-1).payload),last);
+      assert.deepEqual(await page.evaluate(()=>window.focusNativeTargets.b.rgb),wheelTarget);
       await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
       await main.getByRole("button",{name:"Ausschalten: Reference B",exact:true}).click();
+      await waitForWrites(before+6);
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload.op),"manual_off");
       assert.equal(await main.locator(".home-summary").isVisible(),true);
       await main.getByRole("button",{name:"Einschalten: Reference B",exact:true}).click();
+      await waitForWrites(before+7);
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload.op),"manual_on");
       assert.equal(await main.locator(".home-summary").isVisible(),true);
@@ -1915,6 +1946,7 @@ try {
         throw Error("Inline colour did not unlock: "+JSON.stringify(diagnostic),{cause:error});
       }
       await colour.evaluate(el=>{if(el.disabled)throw Error("colour still locked");el.value="#ff6600";el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));});
+      await waitForWrites(quickBefore+3);
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       const directColour=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload);
       assert.deepEqual(directColour.state,{power:true,rgb:[255,102,0],brightness_pct:73});
@@ -1922,6 +1954,7 @@ try {
       await main.getByRole("button",{name:"Farbkreis: Reference B",exact:true}).click();
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),quickBefore+3);
       await main.getByLabel("Reference B: Farbton",{exact:true}).evaluate(el=>{el.value="120";el.dispatchEvent(new Event("change",{bubbles:true}));});
+      await waitForWrites(quickBefore+4);
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload.state),{power:true,rgb:[0,255,0],brightness_pct:73});
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),quickBefore+4);
@@ -1954,10 +1987,12 @@ try {
       assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload.state),{power:true,kelvin:3500,brightness_pct:40});
       await main.locator('input[aria-label="Weißlicht: Reference B"]:enabled').waitFor();
       await ct.evaluate(el=>{el.value="3600";el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));});
+      await waitForWrites(ctBefore+3);
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload.state),{power:true,kelvin:3600,brightness_pct:40});
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),ctBefore+3);
       await main.getByRole("button",{name:"Reference B: Tageslicht",exact:true}).click();
+      await waitForWrites(ctBefore+4);
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload.state),{power:true,kelvin:5000,brightness_pct:40});
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),ctBefore+4);
@@ -1967,17 +2002,18 @@ try {
       await main.locator(".light-card").filter({hasText:"Reference B"}).getByRole("button",{name:"Licht einstellen"}).click();
       await page.evaluate(()=>{window.focusManualHold=true;});
       const drag=main.getByLabel("Leuchtenhelligkeit (%)",{exact:true});
-      const dragBefore=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="manual_set").length);
+      const dragBefore=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="manual_brightness").length);
       await drag.evaluate(el=>{el.value="51";el.dispatchEvent(new Event("input",{bubbles:true}));});
-      await page.waitForFunction(n=>window.focusCalls.filter(x=>x.payload?.op==="manual_set").length===n+1,dragBefore);
+      await page.waitForFunction(n=>window.focusCalls.filter(x=>x.payload?.op==="manual_brightness").length===n+1,dragBefore);
       assert.equal(await drag.isDisabled(),false);
       await drag.evaluate(el=>{for(const n of [52,53,54,67]){el.value=String(n);el.dispatchEvent(new Event("input",{bubbles:true}));}el.dispatchEvent(new Event("change",{bubbles:true}));});
-      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="manual_set").length),dragBefore+1);
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="manual_brightness").length),dragBefore+1);
       await page.evaluate(()=>{window.focusManualHold=false;window.focusManualRelease();});
-      await page.waitForFunction(n=>window.focusCalls.filter(x=>x.payload?.op==="manual_set").length===n+2,dragBefore);
+      await page.waitForFunction(n=>window.focusCalls.filter(x=>x.payload?.op==="manual_brightness").length===n+2,dragBefore);
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
-      const lastDrag=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="manual_set").slice(-2).map(x=>x.payload.state.brightness_pct));
+      const lastDrag=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="manual_brightness").slice(-2).map(x=>x.payload.brightness_pct));
       assert.deepEqual(lastDrag,[51,67]);
+      assert.deepEqual(await page.evaluate(()=>window.focusNativeTargets.b),{power:true,kelvin:5000,brightness_pct:67});
       await main.evaluate(el=>el.updateComplete);
       // Everyday controls remain visible even with CT or unknown power state.
       await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
@@ -1990,15 +2026,18 @@ try {
       assert.equal(await quickB.getByLabel("Farbe: Reference B",{exact:true}).isVisible(),true);
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),modeBefore);
       await quickB.getByRole("button",{name:"Direkt Rot: Reference B",exact:true}).click();
+      await waitForWrites(modeBefore+1);
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload.state),{power:true,rgb:[255,0,0],brightness_pct:67});
       assert.equal(await quickA.getByLabel("Farbe: Reference A",{exact:true}).isVisible(),true);
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),modeBefore+1);
       // Unknown cache state still offers explicit power without inventing a colour.
       await quickA.getByRole("button",{name:"Einschalten: Reference A",exact:true}).click();
+      await waitForWrites(modeBefore+2);
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload.op),"manual_on");
       await quickA.getByRole("button",{name:"Direkt Blau: Reference A",exact:true}).click();
+      await waitForWrites(modeBefore+3);
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       const explicitCold=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload);
       assert.equal(explicitCold.device_id,"a");
@@ -2017,7 +2056,9 @@ try {
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload.state.rgb),[136,68,34]);
       await quickB.getByRole("button",{name:"Ausschalten: Reference B",exact:true}).click();
+      await waitForWrites(modeBefore+6);
       await quickB.getByRole("button",{name:"Einschalten: Reference B",exact:true}).click();
+      await waitForWrites(modeBefore+7);
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-2).map(x=>x.payload.op)),["manual_off","manual_on"]);
       assert.equal(await main.locator(".home-summary").isVisible(),true);
@@ -2026,7 +2067,10 @@ try {
       await quickB.getByRole("button",{name:"Licht einstellen"}).click();
       const manualSection=main.locator("section[aria-labelledby=manual]");
       const externalBefore=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length);
-      await page.evaluate(()=>window.focusCatalogMode="normal");
+      await page.evaluate(()=>{
+        window.focusCatalogMode="normal";
+        window.focusNativeTargets.b={power:true,rgb:[32,64,128],brightness_pct:40};
+      });
       await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
       await manualSection.getByLabel("Leuchtenfarbe",{exact:true}).waitFor();
       await page.waitForFunction(()=>{const el=document.querySelector("lightcadence-ha-panel");return !el.refreshing&&el.manualObservation===el.manualObservationKey;});
@@ -2036,7 +2080,10 @@ try {
       await manualSection.getByLabel("Leuchtenhelligkeit (%)",{exact:true}).evaluate(el=>{el.value="62";el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));});
       await page.waitForFunction(n=>window.focusCalls.filter(x=>x.payload).length===n+1,externalBefore);
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
-      assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload.state),{power:true,rgb:[32,64,128],brightness_pct:62});
+      const dimAfterExternal=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).at(-1).payload);
+      assert.equal(dimAfterExternal.op,"manual_brightness");assert.equal(dimAfterExternal.device_id,"b");
+      assert.equal(dimAfterExternal.brightness_pct,62);assert.equal("state" in dimAfterExternal,false);
+      assert.deepEqual(await page.evaluate(()=>window.focusNativeTargets.b),{power:true,rgb:[32,64,128],brightness_pct:62});
       // A different HA entity is not a cache refresh: retain the identity
       // fence and do not send a command to the rebound lamp.
       await page.evaluate(()=>window.focusCatalogMode="rebound");
@@ -2051,16 +2098,19 @@ try {
       await main.locator('input[aria-label="Farbe: Reference A"]:enabled').waitFor();
       const isolationBefore=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length);
       await quickA.getByRole("button",{name:"Direkt Rot: Reference A",exact:true}).click();
+      await waitForWrites(isolationBefore+1);
       await quickA.getByRole("button",{name:"Offene Änderung prüfen: Reference A",exact:true}).waitFor();
       assert.equal(await quickA.getByLabel("Farbe: Reference A",{exact:true}).isDisabled(),true);
       assert.equal(await quickB.getByLabel("Farbe: Reference B",{exact:true}).isDisabled(),false);
       await page.evaluate(()=>window.focusManualResult="confirmed");
       await quickB.getByRole("button",{name:"Direkt Blau: Reference B",exact:true}).click();
+      await waitForWrites(isolationBefore+2);
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       assert.equal(await quickA.getByLabel("Farbe: Reference A",{exact:true}).isDisabled(),true);
       assert.equal(await quickB.getByLabel("Farbe: Reference B",{exact:true}).isDisabled(),false);
       await quickA.getByRole("button",{name:"Offene Änderung prüfen: Reference A",exact:true}).click();
       await main.getByRole("button",{name:"Gleiche Lichtänderung prüfen",exact:true}).click();
+      await waitForWrites(isolationBefore+3);
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       const isolated=await page.evaluate(n=>window.focusCalls.filter(x=>x.payload).slice(n).map(x=>x.payload),isolationBefore);
       assert.equal(isolated.length,3);assert.equal(isolated[0].device_id,"a");assert.equal(isolated[1].device_id,"b");assert.deepEqual(isolated[2],isolated[0]);
@@ -2070,6 +2120,7 @@ try {
       await page.evaluate(()=>window.focusManualResult="uncertain");
       const lateBefore=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length);
       await quickA.getByRole("button",{name:"Direkt Grün: Reference A",exact:true}).click();
+      await waitForWrites(lateBefore+1);
       await main.locator(".toolbar").getByText(/Anfrage nicht bestätigt/).waitFor();
       const late=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload);
       await page.evaluate(p=>window.focusState.manual_receipts={a:{request_id:"wrong-id",op:p.op,outcome:"confirmed"}},late);
@@ -2080,12 +2131,62 @@ try {
       await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
       await page.waitForFunction(()=>{const el=document.querySelector("lightcadence-ha-panel");return !el.refreshing&&el.snapshot?.manual_receipts?.a?.outcome==="pending";});
       assert.equal(await quickA.getByLabel("Farbe: Reference A",{exact:true}).isDisabled(),true);
+      // A newer external HA observation wins over a historical receipt.
+      // Settle the original request but do not paint its green target as current.
+      await page.evaluate(()=>{
+        window.focusLampA.observation={source:"ha_cache",status:"cached_rgb",power:false,rgb:[0,0,255],brightness:102};
+      });
+      await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
+      await page.waitForFunction(()=>document.querySelector("lightcadence-ha-panel").catalog.lights.find(l=>l.id==="a").observation?.power===false);
+      assert.equal(await quickA.getByLabel("Farbe: Reference A",{exact:true}).isDisabled(),true);
       await page.evaluate(()=>{window.focusState.manual_receipts.a.outcome="confirmed";window.focusManualResult="confirmed";});
       await main.locator('input[aria-label="Farbe: Reference A"]:enabled').waitFor();
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),lateBefore+1);
+      assert.equal(await quickA.getAttribute("data-power"),"off");
+      assert.equal(await quickA.getByRole("button",{name:"Direkt Grün: Reference A",exact:true}).getAttribute("aria-pressed"),"false");
+      await page.evaluate(()=>{delete window.focusState.manual_receipts;});
       await quickA.getByRole("button",{name:"Direkt Blau: Reference A",exact:true}).click();
+      await waitForWrites(lateBefore+2);
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),lateBefore+2);
+      // While A's actual WS promise is held, B must reach the transport and settle.
+      // A's old response must not roll the polled library back.
+      const heldBefore=lateBefore+2;
+      await page.evaluate(()=>{window.focusManualHold="a";window.focusManualRelease=undefined;});
+      await quickA.getByRole("button",{name:"Direkt Rot: Reference A",exact:true}).click();
+      await waitForWrites(heldBefore+1);
+      await page.waitForFunction(()=>typeof window.focusManualRelease==="function");
+      assert.equal(await quickB.getByLabel("Farbe: Reference B",{exact:true}).isDisabled(),false);
+      await page.evaluate(()=>{window.focusState.library.revision++;});
+      await page.waitForFunction(()=>document.querySelector("lightcadence-ha-panel").snapshot.library.revision===window.focusState.library.revision);
+      await quickB.getByRole("button",{name:"Direkt Grün: Reference B",exact:true}).click();
+      await waitForWrites(heldBefore+2);
+      await page.waitForFunction(()=>window.focusNativeTargets.b.rgb?.[1]===255);
+      const held=await page.evaluate(n=>window.focusCalls.filter(x=>x.payload).slice(n).map(x=>x.payload),heldBefore);
+      assert.deepEqual(held.map(p=>[p.device_id,p.expected_entity_id,p.require_unleased,p.state.rgb]),
+        [["a","light.a",true,[255,0,0]],["b","light.b",true,[0,255,0]]]);
+      assert.notEqual(held[0].request_id,held[1].request_id);
+      assert.deepEqual(await page.evaluate(()=>window.focusNativeTargets.a.rgb),[0,0,255]);
+      await page.evaluate(()=>{window.focusManualHold=false;window.focusManualRelease();});
+      await page.waitForFunction(()=>{
+        const el=document.querySelector("lightcadence-ha-panel");
+        return window.focusNativeTargets.a.rgb[0]===255&&!el.manualPendingFor("a")&&!el.manualPendingFor("b");
+      });
+      assert.equal(await main.evaluate(el=>el.snapshot.library.revision),await page.evaluate(()=>window.focusState.library.revision));
+      assert.equal(await quickB.getByRole("button",{name:"Direkt Grün: Reference B",exact:true}).getAttribute("aria-pressed"),"true");
+      await waitForWrites(heldBefore+2);
+
+      // A foreign engine's apparent success cannot settle the request, change
+      // the active engine, or generate a success message.
+      await page.evaluate(()=>{window.focusManualResult="wrong-instance";});
+      await quickB.getByRole("button",{name:"Direkt Orange: Reference B",exact:true}).click();
+      await waitForWrites(heldBefore+3);
+      await quickB.getByRole("button",{name:"Offene Änderung prüfen: Reference B",exact:true}).waitFor();
+      assert.equal(await main.evaluate(el=>el.snapshot.instance_id),"new-engine");
+      assert.doesNotMatch(await main.evaluate(el=>el.status),/durch Rücklesen bestätigt/);
+      assert.equal(await quickB.getByLabel("Farbe: Reference B",{exact:true}).isDisabled(),true);
+      assert.equal(await quickA.getByLabel("Farbe: Reference A",{exact:true}).isDisabled(),false);
+      await waitForWrites(heldBefore+3);
       assert.deepEqual(pageErrors,[]);
       await page.close();
     }
@@ -2143,6 +2244,10 @@ try {
         assert.equal(await group.getByRole("button",{name:"Neue Show aus Auswahl gestalten",exact:true}).isDisabled(),true);
         assert.deepEqual(await page.evaluate(()=>window.mixedGroup.calls),[]);
         await group.getByRole("button",{name:"Alle freien Leuchten (3)",exact:true}).click();
+        await group.getByLabel("Gruppenhelligkeit").evaluate(el=>{
+          for(const value of ["31","83"]){el.value=value;el.dispatchEvent(new Event("input",{bubbles:true}));}
+        });
+        assert.deepEqual(await page.evaluate(()=>window.mixedGroup.calls),[]);
         await group.getByLabel("Gruppenhelligkeit").evaluate(el=>{el.value="45";el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));});
         const live=main.getByRole("region",{name:"Live-Lichtregie"});
         await live.waitFor();

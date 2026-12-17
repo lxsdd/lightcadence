@@ -1153,6 +1153,17 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             manual = {"op": "manual_set", "request_id": "rgb", "device_id": a.id,
                       "instance_id": runtime.instance_id,
                       "state": {"power": True, "rgb": [64, 128, 255], "brightness_pct": 71}}
+            # A registry rebind or a new show between rendering and dispatch
+            # must not turn a direct gesture into a takeover.
+            async with await auth(session,admin) as guard_ws:
+                direct = {**manual, "request_id": "guarded", "require_unleased": True,
+                          "expected_entity_id": a.entity_id}
+                mismatch = await command(guard_ws, 1, "lightcadence/physical", entry_id=entry_id,
+                                         payload={**direct, "expected_entity_id": b.entity_id})
+                assert not mismatch["success"] and mismatch["error"]["code"] == "invalid_selection", mismatch
+                conflict = await command(guard_ws, 2, "lightcadence/physical", entry_id=entry_id, payload=direct)
+                assert not conflict["success"] and conflict["error"]["code"] == "device_conflict", conflict
+                assert not authority.writes and runtime.manager.owner(a.id) == s["id"]
             result = await command(ws, 6, "lightcadence/physical", entry_id=entry_id, payload=manual)
             assert result["success"] and result["result"]["manual_result"] == "confirmed", result
             after = result["result"]["sessions"][0]
@@ -1175,7 +1186,8 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
                 assert replay["success"] and len(authority.writes)==3
                 result=await command(power_ws,3,"lightcadence/physical",entry_id=entry_id,payload={**off,"request_id":"panel-power-off-again"})
                 assert result["success"] and authority.states[a.id]==_decode("off",71,0x4080ff)
-                dim={**off,"op":"manual_brightness","request_id":"panel-brightness","brightness_pct":43}
+                dim={**off,"op":"manual_brightness","request_id":"panel-brightness","brightness_pct":43,
+                     "require_unleased":True,"expected_entity_id":a.entity_id}
                 # A slow but successful native read/write/readback must not
                 # be truncated by the shorter generic HA bridge timeout.
                 original_write=authority.write

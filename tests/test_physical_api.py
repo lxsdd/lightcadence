@@ -356,6 +356,55 @@ class PhysicalApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.authority.writes), 1)
         self.assertFalse(self.runtime.physical._adapters["lamp"].transport.ready)
 
+    async def test_direct_command_never_takes_over_new_session(self):
+        session = (await self.start())["sessions"][0]
+        body = {"op": "manual_off", "device_id": "lamp", "request_id": "direct",
+                "require_unleased": True}
+        for invalid in [False, 1, None, "true"]:
+            self.assertEqual((await self.request({**body, "require_unleased": invalid}))[0], 400)
+        code, result = await self.request(body)
+        self.assertEqual(code, 409)
+        self.assertEqual(result["error"], "device_conflict")
+        self.assertEqual(self.runtime.manager.owner("lamp"), session["id"])
+        self.assertEqual(self.authority.writes, [])
+        await self.request({"op": "stop", "session_id": session["id"], "revision": session["revision"]})
+        self.assertIsNone(self.runtime.manager.owner("lamp"))
+        before = list(self.authority.writes)
+        self.assertEqual((await self.request(body))[1]["manual_result"], "unconfirmed")
+        self.assertEqual(self.authority.writes, before)
+        code, result = await self.request({**body, "request_id": "fresh"})
+        self.assertEqual((code, result["manual_result"]), (200, "confirmed"))
+        self.assertEqual(len(self.authority.writes), len(before) + 1)
+
+    async def test_rejected_second_client_does_not_replace_first_receipt(self):
+        entered, release = asyncio.Event(), asyncio.Event()
+        write = self.authority.write
+
+        async def hold(profile, state):
+            entered.set()
+            await release.wait()
+            return await write(profile, state)
+
+        self.authority.write = hold
+        first = {"op": "manual_brightness", "device_id": "lamp",
+                 "request_id": "first", "brightness_pct": 35}
+        second = {"op": "manual_off", "device_id": "lamp", "request_id": "second"}
+        task = asyncio.create_task(self.request(first))
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            self.assertEqual((await self.request(second))[0], 409)
+            _, state = await self.request(path="/v1/state")
+            self.assertEqual(state["manual_receipts"]["lamp"]["request_id"], "first")
+        finally:
+            release.set()
+            await task  # Simulate the client losing the direct response.
+        _, state = await self.request(path="/v1/state")
+        row = state["manual_receipts"]["lamp"]
+        self.assertEqual((row["request_id"], row["outcome"]), ("first", "confirmed"))
+        self.assertEqual(row["observation"]["state"]["target"]["brightness"], .35)
+        self.assertEqual((await self.request(second))[1]["manual_result"], "unconfirmed")
+        self.assertEqual(len(self.authority.writes), 1)
+
     async def test_manual_receipts_pending_and_confirmed_read_only(self):
         entered, release = asyncio.Event(), asyncio.Event()
         write = self.authority.write

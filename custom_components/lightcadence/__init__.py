@@ -147,8 +147,16 @@ async def _bridge(hass, connection, msg, mutate=False, physical=False, simulatio
                 payload=validate_floor_identity_review(hass,payload)
                 validate_preview_selection(hass, payload)
             if physical:
-                if payload.get("op") in ("manual_set", "manual_off", "manual_on", "manual_brightness", "recover", "maintenance_hold") and payload.get("device_id") not in visible_light_bindings(hass):
-                    raise ValueError("invalid manual selection")
+                manual = payload.get("op") in ("manual_set", "manual_off", "manual_on", "manual_brightness")
+                if manual or payload.get("op") in ("recover", "maintenance_hold"):
+                    entity = visible_light_bindings(hass).get(payload.get("device_id"))
+                    if not entity:
+                        raise ValueError("invalid manual selection")
+                    if manual and ("expected_entity_id" in payload or "require_unleased" in payload):
+                        if payload.get("expected_entity_id") != entity or payload.get("require_unleased") is not True:
+                            raise ValueError("manual selection changed")
+                        # HA entity names stay on this side of the engine boundary.
+                        payload = {k: v for k, v in payload.items() if k != "expected_entity_id"}
                 result = await client.physical_command(payload)
             elif simulation:
                 # The isolated engine validates synthetic identities and revision/instance fences.

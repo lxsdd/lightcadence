@@ -45,6 +45,48 @@ class DspTests(unittest.TestCase):
         self.assertFalse(f.beat)
         self.assertIsNone(f.bpm)
 
+    def test_quantised_pcm_tempo_uses_multiple_intervals(self):
+        # The source clock is quantised to PCM blocks, not ideal beat times.
+        pulse = tone(94)
+        for bpm in (90, 120, 128, 150):
+            analyzer = Analyzer()
+            impulses = {round(i * SAMPLE_RATE * 60 / (FRAME_SAMPLES * bpm)) for i in range(1, 21)}
+            for n in range(max(impulses) + 1):
+                f = analyzer.analyze(pulse if n in impulses else SILENCE,
+                                     n * FRAME_SAMPLES / SAMPLE_RATE)
+            self.assertIsNotNone(f.bpm)
+            self.assertLessEqual(abs(f.bpm - bpm), 2., (bpm, f.bpm))
+
+    def test_compact_layout_preserves_explicit_path_and_remaining_lamps(self):
+        from engine.lightcadence_engine.effects import Effect, EffectKind, LightTarget
+        from engine.lightcadence_engine.sessions import SessionManager, DeviceState, SessionError
+        effect = Effect(EffectKind.AUDIO_SPECTRUM, audio_source="test", brightness=.5)
+        original = DeviceState(True, LightTarget(1., 0., 0., .5))
+        for count in (1, 2, 3, 14):
+            devices = {str(n): original for n in range(count)}
+            for explicit in (False, True):
+                manager = SessionManager(lambda: 0.)
+                manager.audio_provider = lambda *_: (0., .5, 0.)
+                positions = {d: i / max(1, count - 1) for i, d in enumerate(devices)} if explicit else None
+                s = manager.start("music", "zone", devices, effect, positions=positions)
+                manager.render(s.id, 0.)
+                values = {d: manager.peek_latest(d).target for d in devices}
+                self.assertTrue(all(v.brightness <= .25 for v in values.values()))
+                if not explicit and count in (1, 2):
+                    self.assertTrue(all(v.green == 1. and v.brightness == (.25 if count == 1 else .125) for v in values.values()))
+                elif explicit and count <= 2:
+                    self.assertTrue(all(v.brightness == 0. for v in values.values()))
+                if count == 2 and not explicit:
+                    with self.assertRaises(SessionError):
+                        manager.start("music", "zone", devices, effect, positions={"0": 0., "1": 1.})
+                    manager.detach(s.id, s.revision, "0")
+                    manager.render(s.id, 1.)
+                    self.assertEqual(manager.peek_latest("1").target, values["1"])
+                if count >= 3:
+                    for d, v in values.items():
+                        pos = (positions or {k: i / (count-1) for i,k in enumerate(devices)})[d]
+                        self.assertEqual(v, effect.render(0., pos, (0., .5, 0.)))
+
     def test_browser_file_expiry_and_existing_sources(self):
         now=[0.]
         hub=AudioHub(lambda:now[0])
@@ -112,7 +154,8 @@ class AudioApiTests(unittest.IsolatedAsyncioTestCase):
                    "effect": {"kind": "audio_spectrum", "audio_source": sid}}
             self.assertEqual((await post("/v1/preview", headers=headers,
                                         json={**cmd, "effect": {**cmd["effect"], "audio_source": "missing"}}))[0], 400)
-            self.assertEqual((await post("/v1/preview", headers=headers, json=cmd))[0], 200)
+            self.assertEqual((await post("/v1/preview", headers=headers, json=cmd))[0], 400)
+            self.assertEqual(runtime.manager.snapshots(), ())
             frame_headers = {**headers, "Content-Type": "application/octet-stream"}
             async def frame(seq, data, instance=runtime.instance_id):
                 return await post("/v1/audio/frame/" + sid, headers=frame_headers,
@@ -120,6 +163,9 @@ class AudioApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await frame(0, tone(94), "old"))[0], 409)
             self.assertEqual((await frame(0, b"bad"))[0], 400)
             self.assertEqual((await frame(0, tone(94)))[0], 200)
+            status, admitted = await post("/v1/preview", headers=headers, json=cmd)
+            self.assertEqual(status, 200)
+            original_id = admitted["sessions"][0]["id"]
             self.assertEqual((await frame(0, tone(6000)))[0], 400)
             runtime.tick()
             self.assertGreater(runtime.targets["bass"]["target"]["brightness"], .25)
@@ -133,7 +179,19 @@ class AudioApiTests(unittest.IsolatedAsyncioTestCase):
             runtime.tick()
             self.assertEqual(runtime.state()["audio_sources"][0]["status"], "lost")
             self.assertAlmostEqual(runtime.targets["bass"]["target"]["brightness"], .06)
+            # New start must fail while lost; exact replay returns the original
+            # session without acquiring a new lease or reviving stopped output.
+            new = {**cmd, "request_id": "new", "devices": ["other"]}
+            self.assertEqual((await post("/v1/preview", headers=headers, json=new))[0], 400)
+            status, replay = await post("/v1/preview", headers=headers, json=cmd)
+            self.assertEqual(status, 200)
+            self.assertEqual([s["id"] for s in replay["sessions"]], [original_id])
+            self.assertIsNone(runtime.manager.owner("other"))
             self.assertEqual((await post("/v1/audio/source", headers=headers,
                          json={"op":"close", "instance_id":runtime.instance_id, "source_id":sid}))[0], 200)
             self.assertEqual((await frame(2, SILENCE))[0], 400)
             self.assertEqual(runtime.state()["audio_sources"], [])
+            status, replay = await post("/v1/preview", headers=headers, json=cmd)
+            self.assertEqual(status, 200)
+            self.assertEqual([s["id"] for s in replay["sessions"]], [original_id])
+            self.assertEqual((await post("/v1/preview", headers=headers, json=new))[0], 400)

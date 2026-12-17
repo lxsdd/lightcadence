@@ -132,8 +132,19 @@ class SceneLaunchTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 runtime.command(launch(runtime, audio, **extra))
         self.assertEqual(runtime.manager.snapshots(), ())
+        from engine.lightcadence_engine.audio import FRAME_BYTES
         source = runtime.audio.open("Synthetic")
-        self.assertEqual(runtime.command(launch(runtime, audio, audio_source=source))["sessions"][0]["effect"]["audio_source"], source)
+        launch_body = launch(runtime, audio, audio_source=source)
+        with self.assertRaisesRegex(ValueError, "audio source not live"):
+            runtime.command(launch_body)
+        self.assertEqual(runtime.manager.snapshots(), ())
+        runtime.audio.push(source, 0, bytes(FRAME_BYTES))
+        admitted = runtime.command(launch_body)["sessions"][0]
+        self.assertEqual(admitted["effect"]["audio_source"], source)
+        runtime.audio.close(source)
+        self.assertEqual(runtime.command(launch_body)["sessions"][0]["id"], admitted["id"])
+        with self.assertRaisesRegex(ValueError, "audio source not live"):
+            runtime.command({**launch_body, "request_id": "new"})
 
     def test_spatial_path_and_other_zone(self):
         runtime, zone, scene = setup()

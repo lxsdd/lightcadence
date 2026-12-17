@@ -74,6 +74,7 @@ class PreviewRuntime:
         self.scene_launches = SceneLaunches()
         self.audio = AudioHub(clock)
         self.manager.audio_provider = self.audio.levels
+        self.manager.audio_start_check = self.require_live_audio
         self.manager.target_correction = lambda d, t: self.calibrate(d, t, allow_dim=True)
         self._calibration_cache = (None, {})
         self.device_bindings = {}
@@ -485,7 +486,7 @@ class PreviewRuntime:
             if replay is None:
                 request, zone, devices, effect, _policy, positions, origin = launch
                 self.validate_primary_devices(devices)
-                self.validate_audio(effect)
+                self.require_live_audio(effect)
                 timing, timed = self.scene_launches.prepare_timing(body, self.library, effect, self.clock, self.wall_clock)
                 self.scene_launches.begin(body, self.library, timed)
                 session = self.manager.start(request, zone,
@@ -523,7 +524,6 @@ class PreviewRuntime:
             fields(body, ("op", "request_id", "zone_id", "devices", "effect"), ("positions",))
             devices, effect, positions = parse_start(body)
             self.validate_primary_devices(devices)
-            self.validate_audio(effect)
             self.manager.start(identity(body["request_id"]), identity(body["zone_id"]),
                                {d: DeviceState(False, LightTarget(0, 0, 0, 0)) for d in devices},
                                effect, StopPolicy.HOLD, positions)
@@ -544,6 +544,10 @@ class PreviewRuntime:
     def validate_audio(self, effect):
         if effect.audio_source is not None and effect.audio_source not in self.audio.sources:
             raise ValueError("unknown audio source")
+
+    def require_live_audio(self, effect):
+        if effect.audio_source is not None and not self.audio.is_live(effect.audio_source):
+            raise ValueError("audio source not live")
 
     async def close(self):
         self.library.close()
@@ -586,6 +590,7 @@ class PhysicalRuntime(PreviewRuntime):
         self.scene_launches = SceneLaunches()
         self.audio = AudioHub(clock)
         self.manager.audio_provider = self.audio.levels
+        self.manager.audio_start_check = self.require_live_audio
         self.manager.target_correction = lambda d, t: self.calibrate(d, t, allow_dim=True)
         self._calibration_cache = (None, {})
         self.device_bindings = {p.device_id: ({"model":"ha_dimmer","firmware":"unreported","transport":p.transport}
@@ -888,17 +893,19 @@ class PhysicalRuntime(PreviewRuntime):
         self.validate_audio(effect)
         coords=positions if positions is not None else ordered_positions(devices)
         compatibility=self.effect_compatibility(effect,devices)
-        rows=self.sample_effect_rows(effect,devices,coords,elapsed)
+        compact = len(devices) if positions is None and len(devices) < 3 and effect.kind is EffectKind.AUDIO_SPECTRUM else 0
+        rows=self.sample_effect_rows(effect,devices,coords,elapsed,compact_bands=compact)
         return {**self.state(),"saved_scene_review":{"instance_id":self.instance_id,**origin,
             "elapsed":elapsed,"audio_fallback":effect.audio_source is not None,
             "compatibility":compatibility,
             "sample_clear":all(row["status"]=="sample_not_excluded" for row in rows.values()),"targets":rows}}
 
-    def sample_effect_rows(self, effect, devices, coords, elapsed):
+    def sample_effect_rows(self, effect, devices, coords, elapsed, *, compact_bands=0):
         """Shared nominal/calibrated sample for saved and unsaved review; no device I/O."""
         rows={}
         for d in devices:
-            nominal=effect.render(elapsed,coords[d],None,d)
+            nominal=(effect.render(elapsed,coords[d],None,d,compact_bands=compact_bands)
+                     if compact_bands else effect.render(elapsed,coords[d],None,d))
             row={"nominal":asdict(nominal),"position":coords[d],"profile":None,"transport":None,
                  "owner":self.manager.owner(d),"recovery_required":bool(self.physical.journal and self.physical.journal.recovery_conflicts((d,)))}
             if d not in self.device_bindings:
@@ -1247,7 +1254,7 @@ class PhysicalRuntime(PreviewRuntime):
             if replay is None:
                 request, zone, devices, effect, policy, positions, origin = launch
                 self.validate_primary_devices(devices)
-                self.validate_audio(effect)
+                self.require_live_audio(effect)
                 timing, timed = self.scene_launches.prepare_timing(body, self.library, effect, self.clock, self.wall_clock)
                 self.scene_launches.begin(body, self.library, timed)
                 try:
@@ -1325,7 +1332,6 @@ class PhysicalRuntime(PreviewRuntime):
                    ("positions", "stop_policy", "trial_fps"))
             devices, effect, positions = parse_start(body)
             self.validate_primary_devices(devices)
-            self.validate_audio(effect)
             if "trial_fps" in body and type(body["trial_fps"]) is not int:
                 raise ValueError("explicit integer trial frame rate required")
             session = await self.physical.start(identity(body["request_id"]), identity(body["zone_id"]),

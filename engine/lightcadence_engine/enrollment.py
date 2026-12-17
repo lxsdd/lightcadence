@@ -535,6 +535,8 @@ class PhysicalSessions:
             return self.manager.snapshot(previous[1])
         if request_id in self._pending:
             raise SessionError("request admission in progress")
+        if self.manager.audio_start_check is not None:
+            self.manager.audio_start_check(effect)
         conflicts = {d: self.manager.owner(d) or "admission_pending" for d in selected
                      if self.manager.owner(d) is not None or d in self._reserved}
         if conflicts:
@@ -569,6 +571,10 @@ class PhysicalSessions:
                 [self._adapters[d].observe() for d in selected],
                 selected, "state_read")
             originals = dict(zip(selected, captured, strict=True))
+            # A source may have expired during capture. Do not acquire a new
+            # output session; the manager also checks at final publication.
+            if self.manager.audio_start_check is not None:
+                self.manager.audio_start_check(effect)
             if self.journal is not None:
                 self.journal.add(originals, policy)
                 recorded = True

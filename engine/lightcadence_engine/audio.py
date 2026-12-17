@@ -69,7 +69,9 @@ class Analyzer:
         if len(self.intervals) >= 3:
             typical = median(self.intervals)
             if all(abs(i - typical) <= .15 * typical for i in self.intervals):
-                bpm = round(60 / typical, 1)
+                # Median is the stability gate, not a quantised beat clock.
+                # Summing consecutive intervals cancels intermediate rounding errors.
+                bpm = round(60 * len(self.intervals) / sum(self.intervals), 1)
         return Features(rms, bands, beat, bpm)
 
 
@@ -163,6 +165,14 @@ class AudioHub:
             s.read_time = read_time
         s.sequence, s.source_time, s.arrival, s.features = sequence, source_time, now, features
         s.beats += int(features.beat)
+
+    def is_live(self, source):
+        """Admission uses the same freshness boundary as the status snapshot."""
+        s = self.sources.get(source)
+        if s is None or s.features is None:
+            return False
+        timestamp = s.read_time if s.read_time is not None else s.arrival
+        return timestamp is not None and max(0., self.clock() - timestamp) <= FRESH_SECONDS
 
     def levels(self, source, at):
         s = self.sources.get(source)

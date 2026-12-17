@@ -148,6 +148,7 @@ class _Session:
     reference: str | None = None
     scene_variants: tuple[dict[str, LightTarget], dict[str, LightTarget]] | None = None
     scene_variant: str = "A"
+    compact_bands: int = 0
 
     def snapshot(self) -> SessionSnapshot:
         return SessionSnapshot(
@@ -163,6 +164,7 @@ class SessionManager:
     def __init__(self, clock: Callable[[], float] = monotonic):
         self._clock = clock
         self.audio_provider = None
+        self.audio_start_check = None
         self.target_correction = None
         self._sessions: dict[str, _Session] = {}
         self._owners: dict[str, str] = {}
@@ -254,7 +256,10 @@ class SessionManager:
             raise SessionError("invalid calibration comparison")
         if timeline_start is not None and (not isinstance(timeline_start, TimelineStart) or comparison is not None):
             raise SessionError("invalid timed launch")
-        fingerprint = (zone_id, tuple(originals.items()), effect, stop_policy, timeline_start,
+        # Freeze the original layout across detach and idempotent retry.
+        compact = (len(originals) if positions is None and len(originals) < 3
+                   and effect.kind is EffectKind.AUDIO_SPECTRUM else 0)
+        fingerprint = (zone_id, tuple(originals.items()), effect, stop_policy, timeline_start, compact,
                        tuple(sorted(coordinates.items())), None if comparison is None else tuple(sorted(comparison.items())), reference,
                        None if comparison_alt is None else tuple(sorted(comparison_alt.items())))
         previous = self._requests.get(request_id)
@@ -262,6 +267,8 @@ class SessionManager:
             if previous[0] != fingerprint:
                 raise SessionError("request ID reused with different content")
             return self.snapshot(previous[1])
+        if self.audio_start_check is not None:
+            self.audio_start_check(effect)
         conflicts = {d: self._owners[d] for d in originals if d in self._owners}
         if conflicts:
             raise Conflict(conflicts)
@@ -271,7 +278,7 @@ class SessionManager:
         if timeline_start is not None:
             timeline_start.validate(effect, now)
         session = _Session(str(uuid4()), zone_id, effect, coordinates, originals,
-                           stop_policy, now)
+                           stop_policy, now, compact_bands=compact)
         if timeline_start is not None:
             session.timeline_anchor = timeline_start.anchor
             session.clock_locked = True
@@ -513,7 +520,11 @@ class SessionManager:
             if session.comparison is not None:
                 target = session.comparison[device]
             else:
-                target = session.effect.render(elapsed, position, audio, device, gains)
+                if session.compact_bands:
+                    target = session.effect.render(elapsed, position, audio, device, gains,
+                                                   compact_bands=session.compact_bands)
+                else:
+                    target = session.effect.render(elapsed, position, audio, device, gains)
                 target = replace(target, brightness=target.brightness * session.master_gain)
                 if self.target_correction is not None:
                     target = self.target_correction(device, target)

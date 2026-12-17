@@ -84,6 +84,41 @@ class PhysicalApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(code, 200)
         return state
 
+    async def test_audio_source_required_before_native_io_and_session_publication(self):
+        from engine.lightcadence_engine.audio import FRAME_BYTES
+        now = [0.]
+        self.runtime.audio.clock = lambda: now[0]
+        sid = self.runtime.audio.open("Synthetic")
+        body = {**self.start_body("music"), "effect": {"kind": "audio_spectrum", "audio_source": sid}}
+        reads = []
+        original_read = self.authority.read
+        async def counted(profile):
+            reads.append(profile.device_id)
+            return await original_read(profile)
+        self.authority.read = counted
+        self.assertEqual((await self.request(body))[0], 400)
+        self.runtime.audio.push(sid, 0, bytes(FRAME_BYTES))
+        now[0] = 1.
+        self.assertEqual((await self.request(body))[0], 400)
+        self.assertEqual(reads, [])
+        self.assertEqual(self.authority.writes, [])
+        self.assertEqual(self.runtime.manager.snapshots(), ())
+        self.runtime.audio.push(sid, 1, bytes(FRAME_BYTES))
+        # Lose the source during native transport admission, after capture.
+        # The final manager guard must prevent publication and output.
+        pending = asyncio.create_task(self.request(body))
+        msg, addr = await self.receive()
+        self.assertEqual(msg["method"], "udp_sess_new")
+        now[0] = 2.
+        self.peer.sendto(json.dumps({"id": msg["id"], "method": "udp_sess_token",
+                                    "params": {"token": "a" * 32}}).encode(), addr)
+        self.assertEqual((await pending)[0], 400)
+        self.assertEqual(reads, ["lamp"])
+        self.assertEqual(self.authority.writes, [])
+        self.assertIsNone(self.runtime.manager.owner("lamp"))
+        self.assertFalse(self.runtime.physical._reserved)
+        self.assertEqual(self.runtime.manager.snapshots(), ())
+
     async def test_explicit_rate_trial_http_validation_and_restore(self):
         from dataclasses import replace
         from engine.lightcadence_engine.trial_plan import rate_cases, receipt, request

@@ -235,7 +235,7 @@ class Effect:
             result.append({"mode":"rgb","upper":self.brightness,"start":None,"end":None})
         return tuple(result)
 
-    def render(self, elapsed: float, position: float, audio=None, device_id=None, group_gains=None) -> LightTarget:
+    def render(self, elapsed: float, position: float, audio=None, device_id=None, group_gains=None, *, compact_bands=0) -> LightTarget:
         if (not isfinite(elapsed) or elapsed < 0 or
                 not isfinite(position) or not 0 <= position <= 1):
             raise ValueError("invalid elapsed time or position")
@@ -281,6 +281,12 @@ class Effect:
             # Spatially distribute bass, mids and treble across the existing path.
             x = position * 2
             weights = (max(0., 1 - x), 1 - abs(x - 1), max(0., x - 1))
+            # Only implicit one/two-light spectrum layouts get compact coverage.
+            # Explicit paths and nested layers retain their original mapping.
+            if compact_bands == 1:
+                weights = (1., 1., 1.)
+            elif compact_bands == 2:
+                weights = (1. - position, .5, position)
             rgb = tuple(a * w for a, w in zip(bands, weights))
             peak = max(rgb)
             return LightTarget(*(v / peak if peak else 0. for v in rgb),

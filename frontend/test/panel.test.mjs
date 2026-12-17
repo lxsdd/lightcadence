@@ -1738,6 +1738,12 @@ try {
       await page.evaluate(()=>{window.focusCatalogMode="normal";window.focusManualResult="uncertain";});
       await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
       await nav.getByRole("button",{name:"Licht steuern",exact:false}).click();
+      // A show invalidates the historical target. Returning to the same
+      // binding with unknown native state retains the chosen white editor,
+      // but does not restore the stale target or send a device command.
+      await page.waitForFunction(()=>document.querySelector("lightcadence-ha-panel").manualDirectReady);
+      assert.equal(await main.getByRole("button",{name:"Weißlicht",exact:true}).getAttribute("aria-pressed"),"true");
+      assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),10);
       await main.getByRole("button",{name:"Warmweiß",exact:true}).click();
       await main.getByRole("button",{name:"Gleiche Lichtänderung prüfen",exact:true}).waitFor();
       await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();

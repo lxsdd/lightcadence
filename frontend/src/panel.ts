@@ -162,6 +162,7 @@ class LightCadencePanel extends LitElement {
   private jump(id:string){
     if(id!==this.view){this.cancelManualStream();this.cancelLiveStream();}
     if(this.focused)this.view=id==="recovery"?"system":id;
+    if(id==="manual")this.reconcileManualObservation();
     if(id==="floorplan")this.floorplanOpen=true;
     if(id==="calibration-title")this.calibrationOpen=true;
     this.focusSection(id==="calibration-title"&&this.pendingStart?.op==="calibration_start"?"calibration-pending":id);
@@ -1436,6 +1437,10 @@ class LightCadencePanel extends LitElement {
   private selectManual(id:string){
     if(this.busy)return;
     if(this.pendingManual?.device_id===id)return;
+    // Preserve the selected editor mode for the same verified binding only.
+    // Fresh native cache or receipt values still override it; no old colour
+    // or brightness survives an invalidated observation or device switch.
+    const previousMode=this.manualDevice===id&&this.manualSelectionMatches?this.manualMode:undefined;
     if(this.pendingManual){
       this.parkedManual.set(this.pendingManual.device_id,{request:this.pendingManual,entity:this.pendingManualEntity});
       this.pendingManual=undefined;this.pendingManualEntity=undefined;this.manualDiscard=false;
@@ -1447,7 +1452,7 @@ class LightCadencePanel extends LitElement {
     this.manualDevice=lamp?.id??"";
     this.manualBinding=lamp&&this.snapshot?{device:lamp.id,entity:lamp.entity_id,instance:this.snapshot.instance_id}:undefined;
     this.manualBasis=undefined;this.manualKnownTarget=undefined;this.manualObservedPower=o?.source==="ha_cache"?o.power??undefined:undefined;this.manualObservation=this.manualObservationKey;this.requestUpdate();
-    this.manualMode=tr?.white_kelvin!==undefined?"ct":"rgb";
+    this.manualMode=tr?.white_kelvin!==undefined||(previousMode==="ct"&&tr?.ct_min_kelvin!==undefined&&tr.ct_max_kelvin!==undefined)?"ct":"rgb";
     this.manualKelvin=tr?.white_kelvin??Math.max(tr?.ct_min_kelvin??1700,Math.min(4000,tr?.ct_max_kelvin??6500));
     // Never carry another lamp's edited target into the new selection.
     this.manualColor="#ffffff";this.manualBrightness=50;
@@ -1466,7 +1471,7 @@ class LightCadencePanel extends LitElement {
     if(knownBrightness&&o.brightness!=null)this.manualBrightness=Math.max(1,Math.round(o.brightness*100/255));
     if(o.status==="cached_rgb"&&o.rgb?.length===3&&o.rgb.every(v=>Number.isInteger(v)&&v>=0&&v<=255)){
       this.manualColor="#"+o.rgb.map(v=>v.toString(16).padStart(2,"0")).join("");
-      if(knownBrightness&&tr?.white_kelvin===undefined)this.manualBasis="rgb";
+      if(tr?.white_kelvin===undefined){this.manualMode="rgb";if(knownBrightness)this.manualBasis="rgb";}
     }
     if(o.status==="cached_kelvin"&&o.kelvin!=null&&Number.isInteger(o.kelvin)&&tr?.ct_min_kelvin!==undefined&&tr.ct_max_kelvin!==undefined
         &&o.kelvin>=tr.ct_min_kelvin&&o.kelvin<=tr.ct_max_kelvin&&tr.white_kelvin===undefined){

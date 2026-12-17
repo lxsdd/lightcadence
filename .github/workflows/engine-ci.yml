@@ -173,3 +173,23 @@ jobs:
           trap 'docker network rm "$network" >/dev/null' EXIT
           test "$(docker network inspect --format '{{.Internal}}' "$network")" = true
           docker run --rm --network "$network" --cap-drop ALL --entrypoint python -e PYTHONPATH=/src -v "$PWD:/src:ro" ghcr.io/home-assistant/home-assistant:2026.11.2@sha256:493a07e8f6530fc640223f4a0a5248f20a61ca2f718bb1d31efbf08a2c5ea28f /src/tests/ha_runtime.py
+      - name: Native HA 2026.12.2 installed-version comparison (no device I/O)
+        id: installed_ha_regression
+        if: ${{ !cancelled() && steps.source_verified.outcome == 'success' && steps.frontend_build.outcome == 'success' && steps.compile_original.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          ref="ghcr.io/home-assistant/home-assistant:2026.12.2"
+          docker pull --platform linux/amd64 "$ref"
+          image="$(docker image inspect --format '{{.Id}}' "$ref")"
+          docker image inspect --format '{{json .RepoDigests}}' "$ref"
+          echo "HA_2026_12_2_RESOLVED_IMAGE=$image"
+          if [ "$image" = "sha256:ea981d825de73513d5494fdd4e898ccfdea90532c4d0dff6963b3d095c9d76d4" ]; then
+            echo HA_2026_12_2_PREVIOUS_OWNER_IMAGE_ID_MATCH
+          else
+            echo HA_2026_12_2_VERSION_COMPARISON_ONLY_OWNER_IMAGE_ID_DIFFERS
+          fi
+          network="lightcadence-ha-target-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          docker network create --internal "$network"
+          trap 'docker network rm "$network" >/dev/null' EXIT
+          test "$(docker network inspect --format '{{.Internal}}' "$network")" = true
+          docker run --rm --network "$network" --cap-drop ALL --entrypoint python -e PYTHONPATH=/src -e LIGHTCADENCE_TEST_HA_TARGET=2026.12.2 -v "$PWD:/src:ro" "$image" /src/tests/ha_runtime.py

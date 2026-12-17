@@ -5,6 +5,7 @@ container with a disposable configuration. Never loads a real light platform.
 """
 import asyncio
 import json
+import os
 from datetime import datetime
 from pathlib import Path
 import shutil
@@ -1785,7 +1786,10 @@ async def simulation_path(hass, session, admin, ordinary, real_light, *, physica
 
 
 async def main():
-    assert HA_VERSION == "2026.11.2", HA_VERSION
+    if os.environ.get("LIGHTCADENCE_TEST_HA_TARGET") == "2026.12.2":
+        assert HA_VERSION == "2026.12.2", HA_VERSION
+    else:
+        assert HA_VERSION == "2026.11.2", HA_VERSION
     engine = web.AppRunner(create_app(TOKEN), access_log=None)
     await engine.setup()
     await web.TCPSite(engine, "127.0.0.1", PORT).start()

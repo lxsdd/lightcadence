@@ -154,7 +154,10 @@ class ProfiledChroma:
 
     async def observe(self):
         p = self.profile
-        value = await self.state_port.read(p)
+        return self.validate_observation(await self.state_port.read(p))
+
+    def validate_observation(self, value):
+        p = self.profile
         if (not isinstance(value, Observation)
                 or (value.device_id, value.ha_registry_id, value.model, value.firmware)
                 != (p.device_id, p.ha_registry_id, p.model, p.firmware)
@@ -686,6 +689,16 @@ class PhysicalSessions:
         if self.state_allowed is not None and not self.state_allowed(device_id, state):
             raise SessionError("manual state in excluded native CT range")
         async with self.manual_handover(device_id):
+            # For an absolute ON target the Yeelight write already observes the
+            # current state. Validate it in place; keep a fresh separate readback.
+            checked = getattr(adapter.state_port, "write_checked", None)
+            if state.power and adapter.profile.transport in ("yeelight_tcp", "chroma_v2") and callable(checked):
+                def validate(value):
+                    adapter.validate_observation(value)
+                    return self.state_allowed is None or self.state_allowed(device_id, state)
+                if await checked(adapter.profile, state, validate) is not True:
+                    return "unconfirmed"
+                return "confirmed" if await adapter.observe() == state else "unconfirmed"
             await adapter.observe()
             return await self._confirmed_write(adapter, state)
 

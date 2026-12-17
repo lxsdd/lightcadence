@@ -373,6 +373,11 @@ class MixedStatePort:
     async def write(self, profile, state):
         return await self.port(profile).write(profile, state)
 
+    async def write_checked(self, profile, state, validate):
+        if profile.transport not in ("yeelight_tcp", "chroma_v2") or self.yeelight is None:
+            raise ValueError("checked transaction requires a Yeelight binding")
+        return await self.yeelight.write_checked(profile, state, validate)
+
 
 def compose_mixed_candidate(yeelight, tuya, *, enabled=False, journal=None, timeout=2., factory=_factory,
                             ha_profiles=(),ha_authority=None):

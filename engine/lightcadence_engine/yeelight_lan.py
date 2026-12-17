@@ -454,10 +454,18 @@ class YeelightLanStatePort:
             return True
 
     async def write(self, profile, state):
+        return await self.write_checked(profile, state, None)
+
+    async def write_checked(self, profile, state, validate):
         # Reject unsupported/quantized manual targets without touching the device.
         params = _state_parameters(state, profile)
         async with self._transaction(profile,3) as conn:
             current = await conn.state(profile)
+            if validate is not None:
+                observed = Observation(profile.device_id, profile.ha_registry_id, profile.model,
+                                       profile.firmware, profile.snapshot_mode(current), current)
+                if validate(observed) is not True:
+                    return False
             if current == state:
                 return True
             if not state.power and not current.power:

@@ -455,6 +455,13 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.properties[2], "16711680")
             self.assertFalse(peer.dps["20"])
             self.assertNotEqual(peer.dps, original)
+            before=(len(self.commands),len(self.probes),self.connections)
+            result=await runtime.command({"op":"manual_set","device_id":"tcp-test",
+                "request_id":"mixed-manual","state":{"power":True,"rgb":[0,0,255],"brightness_pct":40}})
+            self.assertEqual(result["manual_result"],"confirmed")
+            self.assertEqual([m for m,_ in self.commands[before[0]:]],["get_prop","set_scene","get_prop"])
+            self.assertEqual((len(self.probes)-before[1],self.connections-before[2]),(2,2))
+            self.assertFalse(peer.dps["20"])
         finally:
             await runtime.close()
 
@@ -836,6 +843,82 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(LanStateError):
             await self.port.read(self.profile)
         self.assertTrue(all(m == "get_prop" for m, _ in self.commands))
+
+    async def test_checked_absolute_native_manual_path_and_no_replay(self):
+        # Native TCP and Color4 Chroma use the same validated LAN state port.
+        # All peers are loopback fixtures, never an actual lamp.
+        for color4 in (False, True):
+            with self.subTest(color4=color4):
+                binding = self.color4_binding() if color4 else self.dual_binding()
+                device = binding.profile.device_id
+                self.properties = ["off", "60", "", "3", "0", "0"] if color4 else ["off", "60", "3000", "2", "0", "0"]
+                runtime = compose_lan_candidate([binding], enabled=True, timeout=.5)
+                try:
+                    def counts():
+                        return len(self.commands), len(self.probes), self.connections
+                    def trace(before, expected, transactions):
+                        self.assertEqual([m for m,_ in self.commands[before[0]:]], expected)
+                        self.assertEqual((len(self.probes)-before[1], self.connections-before[2]),
+                                         (transactions, transactions))
+                    async def set_target(request, target):
+                        return await runtime.command({"op":"manual_set", "device_id":device,
+                            "request_id":request,"state":{"power":True, **target}})
+                    rgb = {"rgb":[0,0,255],"brightness_pct":40}
+                    white = {"kelvin":3500,"brightness_pct":35}
+                    for rid,target,expected in (("rgb",rgb,["on","40","255","1"]),
+                                                ("ct",white,["on","35","3500","2"])):
+                        before=counts()
+                        self.assertEqual((await set_target(rid,target))["manual_result"],"confirmed")
+                        trace(before,["get_prop","set_scene","get_prop"],2)
+                        self.assertEqual(self.properties[:4],expected)
+                        before=counts()
+                        self.assertEqual((await set_target(rid,target))["manual_result"],"confirmed")
+                        self.assertEqual(counts(),before)
+                    before=counts()
+                    self.assertEqual((await set_target("identical",white))["manual_result"],"confirmed")
+                    trace(before,["get_prop","get_prop"],2)
+                    # An ACK alone must not confirm an unapplied native change.
+                    self.apply=False
+                    before=counts()
+                    self.assertEqual((await set_target("not-applied",rgb))["manual_result"],"unconfirmed")
+                    trace(before,["get_prop","set_scene","get_prop"],2)
+                    before=counts()
+                    self.assertEqual((await set_target("not-applied",rgb))["manual_result"],"unconfirmed")
+                    self.assertEqual(counts(),before)
+                    self.apply=True
+                    # An external native writer is not disturbed.
+                    self.properties[4]="1"
+                    before=counts()
+                    with self.assertRaises(LanStateError):
+                        await set_target("flow-active",rgb)
+                    trace(before,["get_prop"],1)
+                    self.properties[4]="0"
+                    before=counts()
+                    self.assertEqual((await set_target("flow-active",rgb))["manual_result"],"unconfirmed")
+                    self.assertEqual(counts(),before)
+                    # A different discovery identity cannot open a TCP socket.
+                    self.lan_id="0xdead"
+                    before=counts()
+                    with self.assertRaises(LanStateError):
+                        await set_target("wrong-id",rgb)
+                    self.assertEqual((len(self.commands)-before[0],len(self.probes)-before[1],
+                                      self.connections-before[2]),(0,1,0))
+                    self.lan_id="0x1234"
+                    # Relative controls retain the original independent state
+                    # capture; native white and power are not replaced with RGB.
+                    before=counts()
+                    result=await runtime.command({"op":"manual_brightness","device_id":device,
+                                                  "request_id":"dim","brightness_pct":27})
+                    self.assertEqual(result["manual_result"],"confirmed")
+                    trace(before,["get_prop","get_prop","set_scene","get_prop"],3)
+                    self.assertEqual(self.properties[:4],["on","27","3500","2"])
+                    self.assertIsNone(runtime.manager.owner(device))
+                    self.assertFalse(runtime.physical._reserved)
+                    self.assertEqual(self.chroma_messages,[])
+                finally:
+                    self.apply=True
+                    self.lan_id="0x1234"
+                    await runtime.close()
 
     async def test_write_ack_is_not_readback_and_no_retry(self):
         target = _decode("on", 80, 255)

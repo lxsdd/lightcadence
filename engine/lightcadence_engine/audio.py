@@ -46,7 +46,7 @@ class Analyzer:
         self.dj = dj
         self.previous_bands = None
         self.dj_flux = tuple(deque(maxlen=32) for _ in range(3))
-        self.bass_history = deque(maxlen=12)
+        self.last_dj_bass_onset = None
         self.np = np
         self.window = np.hanning(FRAME_SAMPLES)
         frequencies = np.fft.rfftfreq(FRAME_SAMPLES, 1 / SAMPLE_RATE)
@@ -75,22 +75,26 @@ class Analyzer:
         if self.dj:
             # DJ input often has a steady bass bed and quieter kick, mids and
             # treble. Use separate measured band envelopes, not a BPM clock.
-            # Bass stays the anchor when present: off-beat hats must not
-            # manufacture additional kick pulses. On bass-poor material,
-            # measured positive mid/high transients can establish a beat.
+            # Recent measured bass onsets anchor the beat; off-beat hats
+            # must not manufacture additional kick pulses. When no bass
+            # onset has been observed recently, measured mid/high rises
+            # can establish a beat even over a steady low-frequency bed.
             previous = self.previous_bands
             rises = tuple(max(0., v - old) for v, old in zip(bands, previous)) if previous else (0.,)*3
             thresholds = tuple(max(floor, 3 * median(history)) if history else floor
-                               for floor, history in zip((.008, .012, .012), self.dj_flux))
+                               for floor, history in zip((.006, .012, .012), self.dj_flux))
             strong = tuple(previous is not None and d > t and d > .10 * old
                            for d, t, old in zip(rises, thresholds, previous or (0.,)*3))
-            bass_present = max(bands[0], median(self.bass_history) if self.bass_history else 0.) > .018
-            onset = strong[0] if bass_present else strong[1] or strong[2]
-            beat = bool(previous is not None and rms > .012 and onset and
+            # Favor a recent measured bass rise, not a steady bass bed.
+            # An observed low-band rise may count even when the absolute
+            # bass energy is small. A steady bed alone does not veto mids.
+            if strong[0] and rms > .008:self.last_dj_bass_onset = at
+            recent_bass = self.last_dj_bass_onset is not None and at-self.last_dj_bass_onset < 1.35
+            onset = strong[0] or (not recent_bass and (strong[1] or strong[2]))
+            beat = bool(previous is not None and rms > .008 and onset and
                         (self.last_beat is None or at - self.last_beat >= .25))
             for history, rise in zip(self.dj_flux, rises):
                 history.append(rise)
-            self.bass_history.append(bands[0])
             self.previous_bands = bands
         if beat:
             if self.last_beat is not None:

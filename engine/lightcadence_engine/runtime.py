@@ -282,6 +282,9 @@ class PreviewRuntime:
                 result["comparison"]["variant"] = comparison["variant"]
         elif session.phase is Phase.RUNNING and not isinstance(session.effect,GroupStaticEffect) and session.effect.kind is not EffectKind.MIXED_STATIC:
             result["mix"] = self.manager.mix_state(session.id)
+        auto=self.manager.dj_auto_state(session.id)
+        if auto is not None:
+            result["auto_dj"]={**auto,"source_live":self.audio.is_live(session.effect.audio_source)}
         timeline = self.manager.timeline_state(session.id)
         if timeline is not None:
             if session.effect.auto_end:
@@ -499,6 +502,11 @@ class PreviewRuntime:
                 self.scene_launches.finish(body, session, origin)
             self.tick()
             return self.state()
+        if isinstance(body, dict) and body.get("op") == "dj_intensity":
+            fields(body,("op","session_id","revision","brightness"))
+            self.manager.dj_intensity(identity(body["session_id"]),body["revision"],body["brightness"],
+                lambda effect,devices: effect.validate_targets(devices))
+            self.tick();return self.state()
         if isinstance(body, dict) and body.get("op") == "dj_beat_color":
             fields(body,("op","session_id","revision","color"))
             self.manager.dj_beat_color(identity(body["session_id"]),body["revision"],body["color"],
@@ -633,6 +641,20 @@ class PhysicalRuntime(PreviewRuntime):
         for adapter in self.physical._adapters.values():
             adapter.state_allowed = self.state_allowed
 
+    def dj_blocked_devices(self, session):
+        output=self.physical.output
+        return [d for d in session.devices if self.physical._adapters[d].terminal_failure()
+                or output._terminal_owners.get(d)==session.id or d in output._release_failed]
+
+    def fence_dj_outputs(self, session):
+        # Terminal transport fences follow owner identity, not frame generation.
+        # Updating healthy participants must never retry/reacquire failed ones.
+        blocked=self.dj_blocked_devices(session)
+        for d in blocked:
+            self.physical.output._fence_terminal(d,session.id,self.physical.output.devices[d])
+        if session.devices and len(blocked)==len(session.devices):
+            raise ValueError("no healthy DJ output; stop and restore first")
+
     def validate_white_goals(self, effect, devices):
         goals = effect.white_goals(devices)
         if goals and self.library.fault:
@@ -722,6 +744,11 @@ class PhysicalRuntime(PreviewRuntime):
         for row in result["sessions"]:
             row["dj_members_editable"]=(row["id"] not in self.scene_launches.origins and
                 self.physical.dj_editable(self.manager.snapshot(row["id"])))
+            if row["phase"] == Phase.STOPPING:
+                row["stop_progress"] = self.physical.output.stop_progress(row["id"],row["devices"])
+            if row["phase"]==Phase.RUNNING and row["effect"]["kind"] in (EffectKind.AUDIO_BEAT,EffectKind.AUDIO_SPECTRUM):
+                row["dj_blocked_devices"]=self.dj_blocked_devices(self.manager.snapshot(row["id"]))
+
         # Last manual receipt per device, available in the existing read-only
         # snapshot. This is historical native readback, not a new device probe.
         result["manual_receipts"] = {}
@@ -1318,16 +1345,26 @@ class PhysicalRuntime(PreviewRuntime):
                                      validate,kelvin=kelvin)
             self.tick()
             return self.state()
+        if isinstance(body, dict) and body.get("op") == "dj_intensity":
+            fields(body,("op","session_id","revision","brightness"))
+            sid=identity(body["session_id"])
+            if sid in self.physical.trial_rates or sid in self._ending:
+                raise ValueError("fixed trial or ending session")
+            session=self.manager.snapshot(sid);self.validate_primary_devices(session.devices)
+            def validate(effect,devices):
+                effect.validate_targets(devices);self.require_effect_compatibility(effect,devices)
+                self.fence_dj_outputs(session)
+            self.manager.dj_intensity(sid,body["revision"],body["brightness"],validate)
+            self.tick();return self.state()
         if isinstance(body, dict) and body.get("op") == "dj_beat_color":
             fields(body,("op","session_id","revision","color"))
             sid=identity(body["session_id"])
             if sid in self.physical.trial_rates or sid in self._ending:
                 raise ValueError("fixed trial or ending session")
             session=self.manager.snapshot(sid);self.validate_primary_devices(session.devices)
-            if any(self.physical._adapters[d].terminal_failure() for d in session.devices):
-                raise ValueError("uncertain output; stop and restore first")
             def validate(effect,devices):
                 effect.validate_targets(devices);self.require_effect_compatibility(effect,devices)
+                self.fence_dj_outputs(session)
             self.manager.dj_beat_color(sid,body["revision"],body["color"],validate)
             self.tick();return self.state()
         if isinstance(body, dict) and body.get("op") == "dj_spectrum_control":
@@ -1337,10 +1374,9 @@ class PhysicalRuntime(PreviewRuntime):
                 raise ValueError("fixed trial or ending session")
             session=self.manager.snapshot(sid)
             self.validate_primary_devices(session.devices)
-            if any(self.physical._adapters[d].terminal_failure() for d in session.devices):
-                raise ValueError("uncertain output; stop and restore first")
             def validate(effect,devices):
                 effect.validate_targets(devices);self.require_effect_compatibility(effect,devices)
+                self.fence_dj_outputs(session)
             self.manager.dj_spectrum_control(sid,body["revision"],body["palette"],body["tuning"],validate)
             self.tick();return self.state()
         if isinstance(body, dict) and body.get("op") == "mix_control":
@@ -1371,7 +1407,7 @@ class PhysicalRuntime(PreviewRuntime):
             self.library_command(body)
             return self.state()
         fields(body, ("op",), ("request_id", "zone_id", "devices", "effect", "positions",
-                               "session_id", "revision", "device_id", "stop_policy", "state", "record_id", "decision", "trial_fps", "brightness_pct", "require_unleased", "recheck_only"))
+                               "session_id", "revision", "device_id", "stop_policy", "state", "record_id", "decision", "trial_fps", "brightness_pct", "require_unleased", "recheck_only", "retry_devices", "confirm_restore_retry"))
         op = body["op"]
         manual_result = None
         manual_observation = None
@@ -1395,11 +1431,18 @@ class PhysicalRuntime(PreviewRuntime):
             await self.physical.detach(identity(body["session_id"]), body["revision"],
                                        identity(body["device_id"]))
         elif op == "stop":
-            fields(body, ("op", "session_id", "revision"))
+            fields(body, ("op", "session_id", "revision"), ("retry_devices", "confirm_restore_retry"))
             sid = identity(body["session_id"])
-            if sid in self._ending:
+            retry=()
+            if "retry_devices" in body or "confirm_restore_retry" in body:
+                if (body.get("confirm_restore_retry") is not True
+                        or not isinstance(body.get("retry_devices"),list) or not body["retry_devices"]):
+                    raise ValueError("explicit isolated restore retry confirmation required")
+                retry=tuple(identity(d) for d in body["retry_devices"])
+            if sid in self._ending and retry:
                 raise ValueError("automatic stop in progress")
-            await self.physical.stop(sid, body["revision"])
+            await self.physical.stop(sid, body["revision"], response_timeout=2.,
+                                     retry_devices=retry)
         elif op == "recover":
             fields(body, ("op", "device_id", "record_id", "decision"))
             manual_result = await self.physical.recover(identity(body["device_id"]),

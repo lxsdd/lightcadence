@@ -649,13 +649,15 @@ async def ha_service_authority_regression(hass,registry,entry_id):
                 await engine.output.drain()
                 assert len(calls)==before+3
                 stopped=await engine.stop(second.id,second.revision)
-                assert stopped.phase is Phase.STOPPING
-                assert engine.manager.owner(device_id)==second.id and device_id in journal.records
+                # The failed frame left the original 100/255 HA-reported
+                # brightness unchanged; rechecking it does not issue any apply.
+                assert stopped.phase is Phase.STOPPED
+                assert engine.manager.owner(device_id) is None and not journal.records
                 assert len(calls)==before+3
             finally:
                 await engine.close()
             records=RecoveryJournal.read_records(Path(directory)/"recovery-v1.json")
-            assert device_id in records
+            assert device_id not in records
         print("HA_RUNTIME_DIMMER_SHARED_ENGINE_SESSION=PASS")
         # Repeat through the real loopback HTTP/WebSocket boundary with
         # the original PhysicalRuntime and an explicit, separate HA channel.

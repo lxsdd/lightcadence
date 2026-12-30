@@ -31,6 +31,9 @@ class RecordingAdapter:
         self.stops.append(intent)
         return self.confirm
 
+    async def verify_stop(self,intent):
+        return self.confirm
+
 
 class OutputTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -284,7 +287,7 @@ class OutputTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.b.stops), 1)
         self.assertEqual(self.manager.owner("a"), other.id)
 
-    async def test_stop_fences_queued_frames_and_retries_unconfirmed_restore(self):
+    async def test_stop_fences_queued_frames_and_rechecks_unconfirmed_restore(self):
         s = self.start("show", ["a", "b"])
         self.a.release.clear()
         self.a.confirm = False
@@ -305,7 +308,7 @@ class OutputTests(unittest.IsolatedAsyncioTestCase):
         self.a.confirm = True
         result = await self.output.stop(s.id, pending.revision)
         self.assertEqual(result.phase, Phase.STOPPED)
-        self.assertEqual(len(self.a.stops), 2)
+        self.assertEqual(len(self.a.stops), 1)
         self.assertEqual(len(self.b.stops), 1)
         self.assertIsNone(self.manager.owner("a"))
 

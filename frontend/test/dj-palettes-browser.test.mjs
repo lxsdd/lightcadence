@@ -30,12 +30,19 @@ async function open(viewport){
     if(p.recheck_only){if(f.readError)throw Error('read unavailable');return {...structuredClone(state),manual_recheck:{request_id:p.request_id,device_id:p.device_id,matches:false,observation:{device_id:p.device_id,state:{power:true,kelvin:2700,target:{red:1,green:1,blue:1,brightness:.64}}}}};}
     f.writes++;state.manual_receipts={a:{request_id:p.request_id,op:p.op,outcome:'unconfirmed'}};return {...structuredClone(state),manual_result:'unconfirmed'};
    }
-   if(p.op==='start'){state.sessions=[{id:'music',zone_id:p.zone_id,phase:'running',revision:1,generation:1,devices:p.devices,effect:{...p.effect,...p.effect.dj_visual},mix:{master:1,groups:[{gain:1,muted:false,solo:false}]}}];}
-   else if(p.op==='dj_spectrum_control'){assertRevision(p);state.sessions[0].revision++;Object.assign(state.sessions[0].effect,p.tuning,{spectrum_palette:p.palette});}
+   if(p.op==='start'){state.sessions=[{id:'music',zone_id:p.zone_id,phase:'running',revision:1,generation:1,devices:p.devices,effect:{...p.effect,...p.effect.dj_visual},mix:{master:1,groups:[{gain:1,muted:false,solo:false}]}}];autoState();}
+   else if(p.op==='dj_spectrum_control'){assertRevision(p);state.sessions[0].revision++;Object.assign(state.sessions[0].effect,p.tuning,{spectrum_palette:p.palette});autoState();}
    else if(p.op==='mix_control'){assertRevision(p);state.sessions[0].revision++;state.sessions[0].mix.master=p.value;}
    else if(p.op==='stop'){assertRevision(p);state.sessions[0].phase='stopped';state.sessions[0].revision++;}
    return structuredClone(state);
   }};
+  function autoState(){
+   const row=state.sessions[0],seconds=row.effect.variation_seconds;
+   if(!seconds){delete row.auto_dj;return;}
+   row.auto_dj={rendered:true,source_live:true,phase_index:2,phase_count:9,palette:"golden_groove",focus:"mid",motion:"scanner",
+       previous_palette:"neon_rave",previous_motion:"spectrum",transition_progress:1,seconds_to_next:Math.min(37,seconds),
+       next_palette:"midnight_galaxy",next_focus:"high",next_motion:"beat_glow",interval_seconds:seconds};
+  }
   function assertRevision(p){if(p.revision!==state.sessions[0].revision||p.instance_id!==state.instance_id)throw Error('stale fixture');}
  });
  const main=page.locator('lightcadence-ha-panel');
@@ -56,10 +63,51 @@ try{
    await live.getByRole('button',{name:'Musiklicht stoppen',exact:true}).waitFor();
    const p=await page.evaluate(()=>window.praxis.calls[0]);
    assert.equal(p.effect.spectrum_palette,name);assert.equal(p.effect.kind,'audio_spectrum');assert.equal(p.stop_policy,'restore');assert.deepEqual(p.devices,['a']);
-   await live.getByLabel('Auto-DJ-Fokuswechsel').selectOption('60');
+   await live.getByLabel('Auto-DJ-Modus und Wechselintervall').selectOption('60');
    await page.waitForFunction(()=>window.praxis.state.sessions[0].effect.variation_seconds===60);
+   const phase=live.getByRole('region',{name:'Auto-DJ Engine-Phase'});
+   await phase.getByText('Auto-DJ · Phase 2/9',{exact:true}).waitFor();
+   await phase.getByText(/Nächster Wechsel in 37 s/).waitFor();
+   assert.equal(await live.getByLabel('Gespeicherter manueller DJ-Farbstil').isDisabled(),true);
+   assert.equal(await live.getByLabel('Gespeicherter manueller DJ-Farbstil').inputValue(),name);
+   assert.equal(await live.getByLabel('DJ-Lichtbewegung').isDisabled(),true);
+   if(name==="neon_rave"&&process.env.R32_SCREENSHOT_DIR)await page.screenshot({path:process.env.R32_SCREENSHOT_DIR+"/R32-Mobile-Auto-DJ.png",fullPage:true});
+   // No browser-generated countdown: a static fixture value remains exact.
+   await page.waitForTimeout(1100);
+   await phase.getByText(/Nächster Wechsel in 37 s/).waitFor();
+   await page.evaluate(()=>window.praxis.state.sessions[0].auto_dj.seconds_to_next=22);
+   await phase.getByText(/Nächster Wechsel in 22 s/).waitFor();
+   await live.getByLabel('Auto-DJ-Modus und Wechselintervall').selectOption('0');
+   await phase.waitFor({state:'detached'});
+   assert.equal(await live.getByLabel('Aktiver DJ-Farbstil').inputValue(),name);
+   assert.equal(await live.getByLabel('Aktiver DJ-Farbstil').isEnabled(),true);
+   assert.equal(await live.getByLabel('DJ-Lichtbewegung').isEnabled(),true);
    await live.getByLabel('Aktiver DJ-Farbstil').selectOption('classic');
    await page.waitForFunction(()=>window.praxis.state.sessions[0].effect.spectrum_palette===null);
+   assert.equal(await page.evaluate(()=>window.praxis.calls.filter(p=>p.op==='start').length),1);
+   await live.getByRole('button',{name:'Musiklicht stoppen',exact:true}).click();
+   await live.waitFor({state:'detached'});assert.deepEqual(errors,[]);
+  }finally{await page.close();}
+ });
+ await test('explicit Auto-DJ prestart mode does not write or start until user presses start',async()=>{
+  const {page,main,nav,errors}=await open({width:1280,height:850});
+  try{
+   await nav.getByRole('button',{name:'Musik',exact:true}).click();
+   const direct=main.getByRole('region',{name:'DJ-Leuchten direkt auswählen'});
+   await direct.getByLabel('DJ: Couchtisch Fixture',{exact:true}).check();
+   await direct.getByLabel('DJ-Farbstil').selectOption('midnight_galaxy');
+   await direct.getByLabel('Auto-DJ-Modus und Wechselintervall').selectOption('30');
+   assert.equal(await direct.getByLabel('DJ-Farbstil').isDisabled(),true);
+   assert.deepEqual(await page.evaluate(()=>window.praxis.calls),[]);
+   await direct.getByRole('button',{name:'Farbshow starten',exact:true}).click();
+   const live=main.getByRole('region',{name:'Laufende Musikshows'});
+   await live.getByRole('region',{name:'Auto-DJ Engine-Phase'}).getByText(/Nächster Wechsel in 30 s/).waitFor();
+   if(process.env.R32_SCREENSHOT_DIR)await page.screenshot({path:process.env.R32_SCREENSHOT_DIR+"/R32-Desktop-Auto-DJ.png",fullPage:true});
+   const start=await page.evaluate(()=>window.praxis.calls[0]);
+   assert.equal(start.effect.dj_visual.variation_seconds,30);assert.equal(start.effect.spectrum_palette,'midnight_galaxy');
+   await live.getByLabel('Auto-DJ-Modus und Wechselintervall').selectOption('15');
+   await live.getByRole('region',{name:'Auto-DJ Engine-Phase'}).getByText(/Nächster Wechsel in 15 s/).waitFor();
+   assert.equal(await page.evaluate(()=>window.praxis.state.sessions[0].id),'music');
    assert.equal(await page.evaluate(()=>window.praxis.calls.filter(p=>p.op==='start').length),1);
    await live.getByRole('button',{name:'Musiklicht stoppen',exact:true}).click();
    await live.waitFor({state:'detached'});assert.deepEqual(errors,[]);

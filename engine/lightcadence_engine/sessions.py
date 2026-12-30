@@ -5,7 +5,7 @@ loop. A future transport adapter must serialize per-device output and
 revalidate intents immediately before I/O. This core cannot lock external
 LAN clients, observe physical light output, or restore actual hardware.
 """
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, replace, fields
 from enum import StrEnum
 from math import isfinite
 import re
@@ -13,7 +13,7 @@ from time import monotonic
 from uuid import uuid4
 from typing import Callable, Mapping
 
-from .effects import Effect, EffectKind, LightTarget, GroupStaticEffect
+from .effects import Effect, EffectKind, LightTarget, GroupStaticEffect, SpectrumPaletteEffect, DJ_AUTO_CYCLE, dj_auto_phase
 from .audio import AudioSignal
 
 
@@ -150,6 +150,8 @@ class _Session:
     scene_variants: tuple[dict[str, LightTarget], dict[str, LightTarget]] | None = None
     scene_variant: str = "A"
     compact_bands: int = 0
+    dj_auto_anchor: float | None = None  # independent live Auto-DJ clock; never changes original session start
+    dj_auto_rendered_at: float | None = None
 
     def snapshot(self) -> SessionSnapshot:
         return SessionSnapshot(
@@ -280,6 +282,8 @@ class SessionManager:
             timeline_start.validate(effect, now)
         session = _Session(str(uuid4()), zone_id, effect, coordinates, originals,
                            stop_policy, now, compact_bands=compact)
+        if isinstance(effect,SpectrumPaletteEffect) and effect.variation_seconds:
+            session.dj_auto_anchor=now
         if timeline_start is not None:
             session.timeline_anchor = timeline_start.anchor
             session.clock_locked = True
@@ -469,6 +473,26 @@ class SessionManager:
             session.latest.pop(device,None)
         return session.snapshot()
 
+    def dj_intensity(self, session_id, revision, brightness, validate):
+        """Absolute live DJ ceiling, not the relative legacy mixer value.
+
+        Preserve timing, source, effect settings, leases and originals. Reset
+        only the legacy relative master so the shown ceiling is unambiguous.
+        """
+        session=self._revision(session_id,revision)
+        if (session.phase is not Phase.RUNNING or session.comparison is not None
+                or session.effect.kind not in (EffectKind.AUDIO_BEAT,EffectKind.AUDIO_SPECTRUM)):
+            raise SessionError("session is not a running DJ effect")
+        if type(brightness) not in (int,float) or not isfinite(brightness) or not 0<=brightness<=1:
+            raise SessionError("invalid DJ brightness")
+        effect=replace(session.effect,brightness=float(brightness))
+        validate(effect,tuple(session.positions))
+        if effect==session.effect and session.master_gain==1:return session.snapshot()
+        session.effect=effect;session.master_gain=1.
+        session.revision+=1;session.generation+=1
+        for device in session.positions:self.discard_latest(device);session.latest.pop(device,None)
+        return session.snapshot()
+
     def dj_beat_color(self, session_id, revision, color, validate):
         """Change a live beat accent colour without lease or timing mutation."""
         session=self._revision(session_id,revision)
@@ -486,15 +510,45 @@ class SessionManager:
         return session.snapshot()
 
     def dj_spectrum_control(self, session_id, revision, palette, tuning, validate):
-        """Change only a running, explicitly customized DJ spectrum. Same lease."""
-        from .effects import SpectrumPaletteEffect, decode_dj_visual
+        """Customize a running simple spectrum, including a plain scene spectrum.
+
+        An explicit live command can promote the plain in-memory Effect only;
+        persisted scenes and presets remain unchanged.
+        """
+        from .effects import decode_dj_visual
         session=self._revision(session_id,revision)
         if (session.phase is not Phase.RUNNING or session.comparison is not None or
-                not isinstance(session.effect,SpectrumPaletteEffect)):
+                session.effect.kind is not EffectKind.AUDIO_SPECTRUM or
+                type(session.effect) not in (Effect,SpectrumPaletteEffect)):
             raise SessionError("session is not a running customizable DJ spectrum")
-        effect=replace(session.effect,spectrum_palette=palette,**decode_dj_visual(tuning))
+        values=decode_dj_visual(tuning)
+        if isinstance(session.effect,SpectrumPaletteEffect):
+            effect=replace(session.effect,spectrum_palette=palette,**values)
+        else:
+            common={f.name:getattr(session.effect,f.name) for f in fields(Effect)}
+            effect=SpectrumPaletteEffect(**common,spectrum_palette=palette,**values)
         validate(effect,tuple(session.positions))
         if effect==session.effect:return session.snapshot()
+        previous_interval=(session.effect.variation_seconds if isinstance(session.effect,SpectrumPaletteEffect) else 0)
+        if effect.variation_seconds!=previous_interval:
+            # Enabling starts a clean Auto-DJ clock. A live interval edit
+            # preserves the exact active phase and crossfade progress, and
+            # rescales only the remaining dwell. Other live tuning leaves
+            # the clock untouched. Manual session timing is never reset.
+            if effect.variation_seconds:
+                now=self._clock()
+                if not isfinite(now):raise SessionError("invalid Auto-DJ clock")
+                now=max(now,session.last_target_time if session.last_target_time is not None else now)
+                if previous_interval and session.dj_auto_anchor is not None:
+                    elapsed=max(0.,now-session.dj_auto_anchor)
+                    phase=int(elapsed//previous_interval);local=elapsed%previous_interval
+                    # Every valid interval >=15 s uses the same 3 s fade.
+                    if local>3.:
+                        local=3.+(local-3.)*(effect.variation_seconds-3.)/(previous_interval-3.)
+                    session.dj_auto_anchor=now-(phase*effect.variation_seconds+local)
+                else:session.dj_auto_anchor=now
+            else:session.dj_auto_anchor=None
+            session.dj_auto_rendered_at=None
         session.effect=effect
         session.revision+=1;session.generation+=1
         for device in session.positions:
@@ -580,6 +634,26 @@ class SessionManager:
             session.latest.pop(device, None)
         return session.snapshot()
 
+    def dj_auto_state(self,session_id):
+        """Actual last-rendered engine phase, no optimistic browser clock."""
+        s=self._get(session_id);e=s.effect;anchor=s.dj_auto_anchor
+        if (s.phase is not Phase.RUNNING or anchor is None or
+            not isinstance(e,SpectrumPaletteEffect) or not e.variation_seconds or s.comparison is not None):
+            return None
+        now=self._clock()
+        if not isfinite(now):return None
+        rendered=s.dj_auto_rendered_at is not None and s.dj_auto_rendered_at>=anchor
+        observed=s.dj_auto_rendered_at if rendered else max(now,anchor)
+        selection=dj_auto_phase(max(0.,observed-anchor),e.variation_seconds,e.spectrum_palette,e.motion_style)
+        remaining=max(0.,anchor+(selection.phase+1)*e.variation_seconds-max(now,observed))
+        next_style=DJ_AUTO_CYCLE[(selection.phase+1)%len(DJ_AUTO_CYCLE)]
+        return {"rendered":rendered,"phase_index":selection.phase%len(DJ_AUTO_CYCLE)+1,"phase_count":len(DJ_AUTO_CYCLE),
+                "palette":selection.current.palette,"focus":selection.current.focus,"motion":selection.current.motion,
+                "previous_palette":selection.previous.palette,"previous_motion":selection.previous.motion,
+                "transition_progress":selection.blend,"seconds_to_next":remaining,
+                "next_palette":next_style.palette,"next_focus":next_style.focus,"next_motion":next_style.motion,
+                "interval_seconds":e.variation_seconds}
+
     def render(self, session_id: str, target_time: float | None = None) -> int:
         session = self._get(session_id)
         if session.phase is not Phase.RUNNING:
@@ -592,6 +666,9 @@ class SessionManager:
         session.sequence += 1
         timeline = session.effect.kind is EffectKind.TIMELINE
         elapsed = self._timeline_elapsed(session, at) if timeline else at - session.started_at
+        automatic=(isinstance(session.effect,SpectrumPaletteEffect) and session.effect.variation_seconds and
+                   session.dj_auto_anchor is not None)
+        auto_elapsed=max(0.,at-session.dj_auto_anchor) if automatic else None
         audio = (session.frozen_audio if timeline and session.timeline_paused else
                  self.audio_provider(session.effect.audio_source, at)
                  if self.audio_provider is not None and session.effect.audio_source is not None else None)
@@ -602,11 +679,10 @@ class SessionManager:
             if session.comparison is not None:
                 target = session.comparison[device]
             else:
-                if session.compact_bands:
-                    target = session.effect.render(elapsed, position, audio, device, gains,
-                                                   compact_bands=session.compact_bands)
-                else:
-                    target = session.effect.render(elapsed, position, audio, device, gains)
+                options={}
+                if session.compact_bands:options["compact_bands"]=session.compact_bands
+                if automatic:options["auto_elapsed"]=auto_elapsed
+                target = session.effect.render(elapsed, position, audio, device, gains,**options)
                 target = replace(target, brightness=target.brightness * session.master_gain)
                 if self.target_correction is not None:
                     target = self.target_correction(device, target)
@@ -614,6 +690,7 @@ class SessionManager:
             session.latest[device] = frame.sequence
             self.discard_latest(device)
             self._mailboxes[device] = frame
+        if automatic and session.comparison is None:session.dj_auto_rendered_at=at
         return len(session.positions)
 
     def peek_latest(self, device_id: str) -> Frame | None:

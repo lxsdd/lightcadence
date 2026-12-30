@@ -145,6 +145,7 @@ class ProfiledChroma:
         self._off_original = None
         self._off_attempted = False
         self._off_confirmed = False
+        self._stop_basis = None
         if transport_factory is None:
             if profile.transport != "chroma_v2":
                 raise ValueError("explicit transport composition required")
@@ -205,6 +206,7 @@ class ProfiledChroma:
         self.transport.close()
         self._off_original = None
         self._off_attempted = self._off_confirmed = False
+        self._stop_basis = None
 
     async def maintain(self):
         if self._off_original is None:
@@ -228,23 +230,54 @@ class ProfiledChroma:
             raise SessionError("power-only lease cannot emit color frames")
         return await self.transport.send_frame(frame)
 
+    async def _checked_restore(self, intent, expected, *, require_checked=False):
+        checked=getattr(self.state_port,"write_checked",None)
+        if callable(checked):
+            def validate(value):
+                return self.validate_observation(value) == expected
+            if await checked(self.profile,intent.state,validate) is not True:
+                return False
+        elif require_checked:
+            # Injected authorities with no conditional transaction cannot
+            # support deliberate re-try after uncertain native completion.
+            return False
+        elif await self.state_port.write(self.profile,intent.state) is not True:
+            return False
+        return await self.verify_stop(intent)
+
+    async def verify_stop(self,intent):
+        """Fresh independent complete readback only; never issue a restore."""
+        if intent.device_id != self.profile.device_id:
+            return False
+        return await self.observe() == intent.state
+
     async def apply_stop(self, intent):
         if intent.device_id != self.profile.device_id:
             return False
-        # Never issue a restore over a still-active Chroma socket. Verify
-        # identity before writing and require an independent matching readback.
         self.transport.close()
         if self.state_allowed is not None and not self.state_allowed(intent.device_id, intent.state):
             return False
         current = await self.observe()
         if current == intent.state:
-            # The fresh, identity-bound full observation already confirms
-            # the intent. No write acknowledgement or redundant verification
-            # is required when no state-changing command is sent.
             return True
-        if await self.state_port.write(self.profile, intent.state) is not True:
+        # Keep the actual pre-write basis across an uncertain response. An
+        # ordinary follow-up Stop is read-only; only explicit isolated retry
+        # may perform a conditional transaction against this exact basis.
+        self._stop_basis=(intent.session_id,intent.state,current)
+        return await self._checked_restore(intent,current)
+
+    async def retry_stop(self,intent):
+        if (intent.device_id != self.profile.device_id or self._stop_basis is None
+                or self._stop_basis[:2] != (intent.session_id,intent.state)
+                or self.state_allowed is not None and not self.state_allowed(intent.device_id,intent.state)):
             return False
-        return await self.observe() == intent.state
+        current=await self.observe()
+        if current == intent.state:
+            return True
+        if current != self._stop_basis[2]:
+            # Another client may have changed the lamp. Do not overwrite it.
+            return False
+        return await self._checked_restore(intent,current,require_checked=True)
 
     def terminal_failure(self):
         if self._off_original is not None:
@@ -899,6 +932,7 @@ class PhysicalSessions:
         """Called after command admission and rendering have stopped."""
         try:
             await self.output.drain()
+            await self.output.drain_stops()
         finally:
             try:
                 for adapter in self._adapters.values():
@@ -924,12 +958,13 @@ class PhysicalSessions:
         self._finish_trial(session)
         return session
 
-    async def stop(self, session_id, revision):
+    async def stop(self, session_id, revision, *, response_timeout=None, retry_devices=()):
         if session_id in self.trial_rates:
             current = self.manager.snapshot(session_id)
             if (current.phase is Phase.RUNNING and type(revision) is int
                     and current.revision == revision):
                 self.note_trial_stop(session_id, self.output.clock(), "manual")
-        session = await self.output.stop(session_id, revision)
+        session = await self.output.stop(session_id, revision,response_timeout=response_timeout,
+                                         retry_devices=retry_devices)
         self._finish_trial(session)
         return session

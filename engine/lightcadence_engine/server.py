@@ -87,7 +87,8 @@ def create_app(token, runtime=None, *, maintenance_authority_token=None, mainten
         for source in hub.snapshot():
             signal=hub.signal(source["id"],hub.clock())
             row={k:source.get(k) for k in ("id","name","status","sequence","age_seconds",
-                "rms","bands","response_bands","bpm","beat_count")}
+                "rms","bands","response_bands","meter_peak_bands","meter_peak_rms",
+                "meter_peak_response_bands","bpm","beat_count")}
             row["observed_pulse"]=signal.beat_pulse if source["status"]=="live" else 0.
             rows.append(row)
         return web.json_response({"schema_version":1,"instance_id":runtime.instance_id,
@@ -98,7 +99,7 @@ def create_app(token, runtime=None, *, maintenance_authority_token=None, mainten
             return error("invalid_content_type", 415)
         try:
             payload = await request.json()
-            if candidate or (isinstance(payload, dict) and payload.get("op") in ("library_save", "library_delete", "library_import", "timeline_control", "mix_control", "dj_spectrum_control", "dj_beat_color", "scene_start", "scene_draft_prepare", "scene_draft_create", "scene_draft_review", "scene_draft_publish", "effect_template_review")):
+            if candidate or (isinstance(payload, dict) and payload.get("op") in ("library_save", "library_delete", "library_import", "timeline_control", "mix_control", "dj_spectrum_control", "dj_beat_color", "dj_intensity", "scene_start", "scene_draft_prepare", "scene_draft_create", "scene_draft_review", "scene_draft_publish", "effect_template_review")):
                 if not isinstance(payload, dict) or payload.get("instance_id") != runtime.instance_id:
                     return error("stale_instance", 409)
                 payload = {k: v for k, v in payload.items() if k != "instance_id"}

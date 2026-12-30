@@ -26,13 +26,16 @@ type Light = {setup?:DeviceSetup;id: string; entity_id: string; name: string; ar
 type Enrollment = {id:string;entity_id:string|null;name:string|null;status:string;shared_ha_device:boolean;observation?:Light["observation"]|null};
 type Catalog = {native_simulation?:boolean;simulation_only?:boolean;private_reference?:boolean;schema_version: 1; entries: string[]; lights: Light[]; physical_output_enabled: boolean; enrollment?:Enrollment[]; spatial_lights?:Light[]};
 type MixState={master:number;groups:{gain:number;muted:boolean;solo:boolean}[]};
-type Session = {dj_members_editable?:boolean;generation?:number;comparison?:{reference:string|null;variant?:"A"|"B";targets:Record<string,RGB>};scene_origin?:{scene_id:string;scene_revision:number;scene_name:string};mix?:MixState;timeline?:{beat?:number;duration_beats?:number;markers?:{name:string;time:number;seconds:number}[];duration:number;playhead:number;ended:boolean;loop:boolean;paused?:boolean;auto_end?:boolean;ending?:boolean;clock_locked?:boolean};id: string; zone_id: string; phase: string; revision: number; devices: string[]; effect: {kind: string; spectrum_palette?:DJPalette|null; response_gain?:number;base_light?:number;beat_emphasis?:number;variation_seconds?:number;motion_style?:DJTuning["motion_style"];motion_period?:number;custom_colors?:number[][]|null; color?:number[];brightness?:number;neutral_devices?:string[];kelvin?:number|null;audio_source?:string;tracks?:{name:string}[];layers?:{effect:{kind:string}}[]}};
+type DJAutoStatus={rendered:boolean;source_live:boolean;phase_index:number;phase_count:number;palette:DJPalette;focus:string;motion:string;previous_palette:DJPalette|null;previous_motion:string;transition_progress:number;seconds_to_next:number;next_palette:DJPalette;next_focus:string;next_motion:string;interval_seconds:number};
+type Session = {auto_dj?:DJAutoStatus;dj_members_editable?:boolean;dj_blocked_devices?:string[];stop_progress?:{in_progress:boolean;device_status:Record<string,string>;pending_devices:string[];confirmed_devices:string[]};generation?:number;comparison?:{reference:string|null;variant?:"A"|"B";targets:Record<string,RGB>};scene_origin?:{scene_id:string;scene_revision:number;scene_name:string};mix?:MixState;timeline?:{beat?:number;duration_beats?:number;markers?:{name:string;time:number;seconds:number}[];duration:number;playhead:number;ended:boolean;loop:boolean;paused?:boolean;auto_end?:boolean;ending?:boolean;clock_locked?:boolean};id: string; zone_id: string; phase: string; revision: number; devices: string[]; effect: {kind: string; spectrum_palette?:DJPalette|null; response_gain?:number;base_light?:number;beat_emphasis?:number;variation_seconds?:number;motion_style?:DJTuning["motion_style"];motion_period?:number;custom_colors?:number[][]|null; color?:number[];brightness?:number;neutral_devices?:string[];kelvin?:number|null;audio_source?:string;tracks?:{name:string}[];layers?:{effect:{kind:string}}[]}};
 type LiveTarget = {color:number[];brightness:number;kelvin?:number};
 type RGB = {red: number; green: number; blue: number; brightness: number; kelvin?:number;power_off?:boolean};
 type Recovery = {device_id:string; record_id:string; original:{power:boolean;target:RGB;kelvin?:number}; policy:string; binding_matches:boolean};
 type AudioSource = {id:string;name:string;status:"waiting"|"live"|"lost";rms?:number|null;bands:number[]|null;response_bands?:number[]|null;bpm:number|null;beat_count:number;kind?:string;clock_mapping?:string;read_to_engine_seconds?:number|null;transport_jitter_seconds?:number|null};
 const DJ_PALETTES={classic:"Klassisches Spektrum",neon_rave:"Neon Rave · Violett / Cyan / Pink",golden_groove:"Golden Groove · Rot / Amber / Violett",midnight_galaxy:"Midnight Galaxy · Blau / Türkis / Gold",custom:"Eigene Bass-/Mitten-/Höhenfarben"} as const;
 type DJPalette=keyof typeof DJ_PALETTES;
+type DJLiveKey=keyof DJTuning|"palette"|"color"|"brightness";
+type DJLiveEdit={entry:string;instance:string;session:string;source?:string;kind:string;initialRevision:number;revision:number;values:Map<DJLiveKey,unknown>;queued:Set<DJLiveKey>;flight:boolean;stopRequested:boolean};
 type DJTuning={response_gain:number;base_light:number;beat_emphasis:number;variation_seconds:number;motion_style?:"spectrum"|"scanner"|"beat_glow";motion_period?:number;custom_colors?:number[][]};
 const DJ_CUSTOM_DEFAULT=[[.48,0,1],[0,.86,1],[1,0,.30]];
 function knownDJColors(value:unknown):value is number[][]{return Array.isArray(value)&&value.length===3&&value.every(c=>Array.isArray(c)&&c.length===3&&c.every(v=>typeof v==="number"&&Number.isFinite(v)&&v>=0&&v<=1)&&c.some(v=>v>0));}
@@ -80,7 +83,7 @@ type Manual = {instance_id: string; op: "manual_set"; request_id: string; device
 type ManualTarget=Extract<Manual,{op:"manual_set"|"manual_brightness"}>;
 type TimelineControl={op:"timeline_control";instance_id:string;session_id:string;revision:number;action:"pause"|"resume"|"seek";position?:number};
 type MixControl={op:"mix_control";instance_id:string;session_id:string;revision:number;action:"master"|"gain"|"mute"|"solo";value:number|boolean;index?:number};
-type Command = {op:"dj_members";instance_id:string;request_id:string;session_id:string;revision:number;audio_source:string;devices:string[];action:"add"|"remove";expected_bindings?:Record<string,string>} | {op:"trial_review"|"trial_saved_read";instance_id:string;session_id:string} | {op:"trial_history";instance_id:string} | {op:"trial_save";instance_id:string;session_id:string;rating:string;note:string;visual_restore:boolean} | {op:"trial_prepare";instance_id:string;template:string;request_id:string;devices:string[]} | {op:"admission_review";instance_id:string;devices:string[]} | {op:"maintenance_hold";instance_id:string;device_id:string} | {op:"maintenance_cancel_unused";instance_id:string;device_id:string;record_id:string;no_restart_attempted:true} | SceneDraftCommand | SceneReviewCommand | EffectTemplateCommand | {op:"calibration_scene_switch";instance_id:string;session_id:string;revision:number;variant:"A"|"B"} | CalibrationCommand | {op:"live_static";instance_id:string;session_id:string;revision:number;color:number[];brightness:number;kelvin?:number} | {op:"dj_beat_color";instance_id:string;session_id:string;revision:number;color:number[]} | {op:"dj_spectrum_control";instance_id:string;session_id:string;revision:number;palette:Exclude<DJPalette,"classic">|null;tuning:DJTuning} | MixControl | TimelineControl | LibraryCommand | Start | SceneStart | Manual | {op:"recover";instance_id:string;device_id:string;record_id:string;decision:"keep"|"restore"} | {instance_id?: string; op: "stop" | "detach"; session_id: string; revision: number; device_id?: string};
+type Command = {op:"dj_members";instance_id:string;request_id:string;session_id:string;revision:number;audio_source:string;devices:string[];action:"add"|"remove";expected_bindings?:Record<string,string>} | {op:"trial_review"|"trial_saved_read";instance_id:string;session_id:string} | {op:"trial_history";instance_id:string} | {op:"trial_save";instance_id:string;session_id:string;rating:string;note:string;visual_restore:boolean} | {op:"trial_prepare";instance_id:string;template:string;request_id:string;devices:string[]} | {op:"admission_review";instance_id:string;devices:string[]} | {op:"maintenance_hold";instance_id:string;device_id:string} | {op:"maintenance_cancel_unused";instance_id:string;device_id:string;record_id:string;no_restart_attempted:true} | SceneDraftCommand | SceneReviewCommand | EffectTemplateCommand | {op:"calibration_scene_switch";instance_id:string;session_id:string;revision:number;variant:"A"|"B"} | CalibrationCommand | {op:"live_static";instance_id:string;session_id:string;revision:number;color:number[];brightness:number;kelvin?:number} | {op:"dj_intensity";instance_id:string;session_id:string;revision:number;brightness:number} | {op:"dj_beat_color";instance_id:string;session_id:string;revision:number;color:number[]} | {op:"dj_spectrum_control";instance_id:string;session_id:string;revision:number;palette:Exclude<DJPalette,"classic">|null;tuning:DJTuning} | MixControl | TimelineControl | LibraryCommand | Start | SceneStart | Manual | {op:"recover";instance_id:string;device_id:string;record_id:string;decision:"keep"|"restore"} | {instance_id?: string; op: "stop" | "detach"; session_id: string; revision: number; device_id?: string};
 function requestId() {return Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");}
 
 const descriptions: Record<string, string> = {rainbow:"Rainbow", scanner:"Knight Rider / Scanner", pulse:"Pulse",audio_spectrum:"Audio spectrum",audio_beat:"Beat accents",static:"Static colour",white:"Static white (Kelvin)",layered:"Layered scene",timeline:"Timeline Studio"};
@@ -157,6 +160,8 @@ class LightCadencePanel extends LitElement {
   declare djBeatColor:number[];
   declare musicDirectChoice?:{source:string;instance:string;entry:string;rows:{id:string;binding:string}[]};
   private uncertainMusicRequest?:string;
+  private djLiveEdit?:DJLiveEdit;
+  private djLiveMessage="";
   private homeSearch="";
   private showHomeMode(mode:"rooms"|"scenes"){
     if(this.homeMode!==mode&&this.view==="home"){this.cancelManualStream();this.cancelLiveStream();}
@@ -483,6 +488,7 @@ class LightCadencePanel extends LitElement {
     if((s.simulation_only===true)!==(this.catalog?.simulation_only===true)||s.schema_version!==1 || s.output_mode!==(this.catalog?.native_simulation?"simulation":physical?"physical_candidate":"preview") || s.physical_output_enabled!==physical || (this.candidateMode && (s.hardware_qualified!==false || !Array.isArray(s.enrolled_devices)))) throw new Error("incompatible engine API");
     if(this.snapshot && this.snapshot.instance_id!==s.instance_id) {if(this.chosen.length)this.selectionIssue=this.ui("Lichtsteuerung neu gestartet. Teilnehmer erneut bestätigen.","Engine restarted. Confirm selected lamps again.");const music=this.musicQuickPending(),scene=this.pendingStart?.op==="scene_start"&&this.pendingStart.request_id===this.quickRequest?this.pendingStart:undefined;if(music){this.uncertainMusicRequest=music.request_id;this.musicQuickDiscard=false;}else if(scene){this.uncertainSceneRequest=scene.request_id;}else if(this.pendingStart?.op!=="calibration_start"&&(!this.groupRequest||this.pendingStart?.request_id!==this.groupRequest))this.pendingStart=undefined;this.calibrationDiscard=false;this.quickDiscard=false;if(!scene){this.quickRequest=undefined;this.quickScene=undefined;this.quickRefusal=undefined;this.uncertainSceneRequest=undefined;}this.manualDiscard=false;this.nativeInspection=undefined;this.nativeFence=undefined;this.quotaReview=undefined;this.quotaMessage="";this.maintenanceCancelId=undefined;this.studioPrepared=undefined;this.studioReview=undefined;this.studioResult=undefined;this.studioHistory=undefined;}
     this.snapshot=s;
+    this.reconcileDJEdit(s);
     this.recoverMusicSelection(s);
     this.rememberDirectMusicMembership(s);
     this.lastStateRefresh=performance.now();this.lastStateAt=this.receiptTime();
@@ -707,6 +713,7 @@ class LightCadencePanel extends LitElement {
       case "calibration_project":case "scene_review":case "effect_template_review":return "Berechnung abgeschlossen. Keine Lichtbefehle gesendet.";
       case "maintenance_hold":return "Wartung reserviert. Kein Neustart ausgelöst.";
       case "maintenance_cancel_unused":return "Ungenutzte Reservierung aufgehoben. Kein Neustart nachgewiesen.";
+      case "dj_intensity":case "dj_beat_color":case "dj_spectrum_control":return "Live-Einstellung von der Engine übernommen (keine optische Bestätigung).";
       case "dj_members":return "Teilnehmerliste aktualisiert. Die laufende Musikshow wurde nicht neu gestartet (keine optische Bestätigung).";
       case "detach":return "Freigabe der Leuchte angefordert. Prüfe die Wiedergabeübersicht.";
       default:return state.physical_output_enabled?"Anfrage beantwortet. Keine optische Bestätigung.":"Vorschauanfrage bestätigt.";
@@ -766,6 +773,7 @@ class LightCadencePanel extends LitElement {
       if(manual&&state.instance_id!==payload.instance_id)throw new Error("manual response instance changed");
       if(this.primaryWorkspace&&payload.op==="calibration_start"&&state.instance_id!==payload.instance_id)throw new Error("comparison response instance changed");
       if(payload.op==="start"&&payload.request_id===this.groupRequest&&state.instance_id!==payload.instance_id)throw new Error("group response instance changed");
+      if((payload.op==="dj_intensity"||payload.op==="dj_beat_color"||payload.op==="dj_spectrum_control")&&state.instance_id!==payload.instance_id)throw new Error("DJ settings response instance changed");
       if(payload.op==="dj_members"&&state.instance_id!==payload.instance_id)throw new Error("DJ membership response instance changed");
       if(music&&state.instance_id!==payload.instance_id)throw new Error("music response instance changed");
       if(scene&&state.instance_id!==payload.instance_id)throw new Error("scene response instance changed");
@@ -1340,7 +1348,7 @@ class LightCadencePanel extends LitElement {
     const entry=this.entry,sourceId=s.effect.audio_source;
     if(!entry||!sourceId||s.dj_members_editable!==true)return nothing;
     const owned=s.devices,free=this.directMusicLamps();
-    const ready=this.online&&!this.busy&&!this.pendingStart&&s.phase==="running";
+    const ready=this.online&&!this.busy&&!this.pendingStart&&!this.djLiveEdit?.flight&&s.phase==="running";
     const addReady=ready&&source?.status==="live"&&this.directMusicReady(sourceId,instance,entry);
     const groups=new Map<string,{name:string;owned:string[];free:Light[]}>();
     const group=(l:Light|undefined)=>{const a=l?.area_id??"",v=groups.get(a)??{name:l?.area_name??"Ohne Raum",owned:[],free:[]};groups.set(a,v);return v;};
@@ -1349,16 +1357,15 @@ class LightCadencePanel extends LitElement {
     for(const l of free)group(l).free.push(l);
     const add=(rows:Light[])=>this.djMemberAction(instance,entry,s,sourceId,"add",rows.map(l=>l.id),rows.map(l=>this.directMusicBinding(l)));
     const remove=(ids:string[])=>this.djMemberAction(instance,entry,s,sourceId,"remove",ids,[]);
-    return html`<section class="music-quickstart" aria-label=${"Teilnehmer: "+s.zone_id}>
-      <h4>Leuchten live ändern</h4><p><strong>${owned.length} aktiv:</strong> ${owned.map(id=>this.name(id)).join(", ")}</p>
-      <p>Hinzufügen übernimmt nur freie Farbleuchten in dieselbe Show. Entfernen stellt den vorherigen Zustand wieder her und gibt die Leuchte frei. Musiklicht stoppen stellt alle noch aktiven Leuchten wieder her.</p>
-      ${free.length?html`<button ?disabled=${!addReady} @click=${()=>add(free)}>Alle freien Farbleuchten hinzufügen</button>`:nothing}<button ?disabled=${!ready} @click=${()=>this.send({op:"stop",session_id:s.id,revision:s.revision})}>Alle abwählen und wiederherstellen</button>
-      ${[...groups.values()].map(g=>html`<div class="group-actions"><strong>${g.name}</strong>
+    return html`<section class="music-quickstart dj-participants" aria-label=${"Teilnehmer: "+s.zone_id}>
+      <h4>Leuchten und Räume · ${owned.length} Teilnehmer</h4>
+      <div class="group-actions">${free.length?html`<button ?disabled=${!addReady} @click=${()=>add(free)}>Alle freien Farbleuchten hinzufügen</button>`:nothing}</div>
+      ${[...groups.values()].map(g=>html`<section class="dj-room"><div class="group-actions"><strong>${g.name} · ${g.owned.length}/${g.owned.length+g.free.length}</strong>
         ${g.free.length?html`<button ?disabled=${!addReady} @click=${()=>add(g.free)}>Raum hinzufügen (${g.free.length})</button>`:nothing}
-        ${g.owned.length?html`<button ?disabled=${!ready||g.owned.length>=owned.length} @click=${()=>remove(g.owned)}>Raum entfernen · wiederherstellen</button>`:nothing}
-        ${g.owned.map(id=>html`<button aria-label=${"DJ lösen: "+this.name(id)} ?disabled=${!ready||owned.length<=1} @click=${()=>remove([id])}>✓ ${this.name(id)} · entfernen · wiederherstellen</button>`)}
-        ${g.free.map(l=>html`<button aria-label=${"DJ hinzufügen: "+l.name} ?disabled=${!addReady} @click=${()=>add([l])}>＋ ${l.name}</button>`)}</div>`)}
-      ${owned.length===1?html`<small>Letzte Leuchte: Musiklicht stoppen stellt den ursprünglichen Zustand wieder her.</small>`:nothing}
+        ${g.owned.length?html`<button ?disabled=${!ready||g.owned.length>=owned.length} @click=${()=>remove(g.owned)}>Raum entfernen</button>`:nothing}</div>
+        <details><summary>Einzelne Leuchten</summary><div class="music-direct-lamps">${g.owned.map(id=>html`<button aria-label=${"DJ lösen: "+this.name(id)} ?disabled=${!ready||owned.length<=1} @click=${()=>remove([id])}>✓ ${this.name(id)}</button>`)}
+        ${g.free.map(l=>html`<button aria-label=${"DJ hinzufügen: "+l.name} ?disabled=${!addReady} @click=${()=>add([l])}>＋ ${l.name}</button>`)}</div></details></section>`)}
+      <small>Entfernen stellt den vorherigen Zustand wieder her. Letzte Leuchte: Musiklicht stoppen.</small>
       </section>`;
   }
   private renderDirectMusicStarts(source:AudioSource){
@@ -1386,9 +1393,10 @@ class LightCadencePanel extends LitElement {
       <label class="music-level">Maximale Helligkeit <input aria-label="Musikshow Helligkeit" type="range" min="1" max="100" step="1" .value=${String(this.musicIntensity)} ?disabled=${!ready} @input=${(e:Event)=>{const v=(e.target as HTMLInputElement).valueAsNumber;if(ready&&this.directMusicReady(id,instance,entry)&&Number.isInteger(v)&&v>=1&&v<=100)this.musicIntensity=v;}}><output>${this.musicIntensity}%</output></label>
       <label>Farbe der Beat-Akzente <input aria-label="Beat-Akzentfarbe" type="color" .value=${this.layerHex(this.djBeatColor)} ?disabled=${!ready}
         @change=${(e:Event)=>{const hex=(e.target as HTMLInputElement).value;if(this.directMusicReady(id,instance,entry)&&/^#[0-9a-f]{6}$/i.test(hex)){const c=this.fromHex(hex);if(this.validDJBeatColor(c))this.djBeatColor=c;}}}></label>
-      <label>Farbstil der Farbshow <select aria-label="DJ-Farbstil" .value=${this.djPalette} ?disabled=${!ready}
-        @change=${(e:Event)=>{const value=(e.target as HTMLSelectElement).value;if(this.directMusicReady(id,instance,entry)&&knownDJPalette(value))this.djPalette=value;}}>${Object.entries(DJ_PALETTES).map(([key,title])=>html`<option value=${key} .selected=${key===this.djPalette}>${title}</option>`)}</select></label>
-      ${this.renderDJTuning(this.djTuning,!ready,(key,value)=>{if(this.directMusicReady(id,instance,entry)){const values={...this.djTuning,[key]:value} as DJTuning;if(knownDJTuning(values))this.djTuning=values;}},this.djPalette)}
+      ${this.renderAutoDJControl(this.djTuning,!ready,value=>{if(this.directMusicReady(id,instance,entry)){const values={...this.djTuning,variation_seconds:value};if(knownDJTuning(values))this.djTuning=values;}})}
+      <label>${this.djTuning.variation_seconds?"Farbstil für manuelle Farbshow":"Farbstil der Farbshow"} <select aria-label="DJ-Farbstil" .value=${this.djPalette} ?disabled=${!ready||!!this.djTuning.variation_seconds}
+        @change=${(e:Event)=>{const value=(e.target as HTMLSelectElement).value;if(this.directMusicReady(id,instance,entry)&&!this.djTuning.variation_seconds&&knownDJPalette(value))this.djPalette=value;}}>${Object.entries(DJ_PALETTES).map(([key,title])=>html`<option value=${key} .selected=${key===this.djPalette}>${title}</option>`)}</select></label>
+      <details><summary>Farbshow fein einstellen</summary>${this.renderDJTuning(this.djTuning,!ready,(key,value)=>{if(this.directMusicReady(id,instance,entry)){const values={...this.djTuning,[key]:value} as DJTuning;if(knownDJTuning(values))this.djTuning=values;}},this.djPalette)}</details>
       <small>Farbstil und Reaktion gelten für die Farbshow. Beat-Akzente bleiben unverändert.</small>
       <div class="group-actions"><button class="primary" ?disabled=${!!problem} @click=${()=>this.startDirectMusic(id,instance,entry,expected,"audio_beat")}>Beat-Akzente starten</button>
       <button ?disabled=${!!problem} @click=${()=>this.startDirectMusic(id,instance,entry,expected,"audio_spectrum")}>Farbshow starten</button></div>
@@ -1431,80 +1439,219 @@ class LightCadencePanel extends LitElement {
     if(s.status!=="live"||typeof s.rms!=="number"||!Number.isFinite(s.rms)||s.rms<0)return "—";
     return s.rms<.00001?"unter −100 dBFS":Math.round(20*Math.log10(s.rms))+" dBFS RMS";
   }
-  private renderDJTuning(tuning:DJTuning,locked:boolean,change:(key:keyof DJTuning,value:unknown)=>void,palette:DJPalette){
+  private renderAutoDJControl(tuning:DJTuning,locked:boolean,change:(value:number)=>void,session?:Session){
+    const choices=[0,15,30,60,90,120,180,300,600];
+    return html`<div class="dj-auto-controls"><label class="dj-variation">Auto-DJ · Farben, Frequenzen und Bewegung
+      <select aria-label="Auto-DJ-Modus und Wechselintervall" .value=${live(String(tuning.variation_seconds))} ?disabled=${locked}
+        @change=${(e:Event)=>{const v=Number((e.target as HTMLSelectElement).value);if(!locked&&knownDJTuning({...tuning,variation_seconds:v}))change(v);}}>
+        ${[...choices,...(!choices.includes(tuning.variation_seconds)?[tuning.variation_seconds]:[])].map(v=>html`<option value=${v} .selected=${v===tuning.variation_seconds}>${v===0?"Aus · Manuell":"Ein · Wechsel alle "+v+" s"}</option>`)}
+      </select></label><small>${tuning.variation_seconds?"Auto-DJ wechselt automatisch drei Farbstile, Bass/Mitten/Höhen und drei Bewegungen. Deine manuellen Einstellungen bleiben gespeichert.":"Manuell: Farbstil und Bewegung selbst wählen."}</small>
+      ${session?this.renderAutoDJStatus(session):nothing}</div>`;
+  }
+  private renderAutoDJStatus(s:Session){
+    if(s.phase!=="running"||!s.effect.variation_seconds)return nothing;
+    const auto=s.auto_dj,motions={spectrum:"Spektrum",scanner:"Lauflicht",beat_glow:"Beat-Glow"} as const,
+      focuses={bass:"Bass",mid:"Mitten",high:"Höhen",balanced:"Gleichmäßig"} as const;
+    const knownMotion=(v:unknown):v is keyof typeof motions=>typeof v==="string"&&Object.prototype.hasOwnProperty.call(motions,v);
+    const knownFocus=(v:unknown):v is keyof typeof focuses=>typeof v==="string"&&Object.prototype.hasOwnProperty.call(focuses,v);
+    if(!this.online||!auto||auto.interval_seconds!==s.effect.variation_seconds||!Number.isInteger(auto.phase_index)||!Number.isInteger(auto.phase_count)||auto.phase_index<1||auto.phase_index>auto.phase_count||
+       !knownDJPalette(auto.palette)||!knownMotion(auto.motion)||!knownFocus(auto.focus)||!knownDJPalette(auto.next_palette)||!knownMotion(auto.next_motion)||!knownFocus(auto.next_focus)||
+       typeof auto.seconds_to_next!=="number"||!Number.isFinite(auto.seconds_to_next)||auto.seconds_to_next<0||auto.seconds_to_next>auto.interval_seconds||
+       typeof auto.transition_progress!=="number"||!Number.isFinite(auto.transition_progress)||auto.transition_progress<0||auto.transition_progress>1||
+       typeof auto.rendered!=="boolean"||typeof auto.source_live!=="boolean")return html`<p role="status">Auto-DJ · bestätigten Engine-Status abwarten.</p>`;
+    if(!auto.rendered)return html`<p role="status">Auto-DJ · Berechnung der ersten Phase läuft.</p>`;
+    const previous=knownDJPalette(auto.previous_palette)?DJ_PALETTES[auto.previous_palette]:"Klassisches Spektrum";
+    return html`<section class="dj-auto-status" aria-label="Auto-DJ Engine-Phase"><strong>Auto-DJ · Phase ${auto.phase_index}/${auto.phase_count}</strong>
+      <p>${DJ_PALETTES[auto.palette]} · ${focuses[auto.focus]} · ${motions[auto.motion]}</p>
+      ${auto.transition_progress<1?html`<small>Sanfter Übergang von ${previous}${knownMotion(auto.previous_motion)?" · "+motions[auto.previous_motion]:""}</small>`:nothing}
+      <p>Nächster Wechsel in ${Math.ceil(auto.seconds_to_next)} s · ${DJ_PALETTES[auto.next_palette]} · ${focuses[auto.next_focus]} · ${motions[auto.next_motion]}</p>
+      <small>${auto.source_live?"Engine-Lichtziel; keine optische Messung.":"Musiksignal fehlt · Ersatzlicht; Zeitplan läuft weiter."}</small>
+    </section>`;
+  }
+  private renderDJTuning(tuning:DJTuning,locked:boolean,change:(key:keyof DJTuning,value:unknown,commit?:boolean)=>void,palette:DJPalette,stage=false,readColors?:()=>number[][]){
     const specs=[{key:"response_gain",label:"Reaktionsstärke",min:1,max:4,step:.1,format:(v:number)=>v.toFixed(1)+"×"},
       {key:"base_light",label:"Grundlicht",min:0,max:.25,step:.01,format:(v:number)=>Math.round(v*100)+"%"},
       {key:"beat_emphasis",label:"Beat-Akzent",min:0,max:.65,step:.05,format:(v:number)=>Math.round(v*100)+"%"}] as const;
-    return html`<div class="dj-tuning" aria-label="Farbshow einstellen">${specs.map(r=>html`<label class="music-level">${r.label} <input aria-label=${r.label} type="range" min=${r.min} max=${r.max} step=${r.step} .value=${String(tuning[r.key])} ?disabled=${locked} @input=${(e:Event)=>this.previewRange(e,r.format)} @change=${(e:Event)=>change(r.key,(e.target as HTMLInputElement).valueAsNumber)}><output .value=${r.format(tuning[r.key])}></output></label>`)}<label>Auto-DJ-Fokuswechsel <select aria-label="Auto-DJ-Fokuswechsel" .value=${String(tuning.variation_seconds)} ?disabled=${locked} @change=${(e:Event)=>change("variation_seconds",Number((e.target as HTMLSelectElement).value))}>${[0,15,30,60,90,120,180,300,600,...(![0,15,30,60,90,120,180,300,600].includes(tuning.variation_seconds)?[tuning.variation_seconds]:[])].map(v=>html`<option value=${v} .selected=${v===tuning.variation_seconds}>${v===0?"Aus":v+" Sekunden"}</option>`)}</select></label><small>Wechselt sanft zwischen Vollspektrum, Bass, Mitten, Höhen, Lauflicht und Beat-Glow. Keine künstlichen Beats.</small><label>Lichtbewegung <select aria-label="DJ-Lichtbewegung" .value=${tuning.motion_style??"spectrum"} ?disabled=${locked} @change=${(e:Event)=>change("motion_style",(e.target as HTMLSelectElement).value)}><option value="spectrum">Spektrum</option><option value="scanner">Knight Rider / Lauflicht</option><option value="beat_glow">Beat-Glow</option></select></label><label>Tempo des Lauflichts <input aria-label="Lauflichtdauer" type="range" min="1.5" max="12" step=".5" .value=${String(tuning.motion_period??4)} ?disabled=${locked} @input=${(e:Event)=>this.previewRange(e,v=>v.toFixed(1)+" s")} @change=${(e:Event)=>change("motion_period",(e.target as HTMLInputElement).valueAsNumber)}><output .value=${(tuning.motion_period??4)+" s"}></output></label>${palette==="custom"?html`<div class="group-actions">${["Bass","Mitten","Höhen"].map((name,i)=>html`<label>${name} <input aria-label=${name+"farbe"} type="color" .value=${this.layerHex((tuning.custom_colors??DJ_CUSTOM_DEFAULT)[i])} ?disabled=${locked} @change=${(e:Event)=>{const hex=(e.target as HTMLInputElement).value;if(!/^#[0-9a-f]{6}$/i.test(hex))return;const colors=(tuning.custom_colors??DJ_CUSTOM_DEFAULT).map(c=>[...c]);colors[i]=this.fromHex(hex);if(knownDJColors(colors))change("custom_colors",colors);}}></label>`)}</div>`:nothing}</div>`;
+    return html`<div class="dj-tuning" aria-label="Farbshow einstellen">${specs.map(r=>html`<label class=${"music-level dj-"+r.key}>${r.label} <input aria-label=${r.label} type="range" min=${r.min} max=${r.max} step=${r.step} .value=${stage?live(String(tuning[r.key])):String(tuning[r.key])} ?disabled=${locked} @input=${(e:Event)=>{this.previewRange(e,r.format);if(stage)change(r.key,(e.target as HTMLInputElement).valueAsNumber,false);}} @change=${(e:Event)=>change(r.key,(e.target as HTMLInputElement).valueAsNumber,true)}><output .value=${r.format(tuning[r.key])}></output></label>`)}<small class="dj-advanced-hint">Beat-Akzent hebt erkannte Impulse zusätzlich an.</small><label class="dj-motion">${tuning.variation_seconds?"Manuelle Lichtbewegung (gespeichert)":"Lichtbewegung"} <select aria-label="DJ-Lichtbewegung" .value=${live(tuning.motion_style??"spectrum")} ?disabled=${locked||!!tuning.variation_seconds} @change=${(e:Event)=>{if(!locked&&!tuning.variation_seconds)change("motion_style",(e.target as HTMLSelectElement).value);}}><option value="spectrum">Spektrum</option><option value="scanner">Knight Rider / Lauflicht</option><option value="beat_glow">Beat-Glow</option></select></label><label class="music-level dj-period">Tempo des Lauflichts <input aria-label="Lauflichtdauer" type="range" min="1.5" max="12" step=".5" .value=${stage?live(String(tuning.motion_period??4)):String(tuning.motion_period??4)} ?disabled=${locked} @input=${(e:Event)=>{this.previewRange(e,v=>v.toFixed(1)+" s");if(stage)change("motion_period",(e.target as HTMLInputElement).valueAsNumber,false);}} @change=${(e:Event)=>change("motion_period",(e.target as HTMLInputElement).valueAsNumber,true)}><output .value=${(tuning.motion_period??4)+" s"}></output></label>${palette==="custom"&&!tuning.variation_seconds?html`<div class="group-actions dj-custom-colors">${["Bass","Mitten","Höhen"].map((name,i)=>html`<label>${name} <input aria-label=${name+"farbe"} type="color" .value=${live(this.layerHex((tuning.custom_colors??DJ_CUSTOM_DEFAULT)[i]))} ?disabled=${locked} @change=${(e:Event)=>{const hex=(e.target as HTMLInputElement).value;if(!/^#[0-9a-f]{6}$/i.test(hex))return;const colors=(readColors?.()??tuning.custom_colors??DJ_CUSTOM_DEFAULT).map(c=>[...c]);colors[i]=this.fromHex(hex);if(knownDJColors(colors))change("custom_colors",colors);}}></label>`)}</div>`:nothing}</div>`;
   }
   private validDJBeatColor(color:unknown):color is number[]{return Array.isArray(color)&&color.length===3&&color.every(v=>typeof v==="number"&&Number.isFinite(v)&&v>=0&&v<=1)&&color.some(v=>v>0);}
-  private djBeatColorAction(instance:string,session:Session,hex:string){
-    const state=this.snapshot,current=state?.sessions.find(row=>row.id===session.id);
-    if(this.view!=="audio"||!this.online||this.busy||state?.instance_id!==instance||!current||
-       current.revision!==session.revision||current.phase!=="running"||current.effect.kind!=="audio_beat"||!/^#[0-9a-f]{6}$/i.test(hex))return;
-    const color=this.fromHex(hex);if(!this.validDJBeatColor(color))return;
-    void this.send({op:"dj_beat_color",instance_id:instance,session_id:current.id,revision:current.revision,color});
+  private djTuningFrom(s:Session):DJTuning {
+    const e=s.effect;
+    return {response_gain:e.response_gain??1,base_light:e.base_light??0,beat_emphasis:e.beat_emphasis??0,variation_seconds:e.variation_seconds??0,
+      ...(e.motion_style!==undefined?{motion_style:e.motion_style}:{}),...(e.motion_period!==undefined?{motion_period:e.motion_period}:{}),...(e.custom_colors?{custom_colors:e.custom_colors}:{})};
   }
-  private djVisualAction(instance:string,session:Session,key:keyof DJTuning|"palette",value:unknown){
-    const state=this.snapshot,current=state?.sessions.find(row=>row.id===session.id);
-    if(this.view!=="audio"||!this.online||this.busy||state?.instance_id!==instance||!current||
-       current.revision!==session.revision||current.phase!=="running"||current.effect.kind!=="audio_spectrum")return;
-    const tuning={response_gain:current.effect.response_gain,base_light:current.effect.base_light,beat_emphasis:current.effect.beat_emphasis,variation_seconds:current.effect.variation_seconds,...(current.effect.motion_style!==undefined?{motion_style:current.effect.motion_style}:{}),...(current.effect.motion_period!==undefined?{motion_period:current.effect.motion_period}:{}),...(current.effect.custom_colors?{custom_colors:current.effect.custom_colors}:{})} as DJTuning;
-    if(!knownDJTuning(tuning))return;
-    const actual=current.effect.spectrum_palette??"classic";
-    if(!knownDJPalette(actual))return;
-    if(key==="palette"&&!knownDJPalette(value))return;
-    if(key!=="palette"&&!Object.prototype.hasOwnProperty.call(DJ_TUNING_RANGES,key)&&!["motion_style","motion_period","custom_colors"].includes(key))return;
-    const next=(key==="palette"?tuning:{...tuning,[key]:value}) as DJTuning;
-    if(key==="palette"&&value==="custom"&&!knownDJColors(next.custom_colors))next.custom_colors=DJ_CUSTOM_DEFAULT.map(c=>[...c]);
-    if(!knownDJTuning(next))return;
-    const palette=key==="palette"?value:actual;
-    if(!knownDJPalette(palette))return;
-    void this.send({op:"dj_spectrum_control",instance_id:instance,session_id:current.id,revision:current.revision,palette:palette==="classic"?null:palette,tuning:next});
+  private djConfirmed(s:Session,key:DJLiveKey):unknown {
+    switch(key){case "brightness":return (s.effect.brightness??1)*(s.mix?.master??1);case "color":return s.effect.color;case "palette":return s.effect.spectrum_palette??"classic";default:return this.djTuningFrom(s)[key];}
+  }
+  private djScope(d:DJLiveEdit,state=this.snapshot){
+    const current=state?.sessions.find(row=>row.id===d.session);
+    if(this.view!=="audio"||this.entry!==d.entry||state?.instance_id!==d.instance||!current||current.phase!=="running"||current.effect.kind!==d.kind||current.effect.audio_source!==d.source)return;
+    return current;
+  }
+  private clearDJDraft(message="") {this.djLiveEdit=undefined;this.djLiveMessage=message;this.requestUpdate();}
+  private reconcileDJEdit(state:Snapshot){
+    const d=this.djLiveEdit;if(!d)return;
+    const s=this.djScope(d,state);
+    if(!s||(!d.flight&&s.revision!==d.revision)||(d.flight&&s.revision!==d.revision&&s.revision!==d.revision+1))
+      this.clearDJDraft("Andere oder beendete Wiedergabe: lokale Änderungen verworfen.");
+  }
+  private djDisplayed(s:Session,key:DJLiveKey):unknown {
+    const d=this.djLiveEdit;
+    return d&&d.session===s.id&&this.djScope(d)&&d.values.has(key)?d.values.get(key):this.djConfirmed(s,key);
+  }
+  private djDisplayedTuning(s:Session):DJTuning {
+    const t=this.djTuningFrom(s),d=this.djLiveEdit;
+    if(d&&d.session===s.id&&this.djScope(d))for(const [k,v] of d.values){if(k!=="palette"&&k!=="color"&&k!=="brightness")Object.assign(t,{[k]:v});}
+    return t;
+  }
+  private djEditValueValid(s:Session,key:DJLiveKey,value:unknown){
+    if(key==="brightness")return typeof value==="number"&&Number.isFinite(value)&&value>=0&&value<=1;
+    if(key==="color")return s.effect.kind==="audio_beat"&&this.validDJBeatColor(value);
+    if(s.effect.kind!=="audio_spectrum")return false;
+    if(key==="palette")return !this.djDisplayedTuning(s).variation_seconds&&knownDJPalette(value);
+    if(["motion_style","custom_colors"].includes(key)&&this.djDisplayedTuning(s).variation_seconds)return false;
+    return (Object.prototype.hasOwnProperty.call(DJ_TUNING_RANGES,key)||["motion_style","motion_period","custom_colors"].includes(key))&&knownDJTuning({...this.djDisplayedTuning(s),[key]:value});
+  }
+  private stageDJEdit(instance:string,rendered:Session,key:DJLiveKey,value:unknown,commit=true){
+    const current=this.snapshot?.sessions.find(row=>row.id===rendered.id),entry=this.entry;
+    let d=this.djLiveEdit;
+    const same=!!d&&d.instance===instance&&d.entry===entry&&d.session===rendered.id&&d.kind===rendered.effect.kind&&d.source===rendered.effect.audio_source;
+    if(this.view!=="audio"||!entry||!this.online||this.snapshot?.instance_id!==instance||!current||current.phase!=="running"||!current.mix||current.effect.kind!==rendered.effect.kind||current.effect.audio_source!==rendered.effect.audio_source||
+       (current.dj_blocked_devices?.length??0)>=current.devices.length||(this.busy&&!(same&&d?.flight))||(d?.flight&&!same)||
+       (current.revision!==rendered.revision&&!(same&&d&&rendered.revision>=d.initialRevision&&rendered.revision<=d.revision&&(current.revision===d.revision||d.flight&&current.revision===d.revision+1)))){
+      const message="Einstellung nicht übernommen. Bitte aktuellen Wiedergabestatus prüfen.";
+      if(same&&d&&!d.flight)this.clearDJDraft(message);else{this.djLiveMessage=message;this.requestUpdate();}return;
+    }
+    if(!this.djEditValueValid(current,key,value)){
+      const message="Ungültige oder nicht unterstützte Einstellung.";
+      if(same&&d&&!d.flight)this.clearDJDraft(message);else{this.djLiveMessage=message;this.requestUpdate();}return;
+    }
+    if(!same||!d||(!d.flight&&d.revision!==current.revision)){
+      d={entry,instance,session:current.id,source:current.effect.audio_source,kind:current.effect.kind,initialRevision:current.revision,revision:current.revision,values:new Map(),queued:new Set(),flight:false,stopRequested:false};
+      this.djLiveEdit=d;
+    }
+    if(d.stopRequested)return;
+    d.values.set(key,structuredClone(value));if(commit)d.queued.add(key);
+    this.djLiveMessage=commit?"Wird übernommen …":"Änderung beim Loslassen übernehmen.";this.requestUpdate();
+    if(commit&&!d.flight)void this.flushDJEdits(d);
+  }
+  private sameDJValue(a:unknown,b:unknown){return JSON.stringify(a)===JSON.stringify(b);}
+  private async flushDJEdits(d:DJLiveEdit){
+    if(this.djLiveEdit!==d||d.flight)return;
+    d.flight=true;this.requestUpdate();
+    try{
+      while(this.djLiveEdit===d&&(d.queued.size||d.stopRequested)){
+        const s=this.djScope(d);
+        if(!s||s.revision!==d.revision||!this.online||this.busy){this.clearDJDraft("Wiedergabe geändert. Einstellungen nicht erneut gesendet.");return;}
+        if(d.stopRequested){this.clearDJDraft();await this.send({op:"stop",instance_id:d.instance,session_id:d.session,revision:s.revision});return;}
+        const common={instance_id:d.instance,session_id:d.session,revision:s.revision};
+        let payload:Command,checks:(ack:Session)=>boolean,sent=new Map<DJLiveKey,unknown>();
+        if(d.queued.has("brightness")){
+          const brightness=d.values.get("brightness") as number;sent.set("brightness",brightness);payload={op:"dj_intensity",...common,brightness};
+          checks=ack=>ack.effect.brightness===brightness&&ack.mix?.master===1;
+        }else if(d.queued.has("color")){
+          const color=d.values.get("color") as number[];sent.set("color",color);payload={op:"dj_beat_color",...common,color};checks=ack=>this.sameDJValue(ack.effect.color,color);
+        }else{
+          const tuning=this.djTuningFrom(s);let palette=s.effect.spectrum_palette??"classic";
+          for(const k of d.queued){const v=d.values.get(k);sent.set(k,v);if(k==="palette")palette=v as DJPalette;else Object.assign(tuning,{[k]:v});}
+          if(palette==="custom"&&!knownDJColors(tuning.custom_colors))tuning.custom_colors=DJ_CUSTOM_DEFAULT.map(c=>[...c]);
+          if(!knownDJTuning(tuning)||!knownDJPalette(palette)){this.clearDJDraft("Ungültige Farbshow-Einstellung; nicht gesendet.");return;}
+          payload={op:"dj_spectrum_control",...common,palette:palette==="classic"?null:palette,tuning};
+          checks=ack=>(ack.effect.spectrum_palette??"classic")===palette&&Object.entries(tuning).every(([k,v])=>this.sameDJValue(ack.effect[k as keyof Session["effect"]],v));
+        }
+        for(const k of sent.keys())d.queued.delete(k);
+        const reply=await this.send(payload);
+        if(this.djLiveEdit!==d)return;
+        const ack=reply?this.djScope(d,reply):undefined;
+        if(!ack||ack.revision<d.revision||ack.revision>d.revision+1||!checks(ack)){
+          const stop=d.stopRequested;
+          this.clearDJDraft("Live-Einstellung nicht bestätigt. Letzte bestätigte Werte angezeigt."+(stop?" Aktuellen Status für deinen Stopp prüfen …":""));
+          if(stop)await this.djStopAfterUnknownEdit(d);
+          return;
+        }
+        d.revision=ack.revision;
+        for(const [k,v] of sent)if(!d.queued.has(k)&&this.sameDJValue(d.values.get(k),v))d.values.delete(k);
+        this.djLiveMessage="Engine bestätigt · tatsächliches Licht nicht rückgemessen.";this.requestUpdate();
+      }
+    }finally{
+      if(this.djLiveEdit===d){d.flight=false;if(!d.values.size&&!d.queued.size)this.djLiveEdit=undefined;this.requestUpdate();}
+    }
+  }
+  private async djStopAfterUnknownEdit(d:DJLiveEdit){
+    // The user explicitly requested Stop while an edit was in flight. Never
+    // repeat that edit; fresh read-only state is required to send a distinct
+    // Stop safely with the current exact revision. Concurrent UI actions win.
+    const epoch=this.epoch,hass=this.hass;
+    if(!hass||this.busy||!this.online||this.entry!==d.entry||this.view!=="audio")return;
+    try{
+      const state=await this.waitForCommand(hass.callWS<Snapshot>({type:"lightcadence/state",entry_id:d.entry}));
+      const row=state.sessions.find(s=>s.id===d.session),latest=this.snapshot?.sessions.find(s=>s.id===d.session);
+      if(epoch!==this.epoch||this.busy||!this.online||this.view!=="audio"||this.entry!==d.entry||state.instance_id!==d.instance||!row||row.effect.audio_source!==d.source||row.effect.kind!==d.kind||row.revision<d.revision||latest&&row.revision<latest.revision)return;
+      this.accept(state);
+      if(row.phase!=="running"){this.djLiveMessage="Wiedergabe bereits beendet oder in Wiederherstellung.";this.requestUpdate();return;}
+      this.djLiveMessage="Stopp nach aktueller Statusprüfung angefordert.";this.requestUpdate();
+      await this.send({op:"stop",instance_id:d.instance,session_id:d.session,revision:row.revision});
+    }catch{if(epoch===this.epoch){this.djLiveMessage="Status nicht bestätigt. Stopp bitte erneut bewusst wählen.";this.requestUpdate();}}
+  }
+  private djBeatColorAction(instance:string,session:Session,hex:string,commit=true){
+    if(!/^#[0-9a-f]{6}$/i.test(hex))return;
+    this.stageDJEdit(instance,session,"color",this.fromHex(hex),commit);
+  }
+  private djVisualAction(instance:string,session:Session,key:keyof DJTuning|"palette",value:unknown,commit=true){
+    this.stageDJEdit(instance,session,key,value,commit);
   }
   private musicSessionAction(instance:string,s:Session,action:"stop"|"master",value?:number){
-    const state=this.snapshot,current=state?.sessions.find(row=>row.id===s.id);
-    if(this.view!=="audio"||!this.online||this.busy||state?.instance_id!==instance||!current||
-       current.revision!==s.revision||current.phase==="stopped"||
+    const state=this.snapshot,current=state?.sessions.find(row=>row.id===s.id),d=this.djLiveEdit;
+    if(this.view!=="audio"||!this.online||state?.instance_id!==instance||!current||current.phase==="stopped"||
        !["audio_spectrum","audio_beat"].includes(current.effect.kind))return;
-    if(action==="stop"){void this.send({op:"stop",instance_id:instance,session_id:current.id,revision:current.revision});return;}
-    if(!current.mix||current.phase!=="running"||typeof value!=="number"||!Number.isFinite(value)||value<0||value>1)return;
-    this.controlMix(current,"master",value);
+    if(action==="master"){this.stageDJEdit(instance,s,"brightness",value);return;}
+    if(d?.flight&&d.session===s.id&&d.instance===instance){d.stopRequested=true;d.queued.clear();d.values.clear();this.djLiveMessage="Stopp folgt der laufenden Anfrage; keine weiteren Einstellungen werden gesendet.";this.requestUpdate();return;}
+    if(this.busy||current.revision!==s.revision)return;
+    this.clearDJDraft();void this.send({op:"stop",instance_id:instance,session_id:current.id,revision:current.revision});
   }
   private renderMusicLive(sources:AudioSource[]){
     const instance=this.snapshot?.instance_id;
     const sessions=this.snapshot?.sessions.filter(s=>s.phase!=="stopped"&&["audio_spectrum","audio_beat"].includes(s.effect.kind))??[];
     if(!instance||!sessions.length)return nothing;
     return html`<section class="music-live" aria-label="Laufende Musikshows"><h3>Jetzt läuft</h3>${sessions.map(s=>{
-      const source=sources.find(a=>a.id===s.effect.audio_source);
-      const ready=this.online&&!this.busy&&s.phase==="running"&&!!s.mix;
-      const tuning={response_gain:s.effect.response_gain,base_light:s.effect.base_light,beat_emphasis:s.effect.beat_emphasis,variation_seconds:s.effect.variation_seconds,...(s.effect.motion_style!==undefined?{motion_style:s.effect.motion_style}:{}),...(s.effect.motion_period!==undefined?{motion_period:s.effect.motion_period}:{}),...(s.effect.custom_colors?{custom_colors:s.effect.custom_colors}:{})} as DJTuning;
-      const canTune=s.effect.kind==="audio_spectrum"&&knownDJTuning(tuning);
-      return html`<article><h4>${s.zone_id}</h4>${s.effect.spectrum_palette&&knownDJPalette(s.effect.spectrum_palette)?html`<p>${DJ_PALETTES[s.effect.spectrum_palette]}</p>`:nothing}
-        <p role="status">${s.phase==="stopping"?"Stopp wird geprüft":source?.status==="live"?this.djSignal(source)+" · "+(source.bpm??"Tempo wird ermittelt")+(source.bpm?" BPM":""):"Signal fehlt · Ersatzlicht"}</p>
-        ${s.mix?html`<label class="music-level">Live-Intensität <input aria-label=${"Live-Intensität: "+s.zone_id} type="range" min="0" max="100" step="1" .value=${String(Math.round(s.mix.master*100))} ?disabled=${!ready} @input=${(e:Event)=>this.previewRange(e,v=>v+"%")} @change=${(e:Event)=>this.musicSessionAction(instance,s,"master",(e.target as HTMLInputElement).valueAsNumber/100)}><output .value=${Math.round(s.mix.master*100)+"%"}></output></label><small>Relativ zur gewählten maximalen Helligkeit.</small>`:nothing}
-        ${s.effect.kind==="audio_beat"&&this.validDJBeatColor(s.effect.color)?html`<label>Aktive Beat-Akzentfarbe <input aria-label="Aktive Beat-Akzentfarbe" type="color" .value=${this.layerHex(s.effect.color)} ?disabled=${!ready} @change=${(e:Event)=>this.djBeatColorAction(instance,s,(e.target as HTMLInputElement).value)}></label>`:nothing}
-        ${canTune?html`<label>Aktiver Farbstil <select aria-label="Aktiver DJ-Farbstil" .value=${s.effect.spectrum_palette??"classic"} ?disabled=${!ready}
-          @change=${(e:Event)=>{const v=(e.target as HTMLSelectElement).value;if(knownDJPalette(v))this.djVisualAction(instance,s,"palette",v);}}>${Object.entries(DJ_PALETTES).map(([key,title])=>html`<option value=${key} .selected=${key===(s.effect.spectrum_palette??"classic")}>${title}</option>`)}</select></label>${this.renderDJTuning(tuning,!ready,(key,value)=>this.djVisualAction(instance,s,key,value),s.effect.spectrum_palette??"classic")}`:nothing}
-        ${s.dj_members_editable!==true?html`<p>${s.devices.length} aktiv: ${s.devices.map(id=>this.name(id)).join(", ")}</p>`:nothing}
+      const source=sources.find(a=>a.id===s.effect.audio_source),edit=this.djLiveEdit,sameFlight=edit?.flight&&edit.session===s.id;
+      if(s.phase==="stopping"){
+        const progress=s.stop_progress,done=progress?.confirmed_devices.length??0,total=s.devices.length;
+        return html`<article><h4>Show beendet · Wiederherstellung ${progress?done+"/"+total:"wird geprüft"}</h4>
+          ${progress?.pending_devices.length?html`<p role="status">Offen: ${progress.pending_devices.map(id=>this.name(id)).join(", ")}</p>`:nothing}
+          <button class="primary" ?disabled=${!this.online||this.busy||!!progress?.in_progress} @click=${()=>this.musicSessionAction(instance,s,"stop")}>${progress?.in_progress?"Wiederherstellung läuft …":"Wiederherstellung prüfen"}</button></article>`;
+      }
+      const blocked=s.dj_blocked_devices??[],ready=this.online&&(!this.busy||sameFlight)&&s.phase==="running"&&!!s.mix&&blocked.length<s.devices.length&&!edit?.stopRequested;
+      const tuning=this.djDisplayedTuning(s),palette=this.djDisplayed(s,"palette"),color=this.djDisplayed(s,"color"),brightness=this.djDisplayed(s,"brightness") as number;
+      const canTune=s.effect.kind==="audio_spectrum"&&knownDJTuning(tuning)&&knownDJPalette(palette);
+      return html`<article class="dj-live-card"><div class="dj-live-heading"><h4>${s.zone_id}</h4><button class="primary" ?disabled=${!this.online||(this.busy&&!sameFlight)||!!edit?.stopRequested} @click=${()=>this.musicSessionAction(instance,s,"stop")}>${edit?.stopRequested?"Stopp angefordert":"Musiklicht stoppen"}</button></div>
+        <p role="status">${source?.name??"Musikquelle"} · ${source?.status==="live"?this.djSignal(source)+" · "+(source.bpm??"Tempo wird ermittelt")+(source.bpm?" BPM":""):"Signal fehlt · Ersatzlicht"}</p>
+        ${blocked.length?html`<p role="status">${blocked.length}/${s.devices.length} Ausgaben gesperrt: ${blocked.map(id=>this.name(id)).join(", ")}. ${blocked.length<s.devices.length?"Nur die verbleibenden Ausgaben werden angepasst.":"Keine gesicherte Ausgabe verfügbar. Musiklicht stoppen."}</p>`:nothing}
+        ${this.djLiveMessage?html`<p role="status">${this.djLiveMessage}</p>`:nothing}
+        <div class="dj-live-controls">${s.mix?html`<label class="music-level dj-brightness">Helligkeit (absolute Obergrenze) <input aria-label=${"Live-Intensität: "+s.zone_id} type="range" min="0" max="100" step="1" .value=${live(String(Math.round(brightness*100)))} ?disabled=${!ready} @input=${(e:Event)=>this.stageDJEdit(instance,s,"brightness",(e.target as HTMLInputElement).valueAsNumber/100,false)} @change=${(e:Event)=>this.musicSessionAction(instance,s,"master",(e.target as HTMLInputElement).valueAsNumber/100)}><output>${Math.round(brightness*100)}%</output></label>`:nothing}
+        ${s.effect.kind==="audio_beat"&&this.validDJBeatColor(color)?html`<label class="dj-palette">Aktive Beat-Akzentfarbe <input aria-label="Aktive Beat-Akzentfarbe" type="color" .value=${live(this.layerHex(color))} ?disabled=${!ready} @input=${(e:Event)=>this.djBeatColorAction(instance,s,(e.target as HTMLInputElement).value,false)} @change=${(e:Event)=>this.djBeatColorAction(instance,s,(e.target as HTMLInputElement).value)}></label>`:nothing}
+        ${canTune?html`${this.renderAutoDJControl(tuning,!ready,value=>this.djVisualAction(instance,s,"variation_seconds",value),s)}
+          <label class="dj-palette">${tuning.variation_seconds?"Manueller Farbstil (gespeichert)":"Aktiver Farbstil"} <select aria-label=${tuning.variation_seconds?"Gespeicherter manueller DJ-Farbstil":"Aktiver DJ-Farbstil"} .value=${live(palette as DJPalette)} ?disabled=${!ready||!!tuning.variation_seconds}
+          @change=${(e:Event)=>{const v=(e.target as HTMLSelectElement).value;if(!tuning.variation_seconds&&knownDJPalette(v))this.djVisualAction(instance,s,"palette",v);}}>${Object.entries(DJ_PALETTES).map(([key,title])=>html`<option value=${key} .selected=${key===palette}>${title}</option>`)}</select></label>${this.renderDJTuning(tuning,!ready,(key,value,commit)=>this.djVisualAction(instance,s,key,value,commit),palette as DJPalette,true,()=>this.djDisplayedTuning(s).custom_colors??DJ_CUSTOM_DEFAULT)}`:nothing}</div><small>100% ist die Obergrenze der Show, nicht dauerhaft volle Helligkeit.</small>
+        ${s.dj_members_editable!==true?html`<p>${s.devices.length} Teilnehmer</p>`:nothing}
         ${this.renderDjMembers(instance,s,source)}
-        <button class="primary" ?disabled=${!this.online||this.busy} @click=${()=>this.musicSessionAction(instance,s,"stop")}>${s.phase==="stopping"?"Stopp erneut prüfen":"Musiklicht stoppen"}</button>
       </article>`;})}</section>`;
   }
   private readonly readDJMeter=(entry:string)=>this.hass!.callWS<{schema_version:1;instance_id:string;audio_sources:AudioSource[]}>({type:"lightcadence/audio_meter",entry_id:entry});
   private renderPrimaryAudio(sources:AudioSource[]){
     const locked=!this.online||this.busy||!!this.pendingStart||!!this.snapshot?.recovery_journal_fault;
+    const running=this.snapshot?.sessions.filter(row=>row.phase!=="stopped"&&["audio_spectrum","audio_beat"].includes(row.effect.kind))??[];
+    const idleSources=sources.filter(source=>!running.some(row=>row.effect.audio_source===source.id));
     return html`<section ?hidden=${!this.visible("audio")} aria-labelledby="audio"><h2 id="audio" tabindex="-1">Musikreaktives Licht</h2>
-      <p>Musiksignal prüfen → Leuchten oder Räume auswählen → Show starten.</p>
-      ${this.renderCapture()}${this.renderMusicLive(sources)}${this.renderMusicQuickPending()}<button ?disabled=${this.busy} @click=${()=>this.refresh(true)}>Audioquellen aktualisieren</button>
+      ${this.snapshot?.audio_meter===true?html`<lightcadence-dj-meter .instance=${this.snapshot.instance_id} .entry=${this.entry??""} .reader=${this.readDJMeter} .sources=${sources} .active=${this.view==="audio"&&this.online}></lightcadence-dj-meter>`:nothing}
+      ${this.renderMusicLive(sources)}${this.renderCapture()}${this.renderMusicQuickPending()}<button ?disabled=${this.busy} @click=${()=>this.refresh(true)}>Audioquellen aktualisieren</button>
 
       ${!this.online?html`<p role="status">Verbindung zur Engine fehlt. Die angezeigten Quellen sind zuletzt bekannte Werte.</p>`:nothing}
-      ${this.snapshot?.audio_meter===true?html`<lightcadence-dj-meter .instance=${this.snapshot.instance_id} .entry=${this.entry??""} .reader=${this.readDJMeter} .sources=${sources} .active=${this.view==="audio"&&this.online}></lightcadence-dj-meter>`:nothing}
-      ${sources.length?sources.map(s=>html`<article><h3>${s.name}</h3><p role="status">${this.audioStatus(s)} · ${s.kind==="browser_file"?"Digitale Musikdatei":s.kind==="ha_line_input"?"DJ-Line-In":s.kind==="pulse_monitor"?"Digitales Audiosignal":s.kind==="pulse_microphone"?"Mikrofon":"Lokales Audiosignal"}</p>
+      ${idleSources.length?idleSources.map(s=>html`<article>${s.kind==="ha_line_input"&&this.captureStatus?.source_id===s.id?nothing:html`<h3>${s.name}</h3>`}<p role="status">${this.audioStatus(s)} · ${s.kind==="browser_file"?"Digitale Musikdatei":s.kind==="ha_line_input"?"DJ-Line-In":s.kind==="pulse_monitor"?"Digitales Audiosignal":s.kind==="pulse_microphone"?"Mikrofon":"Lokales Audiosignal"}</p>
         ${this.snapshot?.audio_meter===true?nothing:s.status==="live"?html`<p><strong>${this.djSignal(s)}</strong> · Pegel: ${this.djLevel(s)} · Tempo: ${s.bpm??"Wird ermittelt"} ${s.bpm?"BPM":""} · Beats: ${s.beat_count}</p>${(s.response_bands??s.bands)?.map((v,i)=>html`<label title=${s.response_bands?"Lichtreaktion · Rohpegel "+(s.bands?.[i]?Math.round(20*Math.log10(s.bands[i]))+" dBFS":"−∞ dBFS"):"Gemessener Band-RMS"}>${["Bass","Mitten","Höhen"][i]} <meter min="0" max="1" .value=${v}>${Math.round(v*100)}%</meter></label>`)}`:html`<p>Prüfe, ob die ausgewählte Audioquelle Musik überträgt. Bei Signalverlust laufen bestehende Shows mit dem vorgesehenen Ersatzlicht weiter.</p>`}
         ${s.status==="live"?this.renderMusicZoneStarts(s):nothing}
         <details><summary>Eigene Musikshow gestalten</summary><button ?disabled=${locked||s.status!=="live"} @click=${()=>this.chooseMusicSource(s.id)}>Erweiterte Show gestalten: ${s.name}</button></details>
-        <details><summary>Technische Signaldetails</summary><p>${s.clock_mapping==="local_read_monotonic"?"Lokaler Lesezeitpunkt":"Ankunftszeit an der Engine"} · ${s.beat_count} erkannte Impulse${s.read_to_engine_seconds!=null?` · Eingangslatenz ${Math.round(s.read_to_engine_seconds*1000)} ms`:""}${s.transport_jitter_seconds!=null?` · Transport-Jitter ${Math.round(s.transport_jitter_seconds*1000)} ms`:""}</p></details></article>`):html`<p role="status">Noch keine Musikquelle verbunden.</p><p>DJ-Eingang oben starten oder den vorhandenen R24-Line-In-Adapter verwenden. Keine automatische Aufnahme.</p>`}
+        <details><summary>Technische Signaldetails</summary><p>${s.clock_mapping==="local_read_monotonic"?"Lokaler Lesezeitpunkt":"Ankunftszeit an der Engine"} · ${s.beat_count} erkannte Impulse${s.read_to_engine_seconds!=null?` · Eingangslatenz ${Math.round(s.read_to_engine_seconds*1000)} ms`:""}${s.transport_jitter_seconds!=null?` · Transport-Jitter ${Math.round(s.transport_jitter_seconds*1000)} ms`:""}</p></details></article>`):!sources.length?html`<p role="status">Noch keine Musikquelle verbunden.</p><p>DJ-Eingang oben starten oder den vorhandenen R24-Line-In-Adapter verwenden. Keine automatische Aufnahme.</p>`:nothing}
       <details class="music-file" ?open=${sources.some(a=>a.kind==="browser_file")||!sources.some(a=>a.status==="live")}><summary>Musikdatei vom Browser abspielen</summary>      <lightcadence-local-audio .instance=${this.snapshot?.instance_id??""} .entry=${this.entry??""} .available=${this.online&&!!this.entry&&!!this.hass&&!this.catalog?.simulation_only} .sender=${this.hass&&this.entry?((hass,entry)=>(payload:Record<string,unknown>)=>hass.callWS<Record<string,unknown>>({type:"lightcadence/browser_audio",entry_id:entry,payload}))(this.hass,this.entry):undefined} @audio-source-changed=${()=>this.refresh()}></lightcadence-local-audio>
       </details><details><summary>Weitere Audioquellen</summary><p>Multiroom: noch keine verifizierte reale PCM-Quelle verbunden. Keine simulierte Analyse.</p></details>
     </section>`;
@@ -2665,6 +2812,8 @@ class LightCadencePanel extends LitElement {
     const paths=lib?.spatial_paths?.filter(p=>p.zone_id===this.selectedZone)??[];
     const validZone=!!this.zone.trim()&&this.chosen.length>0&&!this.selectionIssue&&!this.selectionUnavailable.length;
     const validScene=!this.selectionIssue&&!this.selectionUnavailable.length&&(!this.spatialPath||!!this.editorPath)&&this.matchingZone&&this.validWhite()&&this.validTargetMasks(lib?.zones.find(z=>z.id===this.selectedZone)?.devices??[])&&(this.effect!=="timeline"||this.validTimeline())&&(this.effect!=="layered"||this.validLayers())&&!!this.sceneName.trim()&&!!lib?.zones.some(z=>z.id===this.selectedZone)&&Number.isFinite(this.period)&&this.period>0&&Number.isFinite(this.brightness)&&this.brightness>=0&&this.brightness<=1;
+    const localDJPage=this.primaryWorkspace&&this.view==="audio";
+    const globalActive=localDJPage?active.filter(row=>!["audio_spectrum","audio_beat"].includes(row.effect.kind)):active;
     const globalStatus=html`
         <div class="session-bar" aria-label="Aktive Wiedergabe"><strong>${this.primaryWorkspace&&!this.online?"Aktueller Wiedergabestatus unbekannt":this.primaryWorkspace&&this.busy?"Anfrage läuft – letzter gemeldeter Stand":active.length+" aktive Wiedergaben"}</strong>
           ${this.primaryWorkspace&&(!this.online||this.busy)?html`<p class="freshness" role="status">${this.snapshot?"Zuletzt gemeldet: "+active.length+" aktive Wiedergaben · Engine-Antwort "+this.lastStateAt:"Noch keine Engine-Antwort erhalten."} ${this.catalog?"HA-Katalog zuletzt empfangen: "+this.lastCatalogAt+".":""} ${!this.online?"Alle angezeigten Leuchten-, Sitzungs- und Wiederherstellungsdaten sind zuletzt bekannte Werte, keine aktuelle Bestätigung. Aktualisieren oder bei ausbleibender Antwort die Seite neu öffnen.":"Bis zur Antwort ist die neue Aktion nicht bestätigt."}</p>`:nothing}
@@ -2674,10 +2823,10 @@ class LightCadencePanel extends LitElement {
           ${this.focused&&this.musicQuickPending()?html`<button @click=${()=>this.jump("audio")}>Offene Musikstartanfrage prüfen</button>`:nothing}
           ${this.focused&&this.hasOutstandingManual&&!(this.view==="manual"&&!!this.pendingManual&&this.directContexts.has(this.pendingManual))?html`<button ?disabled=${this.busy} @click=${()=>this.reviewOutstandingManual()}>Offene Lichtänderung prüfen</button>${this.parkedManual.size?html`<small>${this.parkedManual.size+(this.pendingManual?1:0)} offene Lichtänderungen</small>`:nothing}`:nothing}
           ${this.focused&&this.pendingStart?.request_id===this.groupRequest&&this.groupRequest?html`<button @click=${()=>this.showHomeMode("rooms")}>Offene Gruppenanfrage prüfen</button>`:nothing}
-          ${this.focused&&active.length?html`<button @click=${()=>this.jump("running")}>Wiedergaben verwalten</button>`:nothing}
-          ${this.primaryWorkspace&&sources.some(a=>a.kind==="browser_file"||a.kind==="ha_line_input")?html`<button @click=${()=>this.jump("audio")}>${sources.some(a=>a.kind==="browser_file")?"Musikdatei verwalten":"Musikquelle verwalten"}</button>`:nothing}
+          ${this.focused&&globalActive.length?html`<button @click=${()=>this.jump("running")}>Wiedergaben verwalten</button>`:nothing}
+          ${this.primaryWorkspace&&!localDJPage&&sources.some(a=>a.kind==="browser_file"||a.kind==="ha_line_input")?html`<button @click=${()=>this.jump("audio")}>${sources.some(a=>a.kind==="browser_file")?"Musikdatei verwalten":"Musikquelle verwalten"}</button>`:nothing}
           ${this.simulationOpened?html`<button @click=${()=>this.jump("simulation")}>Virtuelle Vorschau</button>`:nothing}
-          ${active.map(row=>html`<button ?disabled=${!this.online||this.busy||row.timeline?.ending===true} @click=${()=>this.send({op:"stop",session_id:row.id,revision:row.revision})}>${this.focused&&row.phase==="stopping"?"Beenden erneut prüfen":"Beenden"}: ${row.scene_origin?.scene_name??row.zone_id}</button>`)}
+          ${globalActive.map(row=>html`<button ?disabled=${!this.online||this.busy||row.timeline?.ending===true} @click=${()=>this.send({op:"stop",session_id:row.id,revision:row.revision})}>${this.focused&&row.phase==="stopping"?"Beenden erneut prüfen":"Beenden"}: ${row.scene_origin?.scene_name??row.zone_id}</button>`)}
           ${recovery.length||fault?html`<button @click=${()=>this.jump("recovery")}>Wiederherstellung prüfen</button>`:nothing}
         </div>
         <div class="toolbar" id="system" tabindex="-1"><p role="status" aria-live="polite">${this.focused&&this.status==="Connecting to local engine…"?"Verbindung zur lokalen Lichtsteuerung wird aufgebaut …":this.status}</p><button @click=${()=>this.refresh(true)} ?disabled=${this.busy}>${this.ui("Aktualisieren","Refresh")}</button></div>`;

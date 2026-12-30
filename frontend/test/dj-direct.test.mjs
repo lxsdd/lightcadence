@@ -31,7 +31,7 @@ async function open(viewport){
     f.writes++;state.manual_receipts={a:{request_id:p.request_id,op:p.op,outcome:'unconfirmed'}};return {...structuredClone(state),manual_result:'unconfirmed'};
    }
    if(p.op==='start'){state.sessions=[{id:'music',zone_id:p.zone_id,phase:'running',revision:1,generation:1,devices:p.devices,effect:p.effect,mix:{master:1,groups:[{gain:1,muted:false,solo:false}]}}];}
-   else if(p.op==='mix_control'){assertRevision(p);state.sessions[0].revision++;state.sessions[0].mix.master=p.value;}
+   else if(p.op==='dj_intensity'){assertRevision(p);state.sessions[0].revision++;state.sessions[0].effect.brightness=p.brightness;state.sessions[0].mix.master=1;}
    else if(p.op==='stop'){assertRevision(p);state.sessions[0].phase='stopped';state.sessions[0].revision++;}
    return structuredClone(state);
   }};
@@ -63,18 +63,18 @@ for(const viewport of [{width:1280,height:850},{width:390,height:844}]){
    assert.equal(await main.locator('section[aria-labelledby=audio]').isVisible(),true);
    assert.equal(await main.locator('section[aria-labelledby=running]').isVisible(),false);
    const start=await page.evaluate(()=>window.praxis.calls[0]);assert.equal(start.effect.brightness,.7);assert.equal(start.effect.kind,'audio_beat');assert.equal(start.effect.audio_source,'line');assert.equal(start.stop_policy,'restore');
-   const liveSlider=live.getByLabel('Live-Intensität: Musik · Direktauswahl');
+   const liveSlider=live.getByLabel('Live-Intensität: Musik · Direktauswahl');assert.equal(await liveSlider.inputValue(),'70');
    await liveSlider.evaluate(el=>{el.value='35';el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));});
-   await page.waitForFunction(()=>window.praxis.state.sessions[0].mix.master===.35);
+   await page.waitForFunction(()=>window.praxis.state.sessions[0].effect.brightness===.35);
    await page.evaluate(()=>window.praxis.state.audio_sources[0].rms=0);
    await main.getByRole('button',{name:'Audioquellen aktualisieren',exact:true}).click();
    await live.getByText(/Audio verbunden · Stille/).waitFor();
    await page.evaluate(()=>window.praxis.state.audio_sources[0].status='lost');
    await main.getByRole('button',{name:'Audioquellen aktualisieren',exact:true}).click();
-   await live.getByText('Signal fehlt · Ersatzlicht',{exact:true}).waitFor();
+   await live.getByText(/Signal fehlt · Ersatzlicht/).waitFor();
    await live.getByRole('button',{name:'Musiklicht stoppen',exact:true}).click();
    await live.waitFor({state:'detached'});
-   assert.deepEqual(await page.evaluate(()=>window.praxis.calls.map(x=>x.op)),['start','mix_control','stop']);
+   assert.deepEqual(await page.evaluate(()=>window.praxis.calls.map(x=>x.op)),['start','dj_intensity','stop']);
    assert.equal(await main.locator('section[aria-labelledby=audio]').isVisible(),true);
   assert.deepEqual(errors,[]);
   }finally{await page.close();}

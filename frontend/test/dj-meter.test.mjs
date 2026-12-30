@@ -47,7 +47,7 @@ try{
     const nav=main.getByRole('navigation',{name:'Funktionsbereiche'});
     await nav.getByRole('button',{name:'Musik',exact:true}).click();
     const meter=main.locator('lightcadence-dj-meter');
-    await meter.getByText(/Live · bis 8 Aktualisierungen/).waitFor();
+    await meter.getByText(/Live · (Messrate wird ermittelt|[\d.]+ Messwerte\/s)/).waitFor();
     const times=await page.evaluate(()=>({meter:window.fixture.meterReads.length,state:window.fixture.stateReads.length}));
     await page.waitForTimeout(1010);
     const counts=await page.evaluate(()=>({meter:window.fixture.meterReads.length,state:window.fixture.stateReads.length,max:window.fixture.maxConcurrent}));

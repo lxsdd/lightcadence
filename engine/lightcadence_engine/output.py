@@ -145,6 +145,11 @@ class OutputCoordinator:
         self._terminal_owners: dict[str,str] = {}
         self.status: dict[str, OutputStatus] = {}
         self._metrics = {device: TransportMetrics() for device in self.devices}
+        # Runtime-owned stop transactions survive cancellation/timeouts of the
+        # requesting HTTP/HA client. All wire writes remain per-device fenced.
+        self._stop_tasks: dict[str, asyncio.Task] = {}
+        self._stop_states: dict[str, dict[str, str]] = {}
+        self._restore_attempted: dict[str, str] = {}
         self.frame_allowed = None
         self.submission_observer = None
         self.maintenance_observer = None
@@ -331,6 +336,8 @@ class OutputCoordinator:
                 if not self._release_device(device, session_id, current.generation):
                     raise ValueError("transport cleanup failed; device remains owned")
                 result = self.manager.detach(session_id, revision, device)
+                if result.phase is Phase.STOPPED:
+                    self._stop_states.pop(session_id,None)
                 self.status.pop(device, None)
                 self._next_due.pop(device, None)
                 return result
@@ -359,7 +366,14 @@ class OutputCoordinator:
                     # restore write fails. A full Stop remains available.
                     self._terminal_owners[d]=session_id
                     try:
-                        confirmed = await self.devices[d].adapter.apply_stop(intent)
+                        # An uncertain restore during DJ detach must not be
+                        # replayed by a subsequent whole-show stop.
+                        if self._restore_attempted.get(d) == session_id:
+                            verify = getattr(self.devices[d].adapter, "verify_stop", None)
+                            confirmed = callable(verify) and await verify(intent) is True
+                        else:
+                            self._restore_attempted[d] = session_id
+                            confirmed = await self.devices[d].adapter.apply_stop(intent)
                     except Exception:
                         confirmed = False
                     if confirmed is not True:
@@ -380,29 +394,118 @@ class OutputCoordinator:
         finally:
             self._handover.difference_update(selected)
 
-    async def stop(self, session_id: str, revision: int) -> SessionSnapshot:
-        """Fence render frames immediately; serialize stop writes per device.
+    def stop_progress(self, session_id, devices):
+        """Actual per-device stop progress, not the retained logical lease list."""
+        states = self._stop_states.get(session_id, {})
+        rows = {d: states.get(d, "waiting") for d in devices}
+        confirmed = [d for d, status in rows.items() if status in ("restored", "held")]
+        pending = [d for d in rows if d not in confirmed]
+        task = self._stop_tasks.get(session_id)
+        return {"in_progress": task is not None and not task.done(),
+                "device_status": rows, "confirmed_devices": confirmed,
+                "pending_devices": pending}
 
-        Missing/failed/unconfirmed adapters never acknowledge a restore.
-        HOLD still drains all configured device writes before releasing leases.
-        Call again with the current revision to retry unfinished stop intents.
+    async def drain_stops(self):
+        # Shutdown does not cancel uncertain native I/O or release its journal
+        # early. The adapter contract requires its awaited I/O to settle.
+        tasks = tuple(self._stop_tasks.values())
+        if tasks:
+            await asyncio.gather(*(asyncio.shield(t) for t in tasks), return_exceptions=True)
+
+    def _stop_done(self, sid, task):
+        if self._stop_tasks.get(sid) is task:
+            del self._stop_tasks[sid]
+        if not task.cancelled():
+            task.exception()
+        try:
+            if self.manager.phase(sid) is Phase.STOPPED:
+                self._stop_states.pop(sid, None)
+        except ValueError:
+            pass
+
+    async def stop(self, session_id: str, revision: int, *, response_timeout=None,
+                   retry_devices=()) -> SessionSnapshot:
+        """Fence immediately and start or join one background transaction.
+
+        A second ordinary Stop on an unresolved session is read-only
+        reconciliation plus pending cleanup, never a repeated native write.
+        Optional isolated retries are a separate explicit confirmation path;
+        adapters must prove unchanged pre-write state inside a checked write.
+        The response timeout only bounds the wait, not the native operation.
         """
         before = self.manager.snapshot(session_id)
+        if type(revision) is not int or before.revision != revision:
+            raise StaleRevision("refresh the server snapshot")
+        requested = tuple(retry_devices)
+        task = self._stop_tasks.get(session_id)
+        if requested:
+            if (before.phase is not Phase.STOPPING or task is not None and not task.done()
+                    or len(set(requested)) != len(requested)
+                    or any(d not in before.devices
+                           or self._restore_attempted.get(d) != session_id
+                           or self._stop_states.get(session_id, {}).get(d) != "unverified"
+                           or d not in self.devices
+                           or not callable(getattr(self.devices[d].adapter, "retry_stop", None))
+                           for d in requested)):
+                raise ValueError("isolated retry requires unresolved attempted restore devices")
         intents = self.manager.begin_stop(session_id, revision)
         if before.phase is Phase.STOPPED:
             return before
-        by_device = {intent.device_id: intent for intent in intents}
-        cleanup = await asyncio.gather(*(self._stop_device(
-            session_id, d, by_device.get(d))
-            for d in before.devices if d in self.devices))
-        current = self.manager.snapshot(session_id)
+        if task is None or task.done():
+            rows = self._stop_states.setdefault(session_id, {})
+            for d in before.devices:
+                rows.setdefault(d, "waiting")
+            task = asyncio.create_task(self._stop_batch(session_id, before.devices,
+                                                        {i.device_id:i for i in intents},
+                                                        set(requested), rows))
+            self._stop_tasks[session_id] = task
+            task.add_done_callback(lambda done, sid=session_id: self._stop_done(sid,done))
+        if response_timeout is None:
+            return await asyncio.shield(task)
+        # Native readback may take longer than the 5s HA HTTP timeout. Do not
+        # leave stop work dependent on the request socket or browser tab.
+        try:
+            return await asyncio.wait_for(asyncio.shield(task), response_timeout)
+        except asyncio.TimeoutError:
+            return self.manager.snapshot(session_id)
+
+    async def _stop_batch(self, sid, devices, by_device, retry_devices, rows):
+        async def one(d):
+            if d not in self.devices:
+                rows[d] = "unavailable"
+                return False
+            try:
+                return await self._stop_device(sid,d,by_device.get(d),d in retry_devices,rows)
+            except Exception:
+                rows[d] = "unverified"
+                return False
+        cleanup = await asyncio.gather(*(one(d) for d in devices))
+        current = self.manager.snapshot(sid)
         if current.phase is Phase.STOPPED or not all(cleanup):
             return current
         try:
-            return self.manager.finish_stop(session_id, current.revision)
+            return self.manager.finish_stop(sid, current.revision)
         except ValueError:
-            # A restore is still pending; do not release its lease.
-            return self.manager.snapshot(session_id)
+            return self.manager.snapshot(sid)
+
+    async def _verify_restore(self, adapter, intent, attempts):
+        verify = getattr(adapter, "verify_stop", None)
+        if not callable(verify):
+            return False
+        # Two short paced checks in the original Stop; explicit recheck gets
+        # one. Adapters keep their existing native identity/time/quota guards.
+        for delay in ((.15, .45) if attempts == 2 else (0.,)):
+            if delay:
+                await asyncio.sleep(delay)
+            if not self.manager.stop_intent_is_current(intent):
+                return False
+            try:
+                async with asyncio.timeout(3.0):
+                    if await verify(intent) is True:
+                        return True
+            except Exception:
+                pass
+        return False
 
     def _release_device(self, device, session_id, generation):
         """Close only the current owner's transport; a failure blocks frames."""
@@ -417,34 +520,53 @@ class OutputCoordinator:
             return False
         self._release_failed.discard(device)
         self._terminal_owners.pop(device,None)
+        self._restore_attempted.pop(device,None)
         self._next_due.pop(device, None)
         self._capacity_until.pop(device,None)
         return True
 
-    async def _stop_device(self, session_id, device, intent):
+    async def _stop_device(self, session_id, device, intent, retry, rows):
         async with self._locks[device]:
             if self.manager.owner(device) != session_id:
+                # Explicit handover released it; never inspect a foreign owner.
+                rows.pop(device, None)
                 return True
             current = self.manager.snapshot(session_id)
             if current.phase is not Phase.STOPPING:
                 return True
+            if rows.get(device) in ("restored", "held"):
+                # Already verified and transport/journal cleanup completed.
+                # Other pending members must not trigger repeated cleanup.
+                return True
             if intent is not None and self.manager.stop_intent_is_current(intent):
-                try:
-                    confirmed = await self.devices[device].adapter.apply_stop(intent)
-                except Exception:
-                    confirmed = False
+                adapter=self.devices[device].adapter
+                first = self._restore_attempted.get(device) != session_id
+                confirmed = False
+                if first or retry:
+                    rows[device] = "restoring"
+                    self._restore_attempted[device] = session_id
+                    try:
+                        operation = adapter.apply_stop if first else adapter.retry_stop
+                        confirmed = await operation(intent) is True
+                    except Exception:
+                        pass
+                if not confirmed:
+                    rows[device] = "checking"
+                    confirmed = await self._verify_restore(adapter,intent,2 if first or retry else 1)
                 if not self.manager.stop_intent_is_current(intent):
-                    # A concurrent operation may have already resolved the
-                    # intent; never clean up another session's transport.
                     return False
-                success = confirmed is True
-                self.manager.acknowledge_stop(intent, success=success)
+                self.manager.acknowledge_stop(intent, success=confirmed)
                 self.status[device] = OutputStatus(
                     intent.session_id, intent.generation,
-                    "stop_confirmed" if success else "stop_unconfirmed")
-                if not success:
+                    "stop_confirmed" if confirmed else "stop_unconfirmed")
+                if not confirmed:
+                    rows[device] = "unverified"
                     self._metrics[device].stop_unconfirmed += 1
                     return False
-            # HOLD or already-confirmed restore. If cleanup fails, retain the
-            # lease and retry cleanup only, not the confirmed restore write.
-            return self._release_device(device, session_id, current.generation)
+            # HOLD or verified restore. A failure only retries cleanup, never
+            # a confirmed restore write. Retain every unresolved lease/journal.
+            if not self._release_device(device, session_id, current.generation):
+                rows[device] = "cleanup_error"
+                return False
+            rows[device] = "held" if current.stop_policy.value == "hold" else "restored"
+            return True

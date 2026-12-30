@@ -240,7 +240,7 @@ class Effect:
             result.append({"mode":"rgb","upper":self.brightness,"start":None,"end":None})
         return tuple(result)
 
-    def render(self, elapsed: float, position: float, audio=None, device_id=None, group_gains=None, *, compact_bands=0) -> LightTarget:
+    def render(self, elapsed: float, position: float, audio=None, device_id=None, group_gains=None, *, compact_bands=0, auto_elapsed=None) -> LightTarget:
         if (not isfinite(elapsed) or elapsed < 0 or
                 not isfinite(position) or not 0 <= position <= 1):
             raise ValueError("invalid elapsed time or position")
@@ -302,17 +302,32 @@ class Effect:
             elif compact_bands == 2:
                 weights = (1. - position, .5, position)
             rgb = tuple(a * w for a, w in zip(bands, weights))
-            accent_factor=1.;scanner_mix=0.;beat_mix=0.
+            accent_factor=1.;scanner_mix=0.;beat_mix=0.;auto=None
             weight=audio.visual_weight if isinstance(audio,AudioSignal) else (0. if audio is None else 1.)
             if isinstance(self,SpectrumPaletteEffect) and self.variation_seconds:
                 if type(weight) not in (int,float) or not isfinite(weight) or not 0<=weight<=1:
                     raise ValueError("invalid DJ visual envelope")
-                focus, accent_factor, scanner_mix, beat_mix=dj_focus(elapsed,self.variation_seconds)
+                auto=dj_auto_phase(elapsed if auto_elapsed is None else auto_elapsed,self.variation_seconds,self.spectrum_palette,self.motion_style)
+                focus,accent_factor,scanner_mix,beat_mix=auto.mix_parameters()
                 rgb=tuple(a*(1.+(w-1.)*weight) for a,w in zip(rgb,focus))
             peak = max(rgb)
             if isinstance(self, SpectrumPaletteEffect) and peak:
-                color = (palette_rgb(self.spectrum_palette, rgb,self.custom_colors) if self.spectrum_palette is not None
-                         else tuple(v/peak for v in rgb))
+                def mapped(palette):
+                    return (palette_rgb(palette,rgb,self.custom_colors) if palette is not None
+                            else tuple(v/peak for v in rgb))
+                manual_color=mapped(self.spectrum_palette)
+                if auto is None:
+                    color=manual_color
+                else:
+                    # Crossfade actual saturated palette targets. The
+                    # stored manual selection is never mutated. During audio
+                    # loss the real visual weight returns to manual fallback.
+                    previous=mapped(auto.previous.palette)
+                    current=mapped(auto.current.palette)
+                    blended=(previous if auto.blend==0 else current if auto.blend==1 else
+                             tuple(a+(b-a)*auto.blend for a,b in zip(previous,current)))
+                    color=(manual_color if weight==0 else blended if weight==1 else
+                           tuple(a+(b-a)*weight for a,b in zip(manual_color,blended)))
                 raw_level=peak
                 # The actual measured envelope drives gain and a bounded beat
                 # accent. Unavailable/fading PCM cannot amplify standby light.
@@ -324,8 +339,12 @@ class Effect:
                 tuned=floor+(1.-floor)*scaled
                 tuned+=(1.-tuned)*self.beat_emphasis*pulse*accent_factor
                 level=raw_level+(tuned-raw_level)*weight
-                if self.motion_style=="scanner":scanner_mix=1.
-                elif self.motion_style=="beat_glow":beat_mix=1.
+                # Explicit full Auto-DJ owns motion while enabled. The
+                # stored manual motion remains unchanged and is resumed
+                # immediately when switching back to manual control.
+                if auto is None:
+                    if self.motion_style=="scanner":scanner_mix=1.
+                    elif self.motion_style=="beat_glow":beat_mix=1.
                 if scanner_mix:
                     phase=(elapsed%self.motion_period)/self.motion_period
                     center=1.-abs(2.*phase-1.)
@@ -384,6 +403,66 @@ def dj_focus(elapsed,seconds):
     previous=DJ_FOCUS_STYLES[(phase-1)%len(DJ_FOCUS_STYLES)]
     x=min(1.,local/min(3.,.2*seconds));x=x*x*(3.-2.*x)
     return (tuple(a+(b-a)*x for a,b in zip(previous[0],current[0])),*(a+(b-a)*x for a,b in zip(previous[1:],current[1:])))
+
+
+# Full Auto-DJ is an opt-in render cycle, not an analyzer or a beat clock.
+# All three built-in palettes pair exactly once with each motion and focus.
+# Custom/classic manual choices are preserved and intentionally excluded
+# from automatic rotation. This stable order can be audited and reproduced.
+_DJ_FOCUS={"balanced":((1.,1.,1.),1.),
+           "bass":((1.,.55,.45),.85),
+           "mid":((.55,1.,.65),.55),
+           "high":((.45,.65,1.),.45)}
+
+
+@dataclass(frozen=True,slots=True)
+class DJAutoStyle:
+    palette: str | None
+    focus: str
+    motion: str
+
+    def parameters(self):
+        weights,accent=_DJ_FOCUS[self.focus]
+        return weights,accent,float(self.motion=="scanner"),float(self.motion=="beat_glow")
+
+
+DJ_AUTO_CYCLE=tuple(DJAutoStyle(*row) for row in (
+    ("neon_rave","bass","spectrum"),
+    ("golden_groove","mid","scanner"),
+    ("midnight_galaxy","high","beat_glow"),
+    ("neon_rave","high","scanner"),
+    ("golden_groove","bass","beat_glow"),
+    ("midnight_galaxy","mid","spectrum"),
+    ("neon_rave","mid","beat_glow"),
+    ("golden_groove","high","spectrum"),
+    ("midnight_galaxy","bass","scanner"),
+))
+
+
+@dataclass(frozen=True,slots=True)
+class DJAutoPhase:
+    phase: int
+    current: DJAutoStyle
+    previous: DJAutoStyle
+    blend: float
+    remaining: float
+
+    def mix_parameters(self):
+        p,c=self.previous.parameters(),self.current.parameters()
+        x=self.blend
+        return (tuple(a+(b-a)*x for a,b in zip(p[0],c[0])),*(a+(b-a)*x for a,b in zip(p[1:],c[1:])))
+
+
+def dj_auto_phase(elapsed,seconds,manual_palette=None,manual_motion="spectrum"):
+    """Same bounded server clock for rendering and read-only phase status."""
+    if type(seconds) is not int or not 15<=seconds<=600 or not isfinite(elapsed) or elapsed<0:
+        raise ValueError("invalid Auto-DJ clock")
+    phase=int(elapsed//seconds);local=elapsed%seconds
+    current=DJ_AUTO_CYCLE[phase%len(DJ_AUTO_CYCLE)]
+    previous=(DJ_AUTO_CYCLE[(phase-1)%len(DJ_AUTO_CYCLE)] if phase else
+              DJAutoStyle(manual_palette,"balanced",manual_motion))
+    x=min(1.,local/min(3.,.2*seconds));x=x*x*(3.-2.*x)
+    return DJAutoPhase(phase,current,previous,x,seconds-local)
 
 
 @dataclass(frozen=True, slots=True)

@@ -50,6 +50,7 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
         self.reject = False
         self.native_quota = False
         self.apply = True
+        self.drop_write_ack = False
         self.connections = 0
         self.handlers = set()
         self.tcp = await asyncio.start_server(self.handle, "127.0.0.1", 0)
@@ -121,6 +122,10 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
                         elif method == "set_power":
                             self.properties[0] = obj["params"][0]
                     response = {"id": rid, "result": ["ok"]}
+                    if self.drop_write_ack:
+                        # Simulate lost ACK after physical state mutation.
+                        await writer.drain()
+                        continue
                 writer.write(json.dumps(response).encode() + b"\r\n")
                 await writer.drain()
         finally:
@@ -151,6 +156,22 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
         self.model="color4"
         return replace(self.binding,profile=replace(self.profile,model="color4",
                                                    ct_min_kelvin=1700,ct_max_kelvin=6500))
+
+    async def test_native_lost_ack_verified_by_readback_in_same_stop(self):
+        runtime=compose_lan_candidate([self.binding],enabled=True,timeout=.5)
+        try:
+            body={"op":"start","request_id":"lostack","zone_id":"zone",
+                  "devices":["test"],"effect":{"kind":"static","color":[0,1,0]}}
+            start=(await runtime.command(body))["sessions"][0]
+            self.properties[2]="255"
+            self.drop_write_ack=True
+            before=len(self.commands)
+            end=await runtime.command({"op":"stop","session_id":start["id"],"revision":start["revision"]})
+            self.assertEqual(end["sessions"][0]["phase"],"stopped")
+            self.assertEqual(self.properties[2],"16711680")
+            writes=[m for m,_ in self.commands[before:] if m!="get_prop"]
+            self.assertEqual(writes,["set_scene"])
+        finally:await runtime.close()
 
     async def test_color4_hsv_original_exact_mode_and_power_restore(self):
         from tempfile import TemporaryDirectory
@@ -214,9 +235,15 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(runtime.manager.owner("test"),sid["id"])
             self.assertEqual(self.hue,"0")
             self.wrong_hsv_readback=False
-            stopped=await runtime.command({"op":"stop","session_id":sid["id"],"revision":pending["sessions"][0]["revision"]})
+            # The device now reports a DIFFERENT native state than it did
+            # before the write; even explicitly retrying may not overwrite it.
+            checked=await runtime.command({"op":"stop","session_id":sid["id"],"revision":pending["sessions"][0]["revision"]})
+            self.assertEqual(checked["sessions"][0]["phase"],"stopping")
+            self.assertEqual(self.hue,"0")
+            # An independently restored state can now be checked without write.
+            self.hue="359"
+            stopped=await runtime.command({"op":"stop","session_id":sid["id"],"revision":checked["sessions"][0]["revision"]})
             self.assertEqual(stopped["sessions"][0]["phase"],"stopped")
-            self.assertEqual(self.hue,"359")
         finally:
             await runtime.close()
 
@@ -339,7 +366,10 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(pending["sessions"][0]["phase"], "stopping")
             self.assertEqual(runtime.manager.owner("dual"), s["id"])
             self.apply = True
-            done = await runtime.command({**stop, "revision": pending["sessions"][0]["revision"]})
+            checked = await runtime.command({**stop, "revision": pending["sessions"][0]["revision"]})
+            self.assertEqual(checked["sessions"][0]["phase"],"stopping")
+            done = await runtime.command({**stop, "revision": checked["sessions"][0]["revision"],
+                    "retry_devices":["dual"],"confirm_restore_retry":True})
             self.assertEqual(done["sessions"][0]["phase"], "stopped")
             self.assertEqual(self.properties[:4], ["on", "60", "3000", "2"])
         finally:
@@ -1039,7 +1069,10 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(pending["sessions"][0]["phase"], "stopping")
             self.assertEqual(runtime.manager.owner("test"), session["id"])
             self.apply = True
-            end = await runtime.command({**stop, "revision": pending["sessions"][0]["revision"]})
+            checked = await runtime.command({**stop, "revision": pending["sessions"][0]["revision"]})
+            self.assertEqual(checked["sessions"][0]["phase"],"stopping")
+            end = await runtime.command({**stop, "revision": checked["sessions"][0]["revision"],
+                   "retry_devices":["test"],"confirm_restore_retry":True})
             self.assertEqual(end["sessions"][0]["phase"], "stopped")
             self.assertEqual(self.properties[2], "16711680")
             self.assertIsNone(runtime.manager.owner("test"))

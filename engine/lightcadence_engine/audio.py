@@ -1,6 +1,6 @@
 """Local PCM ingestion and analysis; no recording, playback, or synthetic beats."""
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import isfinite, sqrt
 from statistics import median
 from time import monotonic
@@ -15,6 +15,7 @@ BROWSER_SOURCE_IDLE_SECONDS = 5.
 HA_AUDIO_KINDS = ("browser_file", "ha_line_input")
 AMBIENT = (.06, .06, .06)
 BEAT_DECAY_SECONDS = .22
+METER_WINDOW_SECONDS = .25
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +48,9 @@ class Analyzer:
         self.dj = dj
         self.previous_bands = None
         self.dj_flux = tuple(deque(maxlen=32) for _ in range(3))
+        self.previous_low_spectrum = None
+        self.low_spectral_flux = deque(maxlen=32)
+        self.low_energy_history = deque(maxlen=6)
         self.last_dj_bass_onset = None
         self.last_dj_candidate = None
         self.dj_candidate_intervals = deque(maxlen=4)
@@ -88,6 +92,40 @@ class Analyzer:
                                for floor, history in zip((.006, .012, .012), self.dj_flux))
             strong = tuple(previous is not None and d > t and d > .10 * old
                            for d, t, old in zip(rises, thresholds, previous or (0.,)*3))
+            # A quiet transient can occupy distinct bass FFT bins without
+            # raising the RMS of a loud continuous bass bed by 10%. Measure
+            # the positive change of individual low-frequency bin magnitudes;
+            # only new observed energy (not phase or predicted tempo) counts.
+            low_spectrum = np.sqrt(power[self.masks[0]])
+            spectral_change=(low_spectrum-self.previous_low_spectrum if self.previous_low_spectrum is not None
+                             else np.zeros_like(low_spectrum))
+            novelty=float(np.linalg.norm(np.maximum(0.,spectral_change)))
+            decline=float(np.linalg.norm(np.maximum(0.,-spectral_change)))
+            novelty_floor=max(.005,.02*bands[0])
+            novelty_threshold=max(novelty_floor,3.5*median(self.low_spectral_flux)
+                                  if self.low_spectral_flux else novelty_floor)
+            shape_novelty=0.
+            if self.previous_low_spectrum is not None and bands[0]>0 and previous and previous[0]>0:
+                shape_novelty=float(np.linalg.norm(low_spectrum/bands[0]-
+                                                   self.previous_low_spectrum/previous[0]))
+            sustained_low=(len(self.low_energy_history)>=1 and
+                           min(self.low_energy_history)>.035 and bands[0]>.035)
+            spectral_low = (sustained_low and self.previous_low_spectrum is not None
+                            and novelty>novelty_threshold and novelty>1.10*decline and shape_novelty>.04)
+            self.low_energy_history.append(bands[0])
+            # A kick may also reinforce the same low FFT bins (unchanged
+            # spectral shape). Preserve a genuinely abrupt large envelope
+            # attack, or a low rise corroborated by newly measured mid energy.
+            # High-only hats are not corroboration. Smooth close-tone beating
+            # alone should not be mistaken for a sequence of drum attacks.
+            prior_rise=self.dj_flux[0][-1] if self.dj_flux[0] else 0.
+            mid_floor=max(.004,3*median(self.dj_flux[1]) if self.dj_flux[1] else .004)
+            mid_support=previous is not None and rises[1]>mid_floor and rises[1]>.10*previous[1]
+            abrupt=previous is not None and rises[0]>max(.024,.20*previous[0],2.5*prior_rise)
+            corroborated=strong[0] and (abrupt or mid_support)
+            if sustained_low:strong=(spectral_low or corroborated,strong[1],strong[2])
+            self.previous_low_spectrum=low_spectrum
+            self.low_spectral_flux.append(novelty)
             # Favor a recent measured bass rise, not a steady bass bed.
             # An observed low-band rise may count even when the absolute
             # bass energy is small. A steady bed alone does not veto mids.
@@ -161,10 +199,13 @@ class _Source:
     beats: int = 0
     beat_at: float | None = None
     opened: float | None = None
+    # Short history of observed feature magnitudes only. No PCM or raw
+    # sample retention; this is a display-only recent-frame RMS peak.
+    meter_window: deque = field(default_factory=lambda:deque(maxlen=32))
 
 
 class AudioHub:
-    """Server-owned streams. One latest feature per source, no raw PCM retained.
+    """Server-owned streams. Latest features plus bounded display history; no PCM retained.
 
     Sequence is the source sample clock (2048 samples per increment). Arrival
     uses engine monotonic time; neither is a measured playback clock mapping.
@@ -226,6 +267,7 @@ class AudioHub:
                 or (s.read_time is not None and read_time - s.read_time > FRESH_SECONDS)):
             s.analyzer = Analyzer(dj=s.kind == "ha_line_input")
             s.beat_at = None
+            s.meter_window.clear()
         features = s.analyzer.analyze(pcm, source_time)
         if transit is not None:
             if s.transit_seconds is not None and sequence == s.sequence + 1 and now - s.arrival <= FRESH_SECONDS:
@@ -236,6 +278,7 @@ class AudioHub:
             s.transit_seconds = transit
             s.read_time = read_time
         s.sequence, s.source_time, s.arrival, s.features = sequence, source_time, now, features
+        s.meter_window.append((read_time if read_time is not None else now,features.rms,features.bands))
         s.beats += int(features.beat)
         if features.beat:
             s.beat_at = read_time if s.clock_mapping == "local_read_monotonic" else now
@@ -295,11 +338,21 @@ class AudioHub:
             age = None if timestamp is None else max(0., now - timestamp)
             live = age is not None and age <= FRESH_SECONDS
             f = s.features if live else None
+            # Live readouts alias sparse transients at UI poll frequency.
+            # Expose real recent maxima separately from instantaneous RMS:
+            # no effect gain, inferred bands, or extrapolation of missing data.
+            recent=[(rms,bands) for stamp,rms,bands in s.meter_window
+                    if 0<=now-stamp<=METER_WINDOW_SECONDS] if f is not None else []
+            peak_bands=[max(b[i] for _r,b in recent) for i in range(3)] if recent else None
+            peak_rms=max(r for r,_b in recent) if recent else None
             result.append({"id": source, "name": s.name, "status": "live" if live else
                            "waiting" if age is None else "lost", "sequence": s.sequence,
                            "source_time": s.source_time, "age_seconds": age,
                            "rms": f.rms if f else None, "bands": list(f.bands) if f else None,
                            "beat_count": s.beats, "bpm": f.bpm if f else None,
+                           "meter_peak_bands": peak_bands, "meter_peak_rms": peak_rms,
+                           "meter_peak_response_bands": (list(self.response_bands(peak_bands))
+                               if peak_bands is not None and s.kind=="ha_line_input" else None),
                            **({"response_bands": list(self.response_bands(f.bands)) if f else None} if s.kind == "ha_line_input" else {}),
                            "kind": s.kind, "clock_mapping": s.clock_mapping,
                            "read_to_engine_seconds": s.transit_seconds if live else None,

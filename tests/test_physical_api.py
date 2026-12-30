@@ -29,6 +29,11 @@ class StateAuthority:
         return Observation("wrong" if self.wrong else p.device_id,
                            p.ha_registry_id, p.model, p.firmware, "rgb", self.value)
 
+    async def write_checked(self,p,state,validate):
+        if validate is not None and validate(await self.read(p)) is not True:
+            return False
+        return await self.write(p,state)
+
     async def write(self, p, state):
         self.writes.append(state)
         if self.apply:
@@ -372,7 +377,10 @@ class PhysicalApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.request(self.start_body("other")))[0], 409)
         self.assertEqual((await self.request(stop))[0], 409)
         self.authority.apply = True
-        _, end = await self.request({**stop, "revision": pending["sessions"][0]["revision"]})
+        _, checked = await self.request({**stop,"revision":pending["sessions"][0]["revision"]})
+        self.assertEqual(checked["sessions"][0]["phase"],"stopping")
+        _, end = await self.request({**stop, "revision": checked["sessions"][0]["revision"],
+                   "retry_devices":["lamp"],"confirm_restore_retry":True})
         self.assertEqual(end["sessions"][0]["phase"], "stopped")
 
     async def test_manual_handover_idempotent_never_restores(self):
@@ -660,6 +668,11 @@ class PhysicalApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.runtime.manager.snapshot(s["id"]).phase,"stopping")
         self.authority.apply=True
         code,state=await self.request(dict(op="stop",session_id=s["id"],revision=self.runtime.manager.snapshot(s["id"]).revision))
+        self.assertEqual(code,200)
+        self.assertEqual(state["sessions"][0]["phase"],"stopping")
+        self.assertEqual(self.authority.writes,[ORIGINAL])
+        code,state=await self.request(dict(op="stop",session_id=s["id"],revision=self.runtime.manager.snapshot(s["id"]).revision,
+            retry_devices=["lamp"],confirm_restore_retry=True))
         self.assertEqual(code,200)
         self.assertEqual(state["sessions"][0]["phase"],"stopped")
         self.assertEqual(self.authority.writes,[ORIGINAL,ORIGINAL])

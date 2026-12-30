@@ -225,6 +225,9 @@ class TuyaStatePort:
                 raise TuyaError("Tuya power-off uncertain or rejected") from None
 
     async def write(self, profile, state):
+        return await self.write_checked(profile,state,None)
+
+    async def write_checked(self, profile, state, validate):
         b = self.binding(profile)
         state = self.normalize(profile, state)
         async with self.locks[profile.device_id]:
@@ -232,6 +235,11 @@ class TuyaStatePort:
                 device = self.open_device(b)
                 try:
                     current = self.status(device, b)
+                    if validate is not None:
+                        observation=Observation(profile.device_id,profile.ha_registry_id,
+                            profile.model,profile.firmware,profile.snapshot_mode(current),current)
+                        if validate(observation) is not True:
+                            return False
                     if current == state:
                         return True
                     if not current.power and not state.power:
@@ -374,9 +382,7 @@ class MixedStatePort:
         return await self.port(profile).write(profile, state)
 
     async def write_checked(self, profile, state, validate):
-        if profile.transport not in ("yeelight_tcp", "chroma_v2") or self.yeelight is None:
-            raise ValueError("checked transaction requires a Yeelight binding")
-        return await self.yeelight.write_checked(profile, state, validate)
+        return await self.port(profile).write_checked(profile, state, validate)
 
 
 def compose_mixed_candidate(yeelight, tuya, *, enabled=False, journal=None, timeout=2., factory=_factory,

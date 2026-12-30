@@ -47,6 +47,31 @@ export const workspaceStyles=css`
   .music-level{display:grid;grid-template-columns:auto minmax(0,1fr) 4ch;align-items:center;gap:10px}
   .music-level input{inline-size:100%;min-inline-size:0}
   .music-live button.primary{margin-top:4px}
+  .dj-live-heading{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;position:sticky;top:0;z-index:2;background:var(--card-background-color,var(--primary-background-color));padding-block:6px;border-bottom:1px solid var(--divider-color,#888)}
+  .dj-live-heading h4{margin:0;overflow-wrap:anywhere}
+  .dj-live-heading button{flex:0 0 auto;min-block-size:44px}
+  .dj-live-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 24px;min-inline-size:0}
+  .dj-live-controls .dj-tuning{display:contents}
+  .dj-auto-controls{display:grid;gap:6px;min-inline-size:0}
+  .dj-auto-controls>label{margin:0;min-inline-size:0}
+  .dj-auto-controls .dj-auto-status{margin:0;padding:10px;min-inline-size:0}
+  .dj-auto-controls .dj-auto-status p{margin:4px 0}
+  .dj-live-controls .dj-auto-controls{grid-column:1/-1;order:-1}
+  .dj-live-controls .dj-auto-controls .dj-variation{order:0}
+
+  .dj-live-controls>label,.dj-live-controls .dj-tuning>label{margin:0;min-inline-size:0}
+  .dj-live-controls .music-level{grid-template-columns:minmax(0,1fr) 4ch;gap:4px 10px}
+  .dj-live-controls .music-level input{grid-row:2;grid-column:1/-1;margin:0}
+  .dj-live-controls .dj-brightness{order:0}.dj-live-controls .dj-response_gain{order:1}
+  .dj-live-controls .dj-base_light{order:2}.dj-live-controls .dj-beat_emphasis{order:3}
+  .dj-live-controls .dj-palette{order:4}.dj-live-controls .dj-variation{order:5}
+  .dj-live-controls .dj-motion{order:6}.dj-live-controls .dj-period{order:7}
+  .dj-live-controls .dj-advanced-hint,.dj-live-controls .dj-custom-colors{grid-column:1/-1;order:8;margin:0}
+  .dj-participants{gap:4px;padding:8px;margin-block:4px}.dj-participants .dj-room{padding:4px}
+  @container lightcadence (max-width:680px){.dj-live-controls{grid-template-columns:minmax(0,1fr);gap:8px}.dj-live-controls .dj-advanced-hint,.dj-live-controls .dj-custom-colors{grid-column:auto}}
+  .dj-participants .dj-room{border-top:1px solid var(--divider-color,#888);padding-block:6px}
+  .dj-participants .dj-room .group-actions{align-items:center}
+  .dj-participants .dj-room .music-direct-lamps button{min-block-size:44px;overflow-wrap:anywhere}
   .music-direct-lamps{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:4px 12px;margin-block:8px}
   .music-direct-lamps label{min-block-size:40px;display:flex;align-items:center;gap:8px;overflow-wrap:anywhere}
   .music-direct-lamps input{flex:0 0 auto;inline-size:1.2em;block-size:1.2em}

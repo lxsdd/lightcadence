@@ -150,6 +150,15 @@ class HAReportedDimmerAdapter:
         self.failed=True
         return False
 
+    async def verify_stop(self,intent):
+        # Even a failed write ACK may be reconciled by a fresh correlated
+        # HA report for the exact existing lease; no apply is called.
+        if (self.last is None or intent.device_id!=self.profile.device_id
+                or self.lease_for(intent.device_id)!=intent.session_id
+                or not self.supports_state(intent.state)):
+            return False
+        return await self.observe()==intent.state
+
     def output_profile(self,release):
         return DeviceOutput(self,self.profile.interval,prepare=self.maintain,
                             release=release,terminal=self.terminal_failure)

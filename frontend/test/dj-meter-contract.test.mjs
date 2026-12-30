@@ -2,10 +2,13 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {transformSync} from 'esbuild';
+
 import vm from 'node:vm';
 const source=await readFile(new URL('../src/dj-meter.ts',import.meta.url),'utf8');
-const code=transformSync(source.replace(/^import .*?;\n/gm,'').replace('export class DJMeter','class DJMeter')+'\nglobalThis.DJMeter=DJMeter;', {loader:'ts',format:'iife',target:'es2022'}).code;
+const prepared=source.replace(/^import .*?;\n/gm,'').replace('export class DJMeter','class DJMeter')+'\nglobalThis.DJMeter=DJMeter;';
+let code;
+try{const {transformSync}=await import('esbuild');code=transformSync(prepared,{loader:'ts',format:'iife',target:'es2022'}).code;}
+catch(error){if(error.code!=='ERR_MODULE_NOT_FOUND')throw error;const {stripTypeScriptTypes}=await import('node:module');code=stripTypeScriptTypes(prepared,{mode:'transform'});}
 function context(){
  let now=0,timerId=0;const callbacks=new Map(), listeners=new Map(), registry=new Map();
  class LitElement{constructor(){this.isConnected=true;}connectedCallback(){}disconnectedCallback(){}}
@@ -32,9 +35,14 @@ function response(s=row(),instance='fixture'){return {schema_version:1,instance_
 test('actual class fast telemetry 8 Hz and single in flight',async()=>{
  const c=context();let n=0;c.meter.reader=async entry=>{assert.equal(entry,'primary');n++;return response();};
  c.meter.connectedCallback();await c.advance(1000);assert.equal(n,9);assert.equal(c.meter.samples[0].beat_count,18);
- assert.match(c.meter.render(),/Live · bis 8 Aktualisierungen/);assert.match(c.meter.render(),/Beats: 18/);
+ assert.match(c.meter.render(),/Live · 8.0 Messwerte\/s/);assert.match(c.meter.render(),/Beats: 18/);
  assert.match(c.meter.render(),/"transform":"scaleX\(0.4\)"/);
  assert.match(c.meter.render(),/"opacity":"0.736"/);
+});
+test('measured peak catches brief high burst even when instantaneous frame is silent',async()=>{
+ const c=context();c.meter.reader=async()=>response(row({rms:0,bands:[0,0,0],response_bands:[0,0,0],meter_peak_bands:[.02,.004,.1],meter_peak_response_bands:[.123,0,.309],meter_peak_rms:.1,observed_pulse:0}));c.meter.connectedCallback();await c.advance(1);
+ const rendered=c.meter.render();assert.match(rendered,/250-ms-Bandspitzen/);assert.match(rendered,/Pegel momentan: −∞ dBFS RMS/);assert.match(rendered,/31%/);assert.match(rendered,/Roh: -20 dBFS/);assert.match(rendered,/Roh: -48 dBFS/);
+ assert.equal(c.meter.samples[0].bands[2],0);assert.match(rendered,/"opacity":"0.12"/);
 });
 test('raw display switch changes only presentation, accurate dBFS',async()=>{
  const c=context();c.meter.reader=async()=>response();c.meter.connectedCallback();await c.advance(1);
@@ -69,4 +77,16 @@ test('old workspace request is fenced; disconnect removes timer and listener',as
  c.meter.instance='new';c.meter.updated(new Map([['instance','fixture']]));await c.advance(250);assert.equal(n,1);resolve(response());
  await c.advance(1);assert.equal(c.meter.samples,undefined);c.meter.isConnected=false;c.meter.disconnectedCallback();await c.advance(1000);
  assert.equal(c.listeners.size,0);assert.equal(c.callbacks.size,0);
+});
+
+test('safe fallback diagnosis, no repeated 8Hz failing reads; successful recovery',async()=>{
+ const c=context();let n=0,fail=true;c.meter.reader=async()=>{n++;if(fail)throw {code:"audio_meter_busy",message:"sensitive secret"};return response();};
+ c.meter.connectedCallback();await c.advance(1000);assert.equal(n,2);assert.match(c.meter.render(),/ausgelastet/);assert.doesNotMatch(c.meter.render(),/sensitive secret/);
+ fail=false;await c.advance(1000);assert.ok(n>2);assert.match(c.meter.render(),/Live ·/);
+});
+test('wrong instance and timeout explain fixed labels without peer content',async()=>{
+ const c=context();c.meter.reader=async()=>response(row(),'other');c.meter.connectedCallback();await c.advance(1);
+ assert.match(c.meter.render(),/falsche Engine/);
+ const d=context();d.meter.reader=()=>new Promise(()=>{});d.meter.connectedCallback();await d.advance(751);
+ assert.match(d.meter.render(),/länger als 750 ms/);
 });

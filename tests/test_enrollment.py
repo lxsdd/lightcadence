@@ -40,6 +40,11 @@ class SyntheticState:
                            p.ha_registry_id, p.model, p.firmware, self.mode,
                            self.states.get(p.device_id, ORIGINAL))
 
+    async def write_checked(self,p,state,validate):
+        if validate is not None and validate(await self.read(p)) is not True:
+            return False
+        return await self.write(p,state)
+
     async def write(self, p, state):
         self.writes.append((p.device_id, state))
         if self.apply:
@@ -322,17 +327,11 @@ class EnrollmentTests(unittest.IsolatedAsyncioTestCase):
             session=await self.start()
             self.state.states["lamp"]=CHANGED
             self.state.confirm=False
-            pending=await self.runtime.stop(session.id,session.revision)
-            self.assertEqual(pending.phase,Phase.STOPPING)
-            self.assertEqual(self.state.states["lamp"],ORIGINAL)
-            self.assertEqual(self.state.writes,[("lamp",ORIGINAL)])
-            self.assertIn("lamp",journal.records)
-            reads=len(self.state.reads)
-            # A fresh full read proves the original state despite the lost
-            # acknowledgement; do not write again or remove the hold early.
-            stopped=await self.runtime.stop(session.id,pending.revision)
+            stopped=await self.runtime.stop(session.id,session.revision)
+            # The first click performs a positively matching independent
+            # readback after the lost ACK. There must be exactly one write.
             self.assertEqual(stopped.phase,Phase.STOPPED)
-            self.assertEqual(len(self.state.reads),reads+1)
+            self.assertEqual(self.state.states["lamp"],ORIGINAL)
             self.assertEqual(self.state.writes,[("lamp",ORIGINAL)])
             self.assertEqual(journal.records,{})
             await self.runtime.close()
@@ -348,7 +347,10 @@ class EnrollmentTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Conflict):
             await self.runtime.start("other", "other", ["lamp"], EFFECT)
         self.state.apply = True
-        stopped = await self.runtime.stop(session.id, pending.revision)
+        rechecked = await self.runtime.stop(session.id,pending.revision)
+        self.assertEqual(rechecked.phase,Phase.STOPPING)
+        self.assertEqual(self.state.writes,[("lamp",ORIGINAL)])
+        stopped = await self.runtime.stop(session.id, rechecked.revision, retry_devices=("lamp",))
         self.assertEqual(stopped.phase, Phase.STOPPED)
 
     async def test_invalid_state_never_acquires_and_can_retry(self):

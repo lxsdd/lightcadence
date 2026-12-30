@@ -12,7 +12,23 @@ FRAME_BYTES = FRAME_SAMPLES * 2
 FRESH_SECONDS = .25
 FADE_SECONDS = .5
 BROWSER_SOURCE_IDLE_SECONDS = 5.
+HA_AUDIO_KINDS = ("browser_file", "ha_line_input")
 AMBIENT = (.06, .06, .06)
+BEAT_DECAY_SECONDS = .22
+
+
+@dataclass(frozen=True, slots=True)
+class AudioSignal:
+    """Immutable spectrum plus a decaying, observed onset. Iteration retains
+    the existing three-band renderer contract. No predicted beat clock."""
+    bands: tuple[float, float, float]
+    beat_pulse: float = 0.
+
+    def __iter__(self):
+        return iter(self.bands)
+
+    def without_beat(self):
+        return AudioSignal(self.bands)
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +105,7 @@ class _Source:
     arrival: float | None = None
     features: Features | None = None
     beats: int = 0
+    beat_at: float | None = None
     opened: float | None = None
 
 
@@ -104,18 +121,18 @@ class AudioHub:
 
     def _expire_browser(self, now):
         for sid, source in list(self.sources.items()):
-            if source.kind == "browser_file" and now - (source.arrival if source.arrival is not None else source.opened) >= BROWSER_SOURCE_IDLE_SECONDS:
+            if source.kind in HA_AUDIO_KINDS and now - (source.arrival if source.arrival is not None else source.opened) >= BROWSER_SOURCE_IDLE_SECONDS:
                 del self.sources[sid]
 
     def open(self, name, kind="stdin", clock_mapping="arrival_only"):
         if not isinstance(name, str) or not name.strip() or len(name) > 128:
             raise ValueError("invalid audio source name")
         if (kind, clock_mapping) not in (("stdin", "arrival_only"), ("pulse_monitor", "local_read_monotonic"),
-                                         ("pulse_microphone", "local_read_monotonic"), ("browser_file", "arrival_only")):
+                                         ("pulse_microphone", "local_read_monotonic"), ("browser_file", "arrival_only"), ("ha_line_input", "arrival_only")):
             raise ValueError("unsupported source clock or kind")
         now = self.clock()
         self._expire_browser(now)
-        if kind == "browser_file" and any(s.kind == kind for s in self.sources.values()):
+        if kind in HA_AUDIO_KINDS and any(s.kind in HA_AUDIO_KINDS for s in self.sources.values()):
             raise ValueError("browser source already active")
         source = str(uuid4())
         self.sources[source] = _Source(name.strip(), Analyzer(), kind, clock_mapping, opened=now)
@@ -134,7 +151,7 @@ class AudioHub:
             raise ValueError("unknown source or stale audio sequence")
         if not isinstance(pcm, bytes) or len(pcm) != FRAME_BYTES:
             raise ValueError("invalid PCM frame length")
-        if s.kind == "browser_file" and s.arrival is not None and now - s.arrival < .01:
+        if s.kind in HA_AUDIO_KINDS and s.arrival is not None and now - s.arrival < .01:
             raise ValueError("browser PCM frame rate exceeded")
         if s.arrival is not None and now < s.arrival:
             raise ValueError("nonmonotonic arrival")
@@ -154,6 +171,7 @@ class AudioHub:
         if (sequence != s.sequence + 1 or (s.arrival is not None and now - s.arrival > FRESH_SECONDS)
                 or (s.read_time is not None and read_time - s.read_time > FRESH_SECONDS)):
             s.analyzer = Analyzer()
+            s.beat_at = None
         features = s.analyzer.analyze(pcm, source_time)
         if transit is not None:
             if s.transit_seconds is not None and sequence == s.sequence + 1 and now - s.arrival <= FRESH_SECONDS:
@@ -165,6 +183,8 @@ class AudioHub:
             s.read_time = read_time
         s.sequence, s.source_time, s.arrival, s.features = sequence, source_time, now, features
         s.beats += int(features.beat)
+        if features.beat:
+            s.beat_at = read_time if s.clock_mapping == "local_read_monotonic" else now
 
     def is_live(self, source):
         """Admission uses the same freshness boundary as the status snapshot."""
@@ -181,6 +201,23 @@ class AudioHub:
         timestamp = s.read_time if s.read_time is not None else s.arrival
         fade = max(0., min(1., (at - timestamp - FRESH_SECONDS) / FADE_SECONDS))
         return tuple(v * (1 - fade) + base * fade for v, base in zip(s.features.bands, AMBIENT))
+
+    def signal(self, source, at):
+        # The source timestamp is arrival/read completion, not a measured
+        # presentation clock. A discontinuity clears the onset; a missing,
+        # stale or future sample can never generate a pulse.
+        bands = self.levels(source, at)
+        s = self.sources.get(source)
+        pulse = 0.
+        if s is not None and s.beat_at is not None and s.arrival is not None:
+            timestamp = s.read_time if s.read_time is not None else s.arrival
+            age = at - s.beat_at
+            freshness = at - timestamp
+            if (isfinite(age) and isfinite(freshness) and
+                    0 <= age < BEAT_DECAY_SECONDS and 0 <= freshness <= FRESH_SECONDS):
+                x = 1 - age / BEAT_DECAY_SECONDS
+                pulse = x*x*(3-2*x)  # smooth bounded decay; no new onset.
+        return AudioSignal(bands, pulse)
 
     def snapshot(self):
         now = self.clock()

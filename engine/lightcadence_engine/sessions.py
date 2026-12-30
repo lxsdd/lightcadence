@@ -14,6 +14,7 @@ from uuid import uuid4
 from typing import Callable, Mapping
 
 from .effects import Effect, EffectKind, LightTarget, GroupStaticEffect
+from .audio import AudioSignal
 
 
 def ordered_positions(devices):
@@ -139,7 +140,7 @@ class _Session:
     timeline_offset: float = 0.
     timeline_paused: bool = False
     clock_locked: bool = False
-    frozen_audio: tuple[float, float, float] | None = None
+    frozen_audio: tuple[float, float, float] | AudioSignal | None = None
     master_gain: float = 1.
     gains: list[float] = field(default_factory=list)
     muted: list[bool] = field(default_factory=list)
@@ -372,7 +373,7 @@ class SessionManager:
                 raise SessionError("timeline already paused or invalid position")
             audio = (self.audio_provider(session.effect.audio_source, now)
                      if self.audio_provider is not None and session.effect.audio_source is not None else None)
-            session.frozen_audio = tuple(audio) if audio is not None else None
+            session.frozen_audio = audio.without_beat() if isinstance(audio, AudioSignal) else tuple(audio) if audio is not None else None
             session.timeline_paused = True
         elif action == "resume":
             if position is not None or not session.timeline_paused:

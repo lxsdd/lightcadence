@@ -73,7 +73,7 @@ class PreviewRuntime:
         self.library = ProjectLibrary()
         self.scene_launches = SceneLaunches()
         self.audio = AudioHub(clock)
-        self.manager.audio_provider = self.audio.levels
+        self.manager.audio_provider = self.audio.signal
         self.manager.audio_start_check = self.require_live_audio
         self.manager.target_correction = lambda d, t: self.calibrate(d, t, allow_dim=True)
         self._calibration_cache = (None, {})
@@ -589,7 +589,7 @@ class PhysicalRuntime(PreviewRuntime):
         self.library = ProjectLibrary()
         self.scene_launches = SceneLaunches()
         self.audio = AudioHub(clock)
-        self.manager.audio_provider = self.audio.levels
+        self.manager.audio_provider = self.audio.signal
         self.manager.audio_start_check = self.require_live_audio
         self.manager.target_correction = lambda d, t: self.calibrate(d, t, allow_dim=True)
         self._calibration_cache = (None, {})

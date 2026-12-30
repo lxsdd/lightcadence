@@ -11,6 +11,7 @@ const server=createServer((req,res)=>{
 await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
 const origin="http://127.0.0.1:"+server.address().port;
 const browser=await chromium.launch({headless:true});
+const openExpert=async main=>{const d=main.locator("nav details.expert-nav");if(!await d.evaluate(el=>el.open))await d.locator("summary").click();};
 try {
   for(const viewport of [{width:1280,height:900},{width:390,height:844}]) {
     await test("production Lit preview path "+viewport.width,async()=>{
@@ -652,7 +653,10 @@ try {
       await main.getByText("Verbunden",{exact:true}).waitFor();
       const nav=main.getByRole("navigation",{name:"Funktionsbereiche"});
       assert.equal(await nav.getByRole("button",{name:"Musik",exact:true}).isVisible(),true);
+      assert.equal(await nav.getByRole("button",{name:"Kalibrierung",exact:true}).isVisible(),false);
+      await nav.locator("details.expert-nav > summary").click();
       assert.equal(await nav.getByRole("button",{name:"Kalibrierung",exact:true}).isVisible(),true);
+      await nav.getByRole("button",{name:"Lichtstimmungen starten",exact:true}).click();
       await main.getByRole("button",{name:"HA-Szenen anzeigen",exact:true}).click();
       const review=main.locator("#native-ha-scenes");
       await review.getByLabel("Home-Assistant-Szene",{exact:true}).locator('option[value="native-a"]').waitFor({state:"attached"});
@@ -1640,8 +1644,9 @@ try {
       await main.getByRole("heading",{name:"Dein Licht im Überblick"}).waitFor();
       assert.equal(await main.locator("section[aria-labelledby=setup]").isVisible(),false);
       const nav=main.getByRole("navigation",{name:"Funktionsbereiche"});
-      assert.equal(await main.locator(".home-summary .light-card").count(),3);
+      assert.equal(await main.locator(".home-summary .light-card").count(),0);
       await main.locator(".home-summary").getByRole("button",{name:"Wohnzimmer",exact:false}).click();
+      assert.equal(await main.locator(".home-summary .light-card").count(),2);
       await main.locator(".home-summary").getByText("Tresen",{exact:true}).waitFor();
       await main.locator(".home-summary").getByText("Noch nicht in LightCadence aufgenommen",{exact:true}).waitFor();
       await main.locator(".home-summary").getByRole("button",{name:"Geräteübersicht",exact:true}).click();
@@ -1649,9 +1654,18 @@ try {
       assert.equal(await main.locator(".home-summary").count(),0);
       assert.equal(await nav.getByRole("button",{name:"Geräte verwalten",exact:false}).getAttribute("aria-current"),"page");
       await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
+      await nav.getByRole("button",{name:"Lichtstimmungen starten",exact:true}).click();
       const sceneCard=main.locator(".home-summary .scene-card");
-      await sceneCard.getByRole("button",{name:"Auswählen",exact:true}).click();
+      // A blocked saved scene explains its state without preventing a
+      // read-only inspection. No command is emitted on either navigation.
+      await page.evaluate(()=>window.focusState.sessions=[{id:"other",zone_id:"Andere Show",phase:"running",revision:1,devices:["a"],effect:{kind:"static"}}]);
+      await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
+      await sceneCard.getByText(/bereits zu einer aktiven Wiedergabe/).waitFor();
+      assert.equal(await sceneCard.getByRole("button",{name:"Einschalten: Sofalicht",exact:true}).isDisabled(),true);
+      await sceneCard.getByRole("button",{name:"Details ansehen",exact:true}).click();
       const play=main.locator("#play");
+      await page.evaluate(()=>window.focusState.sessions=[]);
+      await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
       await play.getByRole("heading",{name:"Sofalicht",exact:true}).waitFor();
       assert.equal(await main.locator("section[aria-labelledby=setup]").isVisible(),false);
       await play.getByText("Ursprüngliches Licht wiederherstellen",{exact:true}).waitFor();
@@ -1662,7 +1676,7 @@ try {
       await play.getByText("Die gespeicherte Lichtstimmung hat sich geändert. Bitte erneut auswählen.",{exact:true}).waitFor();
       assert.equal(await play.getByRole("button",{name:"Lichtstimmung einschalten"}).isDisabled(),true);
       await play.getByRole("button",{name:"Zurück zur Auswahl"}).click();
-      await sceneCard.getByRole("button",{name:"Auswählen",exact:true}).click();
+      await sceneCard.getByRole("button",{name:"Details ansehen",exact:true}).click();
       await page.evaluate(()=>window.focusState.sessions=[{id:"other",zone_id:"Andere Show",phase:"running",revision:1,devices:["a"],effect:{kind:"static"}}]);
       await play.getByText("Mindestens eine Leuchte gehört bereits zu einer aktiven Wiedergabe. Beende diese zuerst.",{exact:true}).waitFor();
       assert.equal(await play.getByRole("button",{name:"Lichtstimmung einschalten"}).isDisabled(),true);
@@ -1689,15 +1703,21 @@ try {
       const starts=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="scene_start").map(x=>x.payload));
       assert.equal(starts.length,4);assert.notEqual(starts[0].request_id,starts[1].request_id);assert.deepEqual(starts[1],starts[2]);assert.deepEqual(starts[2],starts[3]);assert.equal(starts[0].scene_id,"scene");
       assert.deepEqual(starts[0].devices,["a"]);assert.equal(starts[0].library_revision,2);assert.equal(starts[0].effect,undefined);
+      await nav.getByRole("button",{name:"Lichtstimmungen starten",exact:true}).click();
+      await sceneCard.getByText("Läuft",{exact:true}).waitFor();
+      assert.equal(await sceneCard.getByRole("button",{name:"Einschalten: Sofalicht",exact:true}).count(),0);
       await page.evaluate(()=>window.focusStopPending=true);
-      await main.getByRole("button",{name:"Beenden: Sofalicht",exact:true}).click();
+      await sceneCard.getByRole("button",{name:"Lichtstimmung beenden: Sofalicht",exact:true}).click();
       await main.getByText("Beenden noch nicht abgeschlossen. Prüfe die Leuchten und versuche das Beenden erneut.",{exact:true}).waitFor();
-      await main.getByRole("button",{name:"Beenden erneut prüfen: Sofalicht",exact:true}).waitFor();
+      await sceneCard.getByText("Beenden ausstehend",{exact:true}).waitFor();
       await page.evaluate(()=>window.focusStopPending=false);
-      await main.getByRole("button",{name:"Beenden erneut prüfen: Sofalicht",exact:true}).click();
+      await sceneCard.getByRole("button",{name:"Lichtstimmung beenden: Sofalicht",exact:true}).click();
+      await nav.getByRole("button",{name:"Aktive Wiedergaben",exact:true}).click();
       await main.getByText("Wiedergabe beendet. Das gewählte Verhalten beim Beenden ist abgeschlossen (keine optische Bestätigung).",{exact:true}).waitFor();
       await main.getByRole("heading",{name:"Aktive Wiedergaben · 0",exact:true}).waitFor();
       await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
+      await nav.getByRole("button",{name:"Räume",exact:true}).click();
+      await main.locator(".home-summary").getByRole("button",{name:"Wohnzimmer",exact:false}).click();
       await main.locator(".home-summary").getByRole("button",{name:"Licht einstellen",exact:true}).click();
       assert.equal(await main.getByLabel("Leuchte",{exact:true}).inputValue(),"a");
       // Selecting a lamp is read-only. Changing the colour is now an explicit light command.
@@ -1723,6 +1743,7 @@ try {
       await main.getByRole("status").filter({hasText:"Gerätezustand nicht bestätigt. Prüfe die Leuchte vor einer neuen Änderung."}).waitFor();
       // Even a delivered but unconfirmed write must not permit an overlapping show.
       const editor=main.locator("section[aria-labelledby=setup]");
+      await openExpert(main);
       await nav.getByRole("button",{name:"Effekte und Shows",exact:false}).click();
       await editor.getByLabel("Gruppenname",{exact:true}).fill("Geplante Show");
       await editor.locator("label.lamp").filter({hasText:"Reference A"}).getByRole("checkbox").check();
@@ -1741,6 +1762,7 @@ try {
       await main.getByText("Offene Anfrage verwerfen",{exact:true}).click();
       await main.getByLabel("Ich habe die betroffene Leuchte geprüft.",{exact:true}).check();
       await main.getByRole("button",{name:"Anfrage bewusst verwerfen",exact:true}).click();
+      await openExpert(main);
       await nav.getByRole("button",{name:"Effekte und Shows",exact:false}).click();
       await editor.getByRole("button",{name:"Lichtshow starten",exact:true}).click();
       await main.getByRole("button",{name:"Beenden: Geplante Show",exact:true}).click();
@@ -1766,7 +1788,8 @@ try {
       await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
       const manualRequests=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="manual_set").map(x=>x.payload));
       assert.equal(manualRequests.length,4);assert.deepEqual(manualRequests[2],manualRequests[3]);
-      await nav.getByText("Weitere Werkzeuge",{exact:true}).click();
+      if(!await nav.locator("details.expert-nav").evaluate(el=>el.open))await nav.getByText("Gestalten, einrichten & Diagnose",{exact:true}).click();
+      await openExpert(main);
       await nav.getByRole("button",{name:"Kalibrierung",exact:false}).click();
       await main.getByRole("heading",{name:"Farben und Weißlicht abstimmen"}).waitFor();
       await main.getByLabel("Referenzleuchte",{exact:true}).selectOption("a");
@@ -1801,7 +1824,8 @@ try {
       assert.equal(await cal.getByRole("button",{name:"Kalibrierungsprofil speichern / aktivieren"}).isDisabled(),false);
       assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-2).map(x=>x.payload.op)),["stop","stop"]);
       assert.equal(await main.locator("section[aria-labelledby=manual]").isVisible(),false);
-      if(!await nav.locator("details.expert-nav").evaluate(el=>el.open))await nav.getByText("Weitere Werkzeuge",{exact:true}).click();
+      if(!await nav.locator("details.expert-nav").evaluate(el=>el.open))await nav.getByText("Gestalten, einrichten & Diagnose",{exact:true}).click();
+      await openExpert(main);
       await nav.getByRole("button",{name:"Grundriss",exact:false}).click();
       assert.equal(await page.evaluate(()=>window.focusCalls.some(x=>x.workspace==="simulation")),false);
       await main.getByRole("button",{name:"Optionale virtuelle Vorschau"}).click();
@@ -1810,6 +1834,7 @@ try {
       await main.getByRole("button",{name:"Zurück zum Grundriss"}).click();
       assert.equal(await main.locator("#simulation").isVisible(),false);
       assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).map(x=>x.payload.op)),["scene_start","scene_start","scene_start","scene_start","stop","stop","manual_set","manual_set","start","stop","manual_set","manual_set","calibration_start","stop","stop"]);
+      await openExpert(main);
       await nav.getByRole("button",{name:"Effekte und Shows",exact:false}).click();
       await editor.getByLabel("Gruppenname",{exact:true}).fill("Identitätsprüfung");
       await editor.locator("label.lamp").filter({hasText:"Reference A"}).getByRole("checkbox").check();
@@ -1830,6 +1855,7 @@ try {
       await page.evaluate(()=>{window.focusState.instance_id="new-engine";window.focusState.sessions=[];window.focusState.recovery_required=[];});
       await main.getByText("Die Anfrage gehört zu einer früheren Engine.",{exact:false}).waitFor();
       assert.equal(await main.getByRole("button",{name:"Gleiche Lichtänderung prüfen",exact:true}).isDisabled(),true);
+      await openExpert(main);
       await nav.getByRole("button",{name:"Effekte und Shows",exact:false}).click();
       assert.equal(await editor.getByRole("button",{name:"Lichtshow starten",exact:true}).isDisabled(),true);
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="start").length),1);
@@ -1837,6 +1863,7 @@ try {
       await main.getByText("Offene Anfrage verwerfen",{exact:true}).click();
       await main.getByLabel("Ich habe die betroffene Leuchte geprüft.",{exact:true}).check();
       await main.getByRole("button",{name:"Anfrage bewusst verwerfen",exact:true}).click();
+      await openExpert(main);
       await nav.getByRole("button",{name:"Effekte und Shows",exact:false}).click();
       assert.equal(await editor.getByRole("button",{name:"Lichtshow starten",exact:true}).isDisabled(),true);
       await editor.getByRole("button",{name:"Aktuelle Teilnehmer ausdrücklich bestätigen",exact:true}).click();
@@ -1901,15 +1928,17 @@ try {
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload.op),"manual_on");
       assert.equal(await main.locator(".home-summary").isVisible(),true);
       const scenesBefore=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="scene_start").length);
+      await nav.getByRole("button",{name:"Lichtstimmungen starten",exact:true}).click();
       await main.getByRole("button",{name:"Einschalten: Sofalicht",exact:true}).click();
       await main.getByRole("heading",{name:"Aktive Wiedergaben · 1",exact:true}).waitFor();
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="scene_start").length),scenesBefore+1);
       await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
-      await main.getByRole("button",{name:"Einschalten: Sofalicht",exact:true}).click();
-      await main.getByText("Mindestens eine Leuchte gehört bereits zu einer aktiven Wiedergabe. Beende diese zuerst.",{exact:true}).waitFor();
+      await nav.getByRole("button",{name:"Lichtstimmungen starten",exact:true}).click();
+      await sceneCard.getByText("Läuft",{exact:true}).waitFor();
+      assert.equal(await sceneCard.getByRole("button",{name:"Einschalten: Sofalicht",exact:true}).count(),0);
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="scene_start").length),scenesBefore+1);
-      await main.getByRole("button",{name:"Beenden: Sofalicht",exact:true}).click();
-      await main.getByRole("button",{name:"Zurück zur Auswahl",exact:true}).click();
+      await sceneCard.getByRole("button",{name:"Lichtstimmung beenden: Sofalicht",exact:true}).click();
+      await nav.getByRole("button",{name:"Räume",exact:true}).click();
       await main.getByRole("button",{name:/Alle Leuchten/}).click();
       const group=main.getByRole("region",{name:"Leuchten gemeinsam steuern"});
       const groupBefore=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length);
@@ -1949,6 +1978,7 @@ try {
       assert.equal(quick.op,"manual_brightness");assert.equal(quick.device_id,"b");assert.equal(quick.brightness_pct,73);
       assert.deepEqual(await page.evaluate(()=>window.focusNativeTargets.b.rgb),wheelTarget);
       assert.equal(await main.locator(".home-summary").isVisible(),true);
+      await main.locator(".light-card").filter({hasText:"Reference B"}).locator(".lamp-advanced > summary").click();
       const colour=main.getByLabel("Farbe: Reference B",{exact:true});
       // Wait for the previous command to release the real control, then
       // complete exactly one native color-change gesture without Playwright
@@ -2036,6 +2066,7 @@ try {
       const quickB=main.locator(".light-card").filter({hasText:"Reference B"});
       const quickA=main.locator(".light-card").filter({hasText:"Reference A"});
       const quickMissing=main.locator(".light-card").filter({hasText:"Tresen"});
+      for(const card of [quickA,quickB]){const advanced=card.locator(".lamp-advanced");if(!await advanced.evaluate(el=>el.open))await advanced.locator("summary").click();}
       const modeBefore=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length);
       assert.equal(await quickMissing.getByRole("group",{name:"Direkte Farben: Tresen"}).count(),0);
       assert.equal(await quickMissing.getAttribute("data-enrolled"),"false");
@@ -2234,9 +2265,18 @@ try {
         });
         const main=page.locator("lightcadence-ha-panel"),group=main.getByRole("region",{name:"Leuchten gemeinsam steuern"});
         await main.getByText("Verbunden",{exact:true}).waitFor();
+        await main.getByRole("button",{name:/Alle Leuchten/}).click();
+        await main.locator(".group-disclosure > summary").click();
         await group.getByRole("button",{name:"Alle freien Leuchten (3)",exact:true}).click();
         assert.equal(await group.getByRole("button",{name:"Farbe",exact:true}).isDisabled(),false);
         assert.equal(await group.getByRole("button",{name:"Weißlicht",exact:true}).getAttribute("aria-pressed"),"true");
+        // Filtering the overview must never silently change the group.
+        const groupFilter=main.getByRole("searchbox",{name:"Leuchten in der Übersicht suchen"});
+        await groupFilter.fill("__no_matching_lamp__");
+        await group.getByText(/Auswahl enthält auch Leuchten außerhalb/).waitFor();
+        await group.getByText("3 ausgewählt",{exact:true}).waitFor();
+        assert.deepEqual(await page.evaluate(()=>window.mixedGroup.calls),[]);
+        await groupFilter.fill("");
         await group.getByRole("button",{name:"Farbe",exact:true}).click();
         await group.getByLabel("Gruppenfarbe").waitFor();
         await group.getByRole("button",{name:"Weißlicht",exact:true}).click();
@@ -2249,7 +2289,7 @@ try {
         assert.equal(await editor.locator("label.lamp input:checked").count(),3);
         assert.deepEqual(await page.evaluate(()=>window.mixedGroup.calls),[]);
         await editor.getByRole("button",{name:"Musikquellen öffnen",exact:true}).click();
-        await main.getByRole("heading",{name:"Musik und Audioquellen",exact:true}).waitFor();
+        await main.getByRole("heading",{name:"Musikreaktives Licht",exact:true}).waitFor();
         await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
         await group.getByRole("button",{name:"Neue Show aus Auswahl gestalten",exact:true}).waitFor();
         await page.evaluate(()=>window.mixedGroup.lamps[1].entity_id="light.rebound");
@@ -2303,6 +2343,7 @@ try {
         await main.getByRole("button",{name:"Beenden: Gemeinsames Licht",exact:true}).click();
         await main.getByRole("heading",{name:"Aktive Wiedergaben · 0",exact:true}).waitFor();
         await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
+        if(!await main.locator(".group-disclosure").evaluate(el=>el.open))await main.locator(".group-disclosure > summary").click();
         await group.getByRole("button",{name:"Alle freien Leuchten (3)",exact:true}).click();
         await page.evaluate(()=>window.mixedGroup.uncertain=true);
         await group.getByLabel("Gruppenhelligkeit").evaluate(el=>{el.value="55";el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));});
@@ -2340,6 +2381,8 @@ try {
         });
         const main=page.locator("lightcadence-ha-panel"),group=main.getByRole("region",{name:"Leuchten gemeinsam steuern"});
         await main.getByText("Verbunden",{exact:true}).waitFor();
+        await main.getByRole("button",{name:/Alle Leuchten/}).click();
+        await main.locator(".group-disclosure > summary").click();
         await group.getByRole("button",{name:"Alle freien Leuchten (2)",exact:true}).click();
         await group.getByRole("button",{name:"Weißlicht",exact:true}).click();
         assert.equal(await group.getByRole("button",{name:"Gruppe: Kerzenlicht",exact:true}).count(),0);
@@ -2380,29 +2423,59 @@ try {
           await customElements.whenDefined("lightcadence-ha-panel");
           document.querySelector("lightcadence-panel")?.remove();
           const el=document.createElement("lightcadence-ha-panel");
-          const lamps=[{id:"a",name:"Fixture A",entity_id:"light.a",available:true,area_id:"room",area_name:"Wohnzimmer",transport:{kind:"yeelight_tcp",interval_seconds:.1,ct_min_kelvin:1700,ct_max_kelvin:6500}}];
-          const state={schema_version:1,instance_id:"music",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a"],sessions:[],targets:{},audio_sources:[],library:{revision:1,zones:[{id:"room",name:"Wohnzimmer",revision:1,devices:["a"]},{id:"bad",name:"Nicht verfügbar",revision:1,devices:["missing"]}],scenes:[],persistent:true,fault:false}};
-          const ctx=window.musicEntry={state,calls:[]};
+          const lamps=[{id:"a",name:"Fixture A",entity_id:"light.a",available:true,area_id:"room",area_name:"Wohnzimmer",transport:{kind:"yeelight_tcp",interval_seconds:.1,ct_min_kelvin:1700,ct_max_kelvin:6500}},
+            {id:"w",name:"Fixture White",entity_id:"light.w",available:true,area_id:"room",area_name:"Wohnzimmer",transport:{kind:"yeelight_tcp",interval_seconds:.1,white_kelvin:2700}}];
+          const state={schema_version:1,instance_id:"music",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a","w"],sessions:[],targets:{},audio_sources:[],library:{revision:1,zones:[{id:"room",name:"Wohnzimmer",revision:1,devices:["a"]},{id:"mixed",name:"Wohnzimmer gemischt",revision:1,devices:["a","w"]},{id:"bad",name:"Nicht verfügbar",revision:1,devices:["missing"]}],scenes:[],persistent:true,fault:false}};
+          const ctx=window.musicEntry={state,calls:[],hold:false,release:null,nextError:null};
           el.hass={callWS:async msg=>{
             if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["primary"],physical_output_enabled:true,lights:lamps};
-            if(msg.payload){const p=msg.payload;ctx.calls.push(structuredClone(p));if(p.op==="start")state.sessions=[{id:"music-show",zone_id:p.zone_id,phase:"running",revision:1,generation:1,devices:p.devices,effect:p.effect}];if(p.op==="stop")state.sessions=[];}
+            if(msg.payload){const p=msg.payload;ctx.calls.push(structuredClone(p));if(p.op==="start"&&ctx.hold)await new Promise(resolve=>ctx.release=resolve);if(p.op==="start"&&ctx.nextError){const reason=ctx.nextError;ctx.nextError=null;throw reason==="timeout"?new Error("reply missing"):Object.assign(new Error("start refused"),{code:reason});}if(p.op==="start")state.sessions=[{id:"music-show",zone_id:p.zone_id,phase:"running",revision:1,generation:1,devices:p.devices,effect:p.effect}];if(p.op==="stop")state.sessions=[];}
             return structuredClone(state);
           }};
           document.body.append(el);
         });
         const main=page.locator("lightcadence-ha-panel"),nav=main.getByRole("navigation",{name:"Funktionsbereiche"});
         await main.getByText("Verbunden",{exact:true}).waitFor();
-        if(!await nav.locator("details.expert-nav").evaluate(el=>el.open))await nav.getByText("Weitere Werkzeuge",{exact:true}).click();
         await nav.getByRole("button",{name:"Musik",exact:true}).click();
         await main.getByText("Noch keine Musikquelle verbunden.",{exact:true}).waitFor();
         await page.evaluate(()=>window.musicEntry.state.audio_sources=[{id:"digital",name:"Digital",status:"live",kind:"pulse_monitor",beat_count:4,bpm:120,bands:[.3,.4,.2]},{id:"lost",name:"Disconnected",status:"lost",beat_count:0,bpm:null,bands:null}]);
         await main.getByRole("button",{name:"Audioquellen aktualisieren",exact:true}).click();
-        assert.equal(await main.getByRole("button",{name:"Musikshow gestalten: Disconnected",exact:true}).isDisabled(),true);
-        const quick=main.getByText("Musik direkt in einer Lichtgruppe starten",{exact:true});
-        await quick.click();
-        assert.equal(await main.getByRole("button",{name:"Musikshow starten: Nicht verfügbar",exact:true}).isDisabled(),true);
+        assert.equal(await main.getByRole("button",{name:"Erweiterte Show gestalten: Disconnected",exact:true}).isDisabled(),true);
+        const groupChoice=main.getByLabel("Lichtgruppe für Digital",{exact:true});
+        const startColor=main.getByRole("button",{name:"Farbshow starten",exact:true});
+        const startBeat=main.getByRole("button",{name:"Beat-Akzente starten",exact:true});
+        assert.equal(await startColor.isDisabled(),true);
+        await groupChoice.selectOption("mixed");
+        const subset=main.getByRole("group",{name:"Teilnahme der Farbleuchten"});
+        await subset.getByText("Weißlicht / Dimmer bleiben unverändert (1): Fixture White.",{exact:true}).waitFor();
+        assert.equal(await startColor.isDisabled(),true);
+        await subset.getByRole("checkbox",{name:"Nur diese Farbleuchten starten"}).check();
+        assert.equal(await startColor.isEnabled(),true);
         assert.deepEqual(await page.evaluate(()=>window.musicEntry.calls),[]);
-        await main.getByRole("button",{name:"Musikshow starten: Wohnzimmer",exact:true}).click();
+        await startBeat.click();
+        await main.getByRole("heading",{name:"Musik · Wohnzimmer gemischt · nur Farbleuchten",exact:true}).waitFor();
+        const mixed=await page.evaluate(()=>window.musicEntry.calls[0]);
+        assert.deepEqual(mixed.devices,["a"]);assert.equal(mixed.effect.kind,"audio_beat");assert.equal(mixed.stop_policy,"restore");
+        await main.getByRole("button",{name:"Beenden: Musik · Wohnzimmer gemischt · nur Farbleuchten",exact:true}).first().click();
+        await main.getByRole("heading",{name:"Aktive Wiedergaben · 0",exact:true}).waitFor();
+        assert.deepEqual(await page.evaluate(()=>window.musicEntry.calls.map(p=>p.op)),["start","stop"]);
+        await page.evaluate(()=>window.musicEntry.calls.length=0);
+        await nav.getByRole("button",{name:"Musik",exact:true}).click();
+        await groupChoice.selectOption("bad");
+        assert.equal(await startColor.isDisabled(),true);
+        assert.equal(await startBeat.isDisabled(),true);
+        assert.deepEqual(await page.evaluate(()=>window.musicEntry.calls),[]);
+        await groupChoice.selectOption("room");
+        assert.equal(await startColor.isEnabled(),true);
+        assert.equal(await startBeat.isEnabled(),true);
+        assert.deepEqual(await page.evaluate(()=>window.musicEntry.calls),[]);
+        await page.evaluate(()=>window.musicEntry.hold=true);
+        await startColor.click();
+        await main.getByRole("heading",{name:"Musikstart noch nicht abgeschlossen",exact:true}).waitFor();
+        assert.equal(await main.locator("section[aria-labelledby=setup]").isVisible(),false);
+        assert.equal(await main.getByRole("button",{name:"Gleiche Musikstartanfrage prüfen",exact:true}).isDisabled(),true);
+        await page.waitForFunction(()=>typeof window.musicEntry.release==="function");
+        await page.evaluate(()=>{window.musicEntry.hold=false;window.musicEntry.release();});
         await main.getByRole("heading",{name:"Musik · Wohnzimmer",exact:true}).waitFor();
         const started=await page.evaluate(()=>window.musicEntry.calls[0]);
         assert.equal(started.op,"start");assert.equal(started.instance_id,"music");assert.deepEqual(started.devices,["a"]);
@@ -2411,9 +2484,33 @@ try {
         await main.getByRole("button",{name:"Beenden: Musik · Wohnzimmer",exact:true}).first().click();
         await main.getByRole("heading",{name:"Aktive Wiedergaben · 0",exact:true}).waitFor();
         assert.deepEqual(await page.evaluate(()=>window.musicEntry.calls.map(p=>p.op)),["start","stop"]);
-        await page.evaluate(()=>window.musicEntry.calls.length=0);
+        await page.evaluate(()=>{window.musicEntry.calls.length=0;window.musicEntry.nextError="timeout";});
         await nav.getByRole("button",{name:"Musik",exact:true}).click();
-        await main.getByRole("button",{name:"Musikshow gestalten: Digital",exact:true}).click();
+        await groupChoice.selectOption("room");
+        await startColor.click();
+        const pending=main.locator("article.music-pending");
+        const retry=pending.getByRole("button",{name:"Gleiche Musikstartanfrage prüfen",exact:true});
+        await pending.getByText("Betroffene Leuchten: Fixture A.",{exact:true}).waitFor();
+        await page.waitForFunction(()=>!document.querySelector("lightcadence-ha-panel").busy);
+        assert.equal(await retry.isEnabled(),true);
+        await page.evaluate(()=>window.musicEntry.nextError="device_conflict");
+        await retry.click();
+        await page.waitForFunction(()=>!document.querySelector("lightcadence-ha-panel").busy&&window.musicEntry.calls.length===2);
+        assert.deepEqual(await page.evaluate(()=>window.musicEntry.calls[0]),await page.evaluate(()=>window.musicEntry.calls[1]));
+        await page.evaluate(()=>window.musicEntry.state.instance_id="music-restarted");
+        await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
+        await pending.getByText("Die Anfrage gehört zu einer früheren Lichtsteuerung. Prüfe Wiedergaben und tatsächliches Licht.",{exact:true}).waitFor();
+        assert.equal(await retry.isDisabled(),true);
+        assert.equal(await startColor.isDisabled(),true);
+        await pending.getByText("Offene Musikstartanfrage verwerfen",{exact:true}).click();
+        const discard=pending.getByRole("button",{name:"Musikstartanfrage bewusst verwerfen",exact:true});
+        assert.equal(await discard.isDisabled(),true);
+        await pending.getByRole("checkbox",{name:"Ich habe die betroffenen Leuchten und Wiedergaben geprüft."}).check();
+        await discard.click();
+        await pending.waitFor({state:"detached"});
+        assert.equal(await page.evaluate(()=>window.musicEntry.calls.length),2);
+        await page.evaluate(()=>window.musicEntry.calls.length=0);
+        await main.getByRole("button",{name:"Erweiterte Show gestalten: Digital",exact:true}).click();
         const editor=main.locator("section[aria-labelledby=setup]");
         await editor.getByLabel("Musikquelle",{exact:true}).waitFor();
         assert.equal(await editor.getByLabel("Musikquelle",{exact:true}).inputValue(),"digital");
@@ -2461,7 +2558,6 @@ try {
         const main=page.locator("lightcadence-ha-panel");
         await main.getByText("Verbunden",{exact:true}).waitFor();
         const nav=main.getByRole("navigation",{name:"Funktionsbereiche"});
-        if(!await nav.locator("details.expert-nav").evaluate(el=>el.open))await nav.getByText("Weitere Werkzeuge",{exact:true}).click();
         await nav.getByRole("button",{name:"Musik",exact:true}).click();
         const player=main.locator("lightcadence-local-audio");
         const wav=Buffer.alloc(44+48000*2*8);
@@ -2539,6 +2635,7 @@ try {
         });
         const main=page.locator("lightcadence-ha-panel");
         await main.getByText("Verbunden",{exact:true}).waitFor();
+        await main.getByRole("navigation",{name:"Funktionsbereiche"}).getByRole("button",{name:"Lichtstimmungen starten",exact:true}).click();
         await main.getByRole("button",{name:"Musikquelle wählen: Saved music",exact:true}).click();
         const play=main.locator("#play"),start=play.getByRole("button",{name:"Lichtstimmung einschalten",exact:true}),source=play.getByLabel("Musikquelle für Wiedergabe",{exact:true});
         await source.waitFor();
@@ -2559,6 +2656,7 @@ try {
         const calls=await page.evaluate(()=>window.savedWorkflow.calls);
         assert.equal(calls.length,2);assert.deepEqual(calls[0],calls[1]);assert.equal(calls[0].op,"scene_start");assert.equal(calls[0].audio_source,"live-b");assert.equal(calls[0].scene_id,"music");assert.deepEqual(calls[0].devices,["a"]);assert.equal("effect" in calls[0],false);
         await main.getByRole("button",{name:"Beenden: Saved music",exact:true}).click();
+        await openExpert(main);
         await main.getByRole("navigation",{name:"Funktionsbereiche"}).getByRole("button",{name:"Effekte und Shows",exact:true}).click();
         const editor=main.locator("section[aria-labelledby=setup]");
         await editor.getByLabel("Show laden",{exact:true}).selectOption("timed");
@@ -2580,6 +2678,27 @@ try {
         await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
         await plan.waitFor({state:"detached"});
         assert.equal(await editor.getByLabel("HA-Aktion für Zeitstart",{exact:true}).count(),0);
+        // The previous start may have executed before an engine restart.
+        // Never allow stale retries or silently drop its exact request.
+        await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
+        await main.getByRole("navigation",{name:"Funktionsbereiche"}).getByRole("button",{name:"Lichtstimmungen starten",exact:true}).click();
+        await main.getByRole("button",{name:"Musikquelle wählen: Saved music",exact:true}).click();
+        await play.getByLabel("Musikquelle für Wiedergabe",{exact:true}).selectOption("live-b");
+        await page.evaluate(()=>window.savedWorkflow.uncertain=true);
+        await play.getByRole("button",{name:"Lichtstimmung einschalten",exact:true}).click();
+        await play.getByRole("button",{name:"Gleiche Anfrage prüfen",exact:true}).waitFor();
+        const priorCalls=await page.evaluate(()=>window.savedWorkflow.calls.length);
+        await page.evaluate(()=>window.savedWorkflow.state.instance_id="new-engine");
+        await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
+        await play.getByText(/früheren Lichtsteuerung/).waitFor();
+        assert.equal(await play.getByRole("button",{name:"Gleiche Anfrage prüfen",exact:true}).isDisabled(),true);
+        await play.getByText("Offene Anfrage verwerfen",{exact:true}).click();
+        const discard=play.getByRole("button",{name:"Anfrage bewusst verwerfen",exact:true});
+        assert.equal(await discard.isDisabled(),true);
+        await play.getByLabel("Ich habe die Wiedergaben und Leuchten geprüft.",{exact:false}).check();
+        await discard.click();
+        await main.getByRole("heading",{name:"Dein Licht im Überblick"}).waitFor();
+        assert.equal(await page.evaluate(()=>window.savedWorkflow.calls.length),priorCalls);
       }finally{await page.close();}
     }
   });
@@ -2613,6 +2732,7 @@ try {
       const main=page.locator("lightcadence-ha-panel");
       await main.getByText("Verbunden",{exact:true}).waitFor();
       const nav=main.getByRole("navigation",{name:"Funktionsbereiche"});
+      await openExpert(main);
       await nav.getByRole("button",{name:"Effekte und Shows",exact:false}).click();
       const editor=main.locator("section[aria-labelledby=setup]");
       await editor.getByLabel("Show laden",{exact:true}).selectOption("scene");
@@ -2631,7 +2751,8 @@ try {
       await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
       await page.evaluate(()=>{window.pathState.library.spatial_paths[0].geometry_fingerprint="c".repeat(64);window.pathState.library.revision++;});
       await main.getByRole("button",{name:"Aktualisieren",exact:true}).click();
-      await main.locator(".home-summary .scene-card").getByRole("button",{name:"Auswählen",exact:true}).click();
+      await main.getByRole("navigation",{name:"Funktionsbereiche"}).getByRole("button",{name:"Lichtstimmungen starten",exact:true}).click();
+      await main.locator(".home-summary .scene-card").getByRole("button",{name:"Details ansehen",exact:true}).click();
       await main.locator("#play").getByText("Der gespeicherte Lichtweg fehlt oder wurde geändert. Prüfe und speichere die Lichtstimmung erneut.",{exact:true}).waitFor();
       assert.equal(await main.locator("#play").getByRole("button",{name:"Lichtstimmung einschalten",exact:true}).isDisabled(),true);
       assert.equal(await page.evaluate(()=>window.pathCalls.filter(p=>p.op==="scene_start").length),1);
@@ -2667,6 +2788,7 @@ try {
         });
         const main=page.locator("lightcadence-ha-panel");
         await main.getByText("Verbunden",{exact:true}).waitFor();
+        await openExpert(main);
         await main.getByRole("button",{name:"Effekte und Shows",exact:false}).click();
         await main.getByLabel("Lichteffekt",{exact:true}).selectOption("timeline");
         await main.locator(".workspace label.lamp").filter({hasText:"Reference A"}).locator("input").check();
@@ -2740,6 +2862,7 @@ try {
       });
       const main=page.locator("lightcadence-ha-panel");
       await main.getByText("Verbunden",{exact:true}).waitFor();
+      await main.getByRole("navigation",{name:"Funktionsbereiche"}).getByRole("button",{name:"Lichtstimmungen starten",exact:true}).click();
       await main.getByRole("button",{name:"Lichtstimmung gestalten",exact:true}).click();
       const designer=main.locator("lightcadence-scene-drafts").getByRole("region",{name:"Lichtstimmung gestalten"});
       await designer.getByLabel("Name der neuen Lichtstimmung",{exact:true}).fill("Abendlicht");
@@ -2898,7 +3021,8 @@ try {
     });
     const main=page.locator("lightcadence-ha-panel");
     await main.getByText("Verbunden",{exact:true}).waitFor();
-    await main.getByRole("button",{name:"Lichtstimmung gestalten",exact:true}).click();
+    await main.getByRole("navigation",{name:"Funktionsbereiche"}).getByRole("button",{name:"Lichtstimmungen starten",exact:true}).click();
+      await main.getByRole("button",{name:"Lichtstimmung gestalten",exact:true}).click();
     const designer=main.locator("lightcadence-scene-drafts").getByRole("region",{name:"Lichtstimmung gestalten"});
     await designer.getByLabel("Gespeicherter Entwurf",{exact:true}).selectOption("draft-id");
     const publish=designer.getByRole("button",{name:"Lichtstimmung bereitstellen",exact:true});
@@ -2910,7 +3034,8 @@ try {
     assert.deepEqual(calls.map(p=>p.op),["scene_draft_review","scene_draft_publish"]);
     assert.equal(calls[1].draft_id,"draft-id");assert.equal(calls[1].draft_revision,1);assert.equal(calls[1].fingerprint,"b".repeat(64));
     await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
-    await main.locator(".home-summary .scene-card").getByRole("button",{name:"Auswählen",exact:true}).click();
+    await main.getByRole("navigation",{name:"Funktionsbereiche"}).getByRole("button",{name:"Lichtstimmungen starten",exact:true}).click();
+      await main.locator(".home-summary .scene-card").getByRole("button",{name:"Details ansehen",exact:true}).click();
     await main.locator("#play").getByText("Lamp c: Aus",{exact:true}).waitFor();
     await main.locator("#play").getByText("Lamp d: Unverändert",{exact:true}).waitFor();
     assert.equal(await page.evaluate(()=>window.fixedCalls.length),2);
@@ -2926,8 +3051,10 @@ try {
     assert.deepEqual(updated.map(p=>p.op),["scene_draft_review","scene_draft_publish","scene_draft_review","scene_draft_publish"]);
     assert.equal(updated[3].replace_scene_id,"fixed-id");
     await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
+    await main.getByRole("navigation",{name:"Funktionsbereiche"}).getByRole("button",{name:"Lichtstimmungen starten",exact:true}).click();
     assert.equal(await main.locator(".home-summary .scene-card").count(),1);
-    await main.locator(".home-summary .scene-card").getByRole("button",{name:"Auswählen",exact:true}).click();
+    await main.getByRole("navigation",{name:"Funktionsbereiche"}).getByRole("button",{name:"Lichtstimmungen starten",exact:true}).click();
+      await main.locator(".home-summary .scene-card").getByRole("button",{name:"Details ansehen",exact:true}).click();
     await main.locator("#play").getByRole("button",{name:"Lichtstimmung einschalten",exact:true}).click();
     await main.getByRole("button",{name:"Beenden: Abendlicht",exact:true}).waitFor();
     const start=await page.evaluate(()=>window.fixedCalls.at(-1));
@@ -3025,6 +3152,7 @@ try {
       });
       const main=page.locator("lightcadence-ha-panel"),nav=main.getByRole("navigation",{name:"Funktionsbereiche"});
       await main.getByText("Verbunden",{exact:true}).waitFor();
+      await openExpert(main);
       await nav.getByRole("button",{name:"Geräte verwalten",exact:true}).click();
       await main.getByRole("button",{name:"Farbe und Helligkeit abgleichen: Tresen",exact:true}).click();
       const cal=main.locator("lightcadence-calibration");
@@ -3138,12 +3266,13 @@ try {
           const rect=q=>root.querySelector(q).getBoundingClientRect();
           return {width:m.clientWidth,scrollWidth:m.scrollWidth,firstRoom:(rect(".room-card").top-top)/zoom,
             roomBottom:(rect(".room-card").bottom-top)/zoom,sceneShortcut:(rect(".home-heading button").top-top)/zoom,
-            firstScene:(rect(".scene-card").top-top)/zoom,
+            firstSceneCount:root.querySelectorAll(".scene-card").length,firstLampCount:root.querySelectorAll(".light-card").length,
             touch:[...root.querySelectorAll(".primary-workspace .quick-tile,.primary-workspace .expert-nav>summary,.primary-workspace .safety-notice>summary,.home-heading button")].filter(e=>e.getBoundingClientRect().height>0).every(e=>e.getBoundingClientRect().height/zoom>=43.9)};
         },spec.zoom);
         assert.ok(layout.scrollWidth<=layout.width+1,JSON.stringify(layout));
         assert.ok(layout.firstRoom<=560&&layout.roomBottom<=spec.height/spec.zoom,JSON.stringify(layout));
         assert.ok(layout.sceneShortcut<=500,JSON.stringify(layout));
+        assert.equal(layout.firstSceneCount,0);assert.equal(layout.firstLampCount,0);
         assert.ok(layout.touch,JSON.stringify(layout));
         console.log("PRIMARY_MOBILE_LAYOUT",JSON.stringify({...spec,...layout}));
         const details=main.locator(".safety-notice");
@@ -3153,13 +3282,17 @@ try {
         await details.locator("summary").click();
         await main.getByRole("button",{name:"Zu Lichtstimmungen",exact:true}).click();
         await page.waitForFunction(()=>{const e=document.querySelector("lightcadence-ha-panel").shadowRoot.querySelector("#home-scenes");return e.getBoundingClientRect().top>=0&&e.getBoundingClientRect().top<innerHeight/2&&e===e.getRootNode().activeElement;});
-        await main.locator(".scene-card").first().getByRole("button",{name:"Auswählen",exact:true}).click();
+        await main.getByRole("searchbox",{name:"Lichtstimmungen suchen"}).fill("Lichtstimmung 1");
+        assert.ok(await main.locator(".scene-card").count()>0);
+        await main.getByRole("searchbox",{name:"Lichtstimmungen suchen"}).fill("");
+        assert.equal(await main.locator(".scene-card").count(),16);
+        await main.locator(".scene-card").first().getByRole("button",{name:"Details ansehen",exact:true}).click();
         await main.locator("#play").getByRole("heading",{name:"Lichtstimmung 1",exact:true}).waitFor();
         assert.equal(await page.evaluate(()=>window.mobileLayout.calls.filter(x=>x.payload).length),0);
         await page.evaluate(()=>{window.mobileLayout.state.sessions=[{id:"running",zone_id:"z",phase:"running",revision:1,generation:1,devices:["l0"],effect:{kind:"static"},scene_origin:{scene_id:"s0",scene_revision:1,scene_name:"Lichtstimmung 1"}}]});
         const bar=main.locator(".session-bar");
         await bar.getByRole("button",{name:"Beenden: Lichtstimmung 1",exact:true}).waitFor();
-        await main.getByRole("navigation",{name:"Funktionsbereiche"}).getByRole("button",{name:"Effekte und Shows",exact:false}).click();
+        await main.getByRole("navigation",{name:"Funktionsbereiche"}).getByRole("button",{name:"Räume",exact:true}).click();
         await bar.getByRole("button",{name:"Beenden: Lichtstimmung 1",exact:true}).click();
         await bar.getByText("0 aktive Wiedergaben",{exact:true}).waitFor();
         assert.deepEqual(await page.evaluate(()=>window.mobileLayout.calls.filter(x=>x.payload).map(x=>x.payload.op)),["stop"]);
@@ -3202,6 +3335,7 @@ try {
         });
         const main=page.locator("lightcadence-ha-panel");
         await main.getByText("Verbunden",{exact:true}).waitFor();
+        await openExpert(main);
         await main.getByRole("button",{name:"Geräte verwalten",exact:true}).click();
         const devices=main.locator(".device-page");
         await devices.getByRole("heading",{name:"Geräte verwalten",exact:true}).waitFor();
@@ -3242,7 +3376,9 @@ try {
         await devices.getByText("Tuya LAN 3.5",{exact:true}).waitFor();
         await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
         const nav=main.getByRole("navigation",{name:"Funktionsbereiche"});
-        assert.equal(await nav.locator("details.expert-nav").getByRole("button",{name:"Geräte verwalten",exact:false}).count(),0);
+        assert.equal(await nav.getByRole("button",{name:"Geräte verwalten",exact:false}).isVisible(),false);
+        await nav.locator("details.expert-nav > summary").click();
+        await openExpert(main);
         await nav.getByRole("button",{name:"Geräte verwalten",exact:false}).click();
         await devices.getByText("Tuya LAN 3.5",{exact:true}).waitFor();
         await devices.getByRole("button",{name:"Einzeltest vorbereiten: Fixture A"}).click();

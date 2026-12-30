@@ -93,6 +93,10 @@ export const workspaceStyles=css`
   .home-dimmer output{font-variant-numeric:tabular-nums}
   .lights-heading span{color:var(--secondary-text-color,#aab2bf);font-size:.875rem}
   .light-card,.scene-card{background:var(--card-background-color,#202735)}
+  .scene-card .scene-card-state{font-size:.875rem;line-height:1.35;margin:0;min-block-size:2.4em;overflow-wrap:anywhere;color:var(--secondary-text-color,#aab2bf)}
+  .scene-card[data-scene-state="active"]{border:2px solid var(--primary-color,#237db8)}
+  .scene-card[data-scene-state="active"] .scene-card-state{color:var(--primary-text-color);font-weight:600}
+  .scene-card button{min-block-size:44px;inline-size:100%;margin-block-start:2px}
   .home-scene-actions{display:flex;flex-wrap:wrap;gap:8px;margin-block-start:12px}
   #native-ha-scenes{margin-block:12px;padding:12px;border:1px solid var(--divider-color,#888);border-radius:12px}
   #native-ha-scenes>summary{cursor:pointer;font-weight:600;min-block-size:32px}
@@ -270,4 +274,18 @@ export const workspaceStyles=css`
     .target{flex-wrap:wrap;gap:8px}
     .target button{margin-inline-start:auto}
   }
+  /* Everyday navigation and explicit room/scene choice. Expert sections stay reachable. */
+  .daily-nav.quick-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,8.5rem),1fr));gap:8px}
+  .music-quickstart{display:grid;gap:8px;padding:12px;border:1px solid var(--divider-color,#888);border-radius:12px;margin-block:10px}
+  .music-quickstart label,.music-quickstart select{min-inline-size:0;max-inline-size:100%}
+  .music-quickstart select{inline-size:100%;min-block-size:44px}
+  .music-quickstart button{min-block-size:44px;flex:1 1 10rem}
+  .music-subset{border:1px solid var(--divider-color,#596273);border-radius:8px;padding:8px;display:grid;gap:4px}
+  .music-subset p{margin:0;overflow-wrap:anywhere}
+  .music-subset label{display:flex;align-items:center;gap:8px;min-block-size:44px;overflow-wrap:anywhere}
+  .music-subset input{flex:0 0 auto}
+  .music-file{border:1px solid var(--divider-color,#888);border-radius:12px;padding:8px;margin-block:12px}
+  .music-file>summary{cursor:pointer;min-block-size:44px;align-content:center;font-weight:650}
+  .lamp-advanced,.group-disclosure{inline-size:100%;min-inline-size:0}
+  .lamp-advanced>summary,.group-disclosure>summary{cursor:pointer;min-block-size:44px;align-content:center;font-weight:600;overflow-wrap:anywhere}
 `;

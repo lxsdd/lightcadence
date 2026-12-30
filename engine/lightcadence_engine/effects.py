@@ -4,6 +4,7 @@ from enum import StrEnum
 from math import cos, isfinite, pi, nextafter, inf
 import colorsys
 from .tempo import TempoMap, Marker, decode_tempo, decode_markers, number
+from .audio import AudioSignal
 
 
 def linear_channel(channel: int) -> float:
@@ -19,11 +20,15 @@ class EffectKind(StrEnum):
     SCANNER = "scanner"
     PULSE = "pulse"
     AUDIO_SPECTRUM = "audio_spectrum"
+    AUDIO_BEAT = "audio_beat"
     STATIC = "static"
     MIXED_STATIC = "mixed_static"
     WHITE = "white"
     LAYERED = "layered"
     TIMELINE = "timeline"
+
+
+AUDIO_KINDS = (EffectKind.AUDIO_SPECTRUM, EffectKind.AUDIO_BEAT)
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,7 +138,7 @@ class Effect:
                             raise ValueError("unrepresentable clip duration")
                 if self.tempo_map.points[-1].beat > self.authored_duration:
                     raise ValueError("tempo point outside timeline")
-            needs_audio = any(c.layer.effect.kind is EffectKind.AUDIO_SPECTRUM for t in self.tracks for c in t.clips)
+            needs_audio = any(c.layer.effect.kind in AUDIO_KINDS for t in self.tracks for c in t.clips)
         elif self.tracks or self.loop is not True:
             raise ValueError("timeline fields require timeline effect")
         elif self.kind is EffectKind.LAYERED:
@@ -141,11 +146,11 @@ class Effect:
                 raise ValueError("nonempty flat layer stack required")
             if any(layer.effect.audio_source is not None and layer.effect.audio_source != self.audio_source for layer in self.layers):
                 raise ValueError("one audio source per show")
-            needs_audio = any(layer.effect.kind is EffectKind.AUDIO_SPECTRUM for layer in self.layers)
+            needs_audio = any(layer.effect.kind in AUDIO_KINDS for layer in self.layers)
         else:
             if self.layers:
                 raise ValueError("layers require layered effect")
-            needs_audio = self.kind is EffectKind.AUDIO_SPECTRUM
+            needs_audio = self.kind in AUDIO_KINDS
         if needs_audio:
             if not isinstance(self.audio_source, str) or not self.audio_source.strip():
                 raise ValueError("select an audio source")
@@ -275,6 +280,15 @@ class Effect:
                 target = layer.effect.render(elapsed, position, audio)
                 rgb = compose_target(rgb, target, layer.opacity * gain, layer.blend)
             return finish_composition(rgb, self.brightness)
+        if self.kind is EffectKind.AUDIO_BEAT:
+            pulse = audio.beat_pulse if isinstance(audio, AudioSignal) else 0.
+            if type(pulse) not in (int,float) or not isfinite(pulse) or not 0 <= pulse <= 1:
+                raise ValueError("invalid beat envelope")
+            # User's existing brightness ceiling and chosen color are
+            # preserved. Quiet background, smooth onset decay, no strobe
+            # generator or periodic extrapolation from estimated BPM.
+            level = .08 + .92 * pulse
+            return LightTarget(*self.color, min(self.brightness, self.brightness * level))
         if self.kind is EffectKind.AUDIO_SPECTRUM:
             bands = audio if audio is not None else (.06, .06, .06)
             LightTarget(*bands, 1.)
@@ -618,7 +632,7 @@ def decode_effect(value, *, template=False):
                 child = layer["effect"]
                 if not isinstance(child, dict) or not base <= child.keys() or not child.keys() <= base | {"kelvin"} or child["kind"] in ("layered", "timeline", "mixed_static"):
                     raise ValueError("invalid clip effect")
-                if child["kind"] == "audio_spectrum":
+                if child["kind"] in ("audio_spectrum", "audio_beat"):
                     if template:
                         source = "selection-required"
                     child = {**child, "audio_source": source}
@@ -644,7 +658,7 @@ def decode_effect(value, *, template=False):
             child = raw["effect"]
             if not isinstance(child, dict) or not base <= child.keys() or not child.keys() <= base | {"kelvin"} or child["kind"] in ("layered", "timeline", "mixed_static"):
                 raise ValueError("invalid nested effect")
-            if child["kind"] == "audio_spectrum":
+            if child["kind"] in ("audio_spectrum", "audio_beat"):
                 if template:
                     source = "selection-required"
                 child = {**child, "audio_source": source}
@@ -652,7 +666,7 @@ def decode_effect(value, *, template=False):
         params.update(layers=tuple(layers), audio_source=source)
     elif raw_layers is not None:
         raise ValueError("layers require layered effect")
-    elif template and kind is EffectKind.AUDIO_SPECTRUM:
+    elif template and kind in AUDIO_KINDS:
         params["audio_source"] = "selection-required"
     return Effect(kind, **params)
 

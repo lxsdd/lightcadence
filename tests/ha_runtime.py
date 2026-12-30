@@ -1058,6 +1058,34 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             assert not denied["success"],denied
             closed=await command(audio_ws,6,"lightcadence/browser_audio",entry_id=entry_id,payload={"op":"close","instance_id":runtime.instance_id,"source_id":sid})
             assert closed["success"] and sid not in runtime.audio.sources,closed
+        # The Windows adapter uses this same authenticated native HA route.
+        line_open={**opened,"kind":"line_input"}
+        async with await auth(session,ordinary) as forbidden_line:
+            denied=await command(forbidden_line,1,"lightcadence/browser_audio",entry_id=entry_id,payload=line_open)
+            assert not denied["success"] and denied["error"]["code"]=="unauthorized",denied
+        async with await auth(session,admin) as line_ws:
+            result=await command(line_ws,1,"lightcadence/browser_audio",entry_id=entry_id,payload=line_open)
+            assert result["success"],result
+            sid=result["result"]["source_id"]
+            assert runtime.audio.sources[sid].kind=="ha_line_input"
+            async with await auth(session,admin) as other_line:
+                denied=await command(other_line,1,"lightcadence/browser_audio",entry_id=entry_id,payload=opened)
+                assert not denied["success"],denied
+            silence={"op":"frame","instance_id":runtime.instance_id,"source_id":sid,"sequence":0,"pcm":base64.b64encode(bytes(4096)).decode("ascii")}
+            accepted=await command(line_ws,2,"lightcadence/browser_audio",entry_id=entry_id,payload=silence)
+            assert accepted["success"],accepted
+            await asyncio.sleep(.045)
+            accepted=await command(line_ws,3,"lightcadence/browser_audio",entry_id=entry_id,payload={**silence,"sequence":1,"pcm":frame})
+            assert accepted["success"],accepted
+            from engine.lightcadence_engine.effects import Effect, EffectKind
+            beat=Effect(EffectKind.AUDIO_BEAT,audio_source=sid,brightness=.5)
+            onset=runtime.audio.sources[sid].beat_at
+            assert onset is not None
+            assert beat.render(0,0,runtime.audio.signal(sid,onset)).brightness==.5
+            assert abs(beat.render(0,0,runtime.audio.signal(sid,onset+.3)).brightness-.04)<1e-9
+            closed=await command(line_ws,4,"lightcadence/browser_audio",entry_id=entry_id,payload={"op":"close","instance_id":runtime.instance_id,"source_id":sid})
+            assert closed["success"] and sid not in runtime.audio.sources,closed
+        print("HA_RUNTIME_LINE_INPUT_BEAT=PASS")
         assert len(authority.writes)==before_audio_writes
         print("HA_RUNTIME_BROWSER_PCM_SOURCE_OWNERSHIP=PASS")
 
@@ -1786,8 +1814,8 @@ async def simulation_path(hass, session, admin, ordinary, real_light, *, physica
 
 
 async def main():
-    if os.environ.get("LIGHTCADENCE_TEST_HA_TARGET") == "2026.12.2":
-        assert HA_VERSION == "2026.12.2", HA_VERSION
+    if os.environ.get("LIGHTCADENCE_TEST_HA_TARGET") == "2026.12.4":
+        assert HA_VERSION == "2026.12.4", HA_VERSION
     else:
         assert HA_VERSION == "2026.11.2", HA_VERSION
     engine = web.AppRunner(create_app(TOKEN), access_log=None)

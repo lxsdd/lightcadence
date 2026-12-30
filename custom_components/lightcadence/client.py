@@ -178,7 +178,10 @@ class EngineClient:
             self.browser_audio = None
         active = self.browser_audio
         if op == "open":
-            if set(body) != {"op", "instance_id"} or active is not None:
+            # Explicit, connection-owned line input shares the exact same
+            # existing admin-only bridge and exclusive source slot as a file.
+            if active is not None or not (set(body) == {"op", "instance_id"} or
+                    (set(body) == {"op", "instance_id", "kind"} and body["kind"] == "line_input")):
                 raise ValueError("browser source already active or invalid open")
         else:
             if active is None or active[0] is not owner or active[1] != instance or active[2] != body.get("source_id"):
@@ -200,8 +203,10 @@ class EngineClient:
         self.browser_audio_busy = True
         try:
             if op == "open":
+                line = body.get("kind") == "line_input"
                 result = await self._audio_request("/audio/source", payload={"op":"open", "instance_id":instance,
-                    "name":"Lokale Musikdatei", "kind":"browser_file", "clock_mapping":"arrival_only"})
+                    "name":"Line-In (DJ-Audio)" if line else "Lokale Musikdatei",
+                    "kind":"ha_line_input" if line else "browser_file", "clock_mapping":"arrival_only"})
                 sid = result.get("source_id")
                 if not isinstance(sid,str) or str(UUID(sid)) != sid or result.get("sample_rate") != 48000 or result.get("frame_samples") != 2048 or result.get("format") != "s16le_mono":
                     raise EngineError("audio_unavailable")

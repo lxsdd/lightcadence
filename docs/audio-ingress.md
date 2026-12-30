@@ -63,3 +63,31 @@ Browser-local file playback is conservatively available only on local-looking HA
 A new physical or preview audio show requires an active PCM source at the existing freshness boundary, including digital silence. Waiting, lost and missing sources are refused. Physical admission checks before capture, after capture and immediately before publishing a new session. The exact already admitted request is a historical receipt, not a new start; its idempotent check remains available after source loss. Running sessions retain the existing fallback fade and do not manufacture beats. Read-only saved-scene samples still identify fallback rather than measured light.
 
 The onset stability gate remains the median-based interval consistency check; BPM is calculated from the duration of consecutive intervals to reduce PCM block rounding error. An implicit standalone one/two-device spectrum now exposes all three bands within the existing brightness ceiling. Its initial layout is frozen on admission; explicit spatial paths, nested layers, and default groups with three or more devices retain their existing mapping. No stored definitions are changed. Tests use synthetic PCM and loopback transport only, not a claim of optical or playback synchronization.
+
+## Windows DJ Line-In (DirectShow, explicit input)
+
+For an external DJ mixer/controller, connect an appropriate line-level output
+to an actual PC line input or USB audio interface. A headphone/microphone jack
+is not automatically a line input. Keep the master playback path independent.
+
+The optional `ha_line_input.py` adapter uses Python 3.12+, websockets 16.x and
+an existing FFmpeg executable with DirectShow. Select the Windows recording
+device explicitly; no playback, recording, discovery, automatic reconnect or
+light commands occur. Example (replace the address and device with your own):
+
+```powershell
+python -m pip install "websockets==16.0"
+& "C:\ffmpeg\bin\ffmpeg.exe" -hide_banner -list_devices true -f dshow -i dummy
+python "$HOME\Downloads\ha_line_input.py" --ha "https://192.168.0.10:8123" --ffmpeg "C:\ffmpeg\bin\ffmpeg.exe" --device "Line In (USB Audio)"
+```
+
+Use a trusted local TLS certificate matching the IP, or explicitly opt in to
+`--allow-insecure-lan` for HTTP only on a trusted isolated LAN (the admin token
+is transmitted unencrypted there). The token is entered in a hidden prompt
+and not stored. Start the adapter first; in LightCadence → Musik choose
+Line-In (DJ-Audio), a configured light group and Farbshow or Beat-Akzente.
+Mixed groups require explicit consent to leave white-only lights unchanged.
+Stop the light session to restore its original state and Ctrl+C to close the
+source. Source loss fades to ambient; no predicted beats or automatic replay.
+Audio arrival is not a verified presentation clock; optical synchronization
+and real Windows capture remain separate practical acceptance.

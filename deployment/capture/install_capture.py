@@ -84,7 +84,7 @@ def preflight(ha_config,source,hashes,*,approve=False):
     require(Path("/usr/bin/python3").is_file() and Path("/usr/bin/ffmpeg").is_file(),"CAPTURE_EXISTING_DEPENDENCIES_REQUIRED")
     config=Path(ha_config)
     require(config.resolve(strict=True)==config,"CAPTURE_CONFIG_SYMLINK")
-    protected(config)
+    for parent in (*reversed(config.parents),config):protected(parent)
     info=json.loads(run("docker","inspect","homeassistant"))[0]
     mounts=[m for m in info.get("Mounts",[]) if m["Destination"]=="/config"]
     require(len(mounts)==1 and mounts[0]["Type"]=="bind" and mounts[0]["Source"]==str(config),"CAPTURE_HA_BIND_MISMATCH")
@@ -97,12 +97,16 @@ def preflight(ha_config,source,hashes,*,approve=False):
     from capture_broker import ApprovedProfile
     import LightCadence_DJ_LineIn_R24 as r24
     rows=[r for r in r24.list_alsa_devices("/usr/bin/ffmpeg") if r.selector==SELECTOR]
-    require(len(rows)==1 and "USB" in rows[0].label.upper() and "CODEC" in rows[0].label.upper(),"CAPTURE_UCA202_UNIQUE_SELECTOR_REQUIRED")
+    require(len(rows)==1 and "USB" in rows[0].label.upper(),"CAPTURE_UCA202_UNIQUE_SELECTOR_REQUIRED")
     proc=Path("/proc/asound");cards=[p for p in proc.glob("card*") if p.name[4:].isdigit() and (p/"id").is_file() and (p/"id").read_text().strip()=="CODEC"]
     require(len(cards)==1,"CAPTURE_CARD_AMBIGUOUS")
     sysdev=(Path("/sys/class/sound")/cards[0].name/"device").resolve(strict=True)
     usb=next((p for p in (sysdev,*sysdev.parents) if (p/"idVendor").is_file() and (p/"idProduct").is_file()),None)
     require(usb is not None,"CAPTURE_USB_IDENTITY_MISSING")
+    # /proc PCM labels often say only "USB Audio". The actual USB device
+    # product descriptor, not that generic PCM label, supplies the identity.
+    product=(usb/"product").read_text().strip() if (usb/"product").is_file() else ""
+    require("CODEC" in product.upper() or "UCA202" in product.upper(),"CAPTURE_USB_PRODUCT_UNCONFIRMED")
     profile=dict(selector=SELECTOR,label=rows[0].label,usb_vendor=(usb/"idVendor").read_text().strip(),usb_product=(usb/"idProduct").read_text().strip(),usb_port=usb.name)
     ApprovedProfile(**profile).argv()
     print("LC_CAPTURE_PROFILE_OBSERVED",json.dumps(profile,ensure_ascii=False),flush=True)

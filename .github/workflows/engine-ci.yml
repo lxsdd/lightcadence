@@ -136,7 +136,7 @@ jobs:
       - name: Original engine and loopback HTTP positive and negative regressions
         id: engine_regression
         if: ${{ !cancelled() && steps.source_verified.outcome == 'success' && steps.engine_image.outcome == 'success' && steps.compile_original.outcome == 'success' }}
-        run: docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 --cap-drop ALL -v "$PWD/tests:/app/tests:ro" lightcadence-ci python -m unittest discover -s tests -v
+        run: docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 --cap-drop ALL -v "$PWD/tests:/app/tests:ro" -v "$PWD/custom_components:/app/custom_components:ro" lightcadence-ci python -m unittest discover -s tests -v
       - name: Integrated standalone synthetic workbench browser and engine
         id: workbench_regression
         if: ${{ !cancelled() && steps.source_verified.outcome == 'success' && steps.engine_image.outcome == 'success' && steps.frontend_build.outcome == 'success' && steps.browser_runtime.outcome == 'success' }}

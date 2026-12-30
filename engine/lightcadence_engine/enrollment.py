@@ -146,6 +146,7 @@ class ProfiledChroma:
         self._off_attempted = False
         self._off_confirmed = False
         self._stop_basis = None
+        self._external_recovery_state = False
         if transport_factory is None:
             if profile.transport != "chroma_v2":
                 raise ValueError("explicit transport composition required")
@@ -207,6 +208,7 @@ class ProfiledChroma:
         self._off_original = None
         self._off_attempted = self._off_confirmed = False
         self._stop_basis = None
+        self._external_recovery_state = False
 
     async def maintain(self):
         if self._off_original is None:
@@ -254,12 +256,18 @@ class ProfiledChroma:
     async def apply_stop(self, intent):
         if intent.device_id != self.profile.device_id:
             return False
+        external_state = getattr(self.transport,"external_state",False) or self._external_recovery_state
+        self._external_recovery_state = external_state
         self.transport.close()
         if self.state_allowed is not None and not self.state_allowed(intent.device_id, intent.state):
             return False
         current = await self.observe()
         if current == intent.state:
             return True
+        if external_state:
+            # Positive evidence of an outside state change is not permission
+            # for automatic restoration. Retain the unresolved original.
+            return False
         # Keep the actual pre-write basis across an uncertain response. An
         # ordinary follow-up Stop is read-only; only explicit isolated retry
         # may perform a conditional transaction against this exact basis.
@@ -284,6 +292,18 @@ class ProfiledChroma:
             return self._off_attempted and not self._off_confirmed
         check=getattr(self.transport,"terminal_failure",None)
         return callable(check) and check() is True
+
+    def recovery_deadline(self):
+        deadline=getattr(self.transport,"recovery_deadline",None)
+        if self._off_original is None and callable(deadline):
+            return deadline()
+        return None
+
+    async def recover(self,current):
+        method=getattr(self.transport,"recover",None)
+        if self._off_original is not None or not callable(method):
+            return False
+        return await method(current)
 
     def maintenance_deadline(self):
         if self._off_original is not None:
@@ -930,6 +950,7 @@ class PhysicalSessions:
 
     async def close(self):
         """Called after command admission and rendering have stopped."""
+        self.output.cancel_recovery()
         try:
             await self.output.drain()
             await self.output.drain_stops()

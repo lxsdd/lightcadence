@@ -177,13 +177,16 @@ class TuyaStatePort:
 
     @staticmethod
     def submit(device, values):
-        reply = device.set_multiple_values(values, nowait=False)
+        try:
+            reply = device.set_multiple_values(values, nowait=False)
+        except Exception:
+            raise TuyaError("Tuya write I/O failed") from None
         # Empty ACK can be valid, but only with a successful correlated
         # protocol return code. ACK is never independent state confirmation.
-        if (device.cmd_retcode != 0 or
-                (reply is not None and
-                 (not isinstance(reply, dict) or "Err" in reply or "Error" in reply))):
-            raise TuyaError("Tuya write uncertain or rejected")
+        if type(device.cmd_retcode) is not int or device.cmd_retcode != 0:
+            raise TuyaError("Tuya write protocol return not successful")
+        if reply is not None and (not isinstance(reply, dict) or "Err" in reply or "Error" in reply):
+            raise TuyaError("Tuya write ACK unavailable or rejected")
 
     async def read(self, profile):
         b = self.binding(profile)

@@ -36,6 +36,9 @@ class FakeEngine(EngineClient):
         self.open_calls=0;self.close_calls=0;self.frames=[];self.fail_open=False
         self.fail_frames=False;self.fail_close=False;self.open_gate=None;self.open_started=asyncio.Event()
         self.frame_delay=0
+        self.frame_faults=[];self.attempted_frames=[]
+        self.expire_on_failure=False;self.recovery_gate=None;self.replace_owner_on_failure=None
+        self.recovery_entered=asyncio.Event();self._fault_seen=False
     async def state(self):
         return {"instance_id":INSTANCE}
     async def _audio_request(self,path,*,payload=None,data=None,params=None):
@@ -51,7 +54,21 @@ class FakeEngine(EngineClient):
         if self.fail_frames: raise EngineError("audio_unavailable")
         if self.frame_delay: await asyncio.sleep(self.frame_delay)
         assert path=="/audio/frame/"+SID and len(data)==4096 and data==bytes(4096)
-        self.frames.append(int(params["sequence"]))
+        seq=int(params["sequence"]);self.attempted_frames.append(seq)
+        if self.frame_faults:
+            fault=self.frame_faults.pop(0)
+            if fault:
+                self._fault_seen=True
+                if self.expire_on_failure:
+                    old=self.browser_audio
+                    self.browser_audio=(*old[:3],time.monotonic()-5.1)
+                if self.replace_owner_on_failure is not None:
+                    self.browser_audio=(self.replace_owner_on_failure,*self.browser_audio[1:])
+                raise EngineError(fault)
+        if self._fault_seen and self.recovery_gate:
+            self.recovery_entered.set()
+            await self.recovery_gate.wait()
+        self.frames.append(seq)
         return {"accepted":True}
 
 def child_argv(mode):
@@ -133,7 +150,8 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
     async def test_idle_service_and_ha_restart_never_capture(self):
         self.assertEqual(await self.ctrl.request({"op":"status"}),{
             "phase":"idle","error":None,"profile":"dj_usb","frames_confirmed":0,"skipped":0,
-            "source_id":None,"cleanup":"confirmed","capture_stopped":True,"engine_source_closed":True,"broker_state":"idle"})
+            "source_id":None,"cleanup":"confirmed","capture_stopped":True,"engine_source_closed":True,"broker_state":"idle",
+            "frames_unconfirmed":0,"recoveries":0,"last_error":None,"last_attempted_sequence":None})
         await asyncio.sleep(.08)
         self.assertEqual(self.spawned,[])
         new=CaptureController(FakeEngine(),str(self.path),self.connect)
@@ -151,6 +169,102 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.engine.browser_audio)
         self.assertIsNotNone(self.spawned[0].returncode)
         self.assertEqual(self.broker.status(),"IDLE")
+    async def test_fresh_same_source_after_transient_never_replay(self):
+        await self.running()
+        sid=self.ctrl.source_id;before=self.ctrl.frames_confirmed
+        self.engine.frame_faults=["audio_ack_unconfirmed"]
+        await until(lambda:self.ctrl.recoveries==1)
+        self.assertEqual(self.ctrl.phase,"running")
+        self.assertEqual(self.ctrl.source_id,sid)
+        self.assertEqual(self.engine.browser_audio[2],sid)
+        self.assertEqual(self.engine.open_calls,1)
+        self.assertEqual(len(self.spawned),1)
+        self.assertEqual(self.ctrl.frames_unconfirmed,1)
+        self.assertEqual(self.ctrl.last_error,"audio_ack_unconfirmed")
+        self.assertIsNone(self.ctrl.error)
+        self.assertGreater(self.ctrl.frames_confirmed,before)
+        self.assertEqual(sorted(set(self.engine.attempted_frames)),self.engine.attempted_frames)
+        self.assertGreaterEqual(self.ctrl.skipped,1)
+    async def test_rate_limit_recovery_without_restart(self):
+        await self.running()
+        self.engine.frame_faults=["audio_frame_rate_limited"]
+        await until(lambda:self.ctrl.recoveries==1)
+        self.assertEqual(self.ctrl.source_id,SID)
+        self.assertEqual(self.engine.open_calls,1)
+    async def test_repeated_transient_failure_has_bounded_attempts(self):
+        await self.running()
+        before=len(self.engine.attempted_frames)
+        self.engine.frame_faults=["audio_transport_unconfirmed"]*10
+        await until(lambda:self.ctrl.phase=="failed")
+        self.assertEqual(self.ctrl.error,"engine_recovery_exhausted")
+        self.assertEqual(self.ctrl.frames_unconfirmed,3)
+        self.assertEqual(len(self.engine.attempted_frames)-before,3)
+        self.assertEqual(self.engine.open_calls,1)
+        self.assertEqual(self.engine.close_calls,1)
+        self.assertEqual(self.broker.status(),"IDLE")
+    async def test_hard_missing_or_identity_failure_does_not_retry(self):
+        await self.running()
+        before=len(self.engine.attempted_frames)
+        self.engine.frame_faults=["stale_instance"]
+        await until(lambda:self.ctrl.phase=="failed")
+        self.assertEqual(self.ctrl.error,"engine_instance_changed")
+        self.assertEqual(len(self.engine.attempted_frames)-before,1)
+        self.assertEqual(self.engine.open_calls,1)
+    async def test_foreign_owner_is_fatal_and_never_closed_or_rebound(self):
+        await self.running()
+        old=self.engine.browser_audio
+        foreign=object()
+        self.engine.browser_audio=(foreign,*old[1:])
+        before=len(self.engine.attempted_frames)
+        await until(lambda:self.ctrl.phase=="failed")
+        self.assertEqual(self.ctrl.error,"engine_source_ownership_lost")
+        self.assertEqual(len(self.engine.attempted_frames),before)
+        self.assertEqual(self.engine.open_calls,1)
+        self.assertEqual(self.engine.close_calls,0)
+        self.assertIs(self.engine.browser_audio[0],foreign)
+        self.assertFalse(self.ctrl.engine_source_closed)
+        self.assertTrue(self.ctrl.capture_stopped)
+    async def test_ownership_switch_during_recovery_never_sends_new_block(self):
+        await self.running()
+        foreign=object()
+        self.engine.replace_owner_on_failure=foreign
+        before=len(self.engine.attempted_frames)
+        self.engine.frame_faults=["audio_ack_unconfirmed"]
+        await until(lambda:self.ctrl.phase=="failed")
+        self.assertEqual(self.ctrl.error,"engine_source_ownership_lost")
+        self.assertEqual(len(self.engine.attempted_frames)-before,1)
+        self.assertEqual(self.engine.open_calls,1)
+        self.assertEqual(self.engine.close_calls,0)
+        self.assertIs(self.engine.browser_audio[0],foreign)
+    async def test_lost_lease_never_reopens_source(self):
+        await self.running()
+        before=len(self.engine.attempted_frames)
+        self.engine.expire_on_failure=True
+        self.engine.frame_faults=["audio_ack_unconfirmed"]
+        await until(lambda:self.ctrl.phase=="failed")
+        self.assertEqual(self.ctrl.error,"engine_source_lease_expired")
+        self.assertEqual(len(self.engine.attempted_frames)-before,1)
+        self.assertEqual(self.engine.open_calls,1)
+        self.assertIs(self.ctrl.capture_stopped,True)
+        self.assertIs(self.ctrl.engine_source_closed,False)
+    async def test_stop_during_recovery_ends_process_and_never_resumes(self):
+        await self.running()
+        self.engine.recovery_gate=asyncio.Event()
+        self.engine.frame_faults=["audio_ack_unconfirmed"]
+        try:
+            await asyncio.wait_for(self.engine.recovery_entered.wait(),3.0)
+            self.assertEqual(self.ctrl.phase,"degraded")
+            before=len(self.engine.attempted_frames)
+            stop=asyncio.create_task(self.ctrl.stop())
+            await until(lambda:self.ctrl.phase=="stopping")
+            self.engine.recovery_gate.set()
+            result=await stop
+            self.assertEqual(result["phase"],"idle")
+            self.assertEqual(len(self.engine.attempted_frames),before)
+            self.assertEqual(self.engine.open_calls,1)
+            self.assertEqual(self.broker.status(),"IDLE")
+        finally:self.engine.recovery_gate.set()
+
     async def test_duplicate_start_single_process_and_source(self):
         results=await asyncio.gather(*[self.start() for _ in range(12)])
         await until(lambda:self.ctrl.phase=="running")

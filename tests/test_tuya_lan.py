@@ -369,6 +369,12 @@ class TuyaTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(peer.writes), writes)
             self.assertEqual(len(peer.connections), connections)
             self.assertEqual(writes, 1)
+            diagnostics=runtime.state()["transport_metrics"]["tuya"]
+            self.assertEqual(diagnostics["last_error_category"],"tuya_write_retcode")
+            self.assertEqual(diagnostics["last_error_stage"],"frame")
+            self.assertTrue(diagnostics["terminal_fenced"])
+            self.assertFalse(diagnostics["recovery_pending"])
+            self.assertEqual(diagnostics["recovery_attempts"],0)
             self.assertIsNotNone(runtime.manager.owner("tuya"))
         finally:
             await runtime.close()

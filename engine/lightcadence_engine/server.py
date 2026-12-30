@@ -10,7 +10,7 @@ import re
 from aiohttp import web
 
 from .runtime import PhysicalRuntime, PreviewRuntime, fields
-from .audio import FRAME_BYTES, FRAME_SAMPLES, SAMPLE_RATE
+from .audio import FRAME_BYTES, FRAME_SAMPLES, SAMPLE_RATE, AudioFrameError, AudioSourceMissing
 from .deployment import configured_runtime, check_local_configuration, readable_file, prepare_tuya_extension, prepare_native_extension, validate_ha_extension_mode
 from .sessions import Conflict, StaleRevision
 from .enrollment import AdmissionFailureDetails
@@ -134,6 +134,8 @@ def create_app(token, runtime=None, *, maintenance_authority_token=None, mainten
                 runtime.audio.close(body["source_id"])
                 return web.json_response({"closed": True})
             raise ValueError
+        except AudioSourceMissing:
+            return error("invalid_request", 400,reason="source_missing")
         except (ValueError, TypeError, OverflowError):
             return error("invalid_request", 400)
 
@@ -149,6 +151,8 @@ def create_app(token, runtime=None, *, maintenance_authority_token=None, mainten
             stamp = request.query.get("read_time")
             runtime.audio.push(request.match_info["source"], sequence, await request.read(),
                                None if stamp is None else float(stamp))
+        except AudioFrameError as exc:
+            return error("invalid_audio_frame",400,reason=exc.reason)
         except (ValueError, TypeError, OverflowError, KeyError):
             return error("invalid_audio_frame", 400)
         return web.json_response({"accepted": True})

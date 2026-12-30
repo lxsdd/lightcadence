@@ -29,6 +29,39 @@ class CapacityDeferred(OSError):
         self.not_before = not_before
 
 
+def error_category(exc):
+    # Allowlisted local protocol labels only; never expose raw peer/API text.
+    if isinstance(exc, TimeoutError):
+        return "timeout"
+    if isinstance(exc, ConnectionError):
+        return "connection_lost"
+    return {
+        "LAN connection closed": "connection_lost",
+        "TCP output unavailable; explicit stop required": "connection_lost",
+        "device reported native TCP quota rejection": "native_quota_rejected",
+        "local aggregate TCP command budget exhausted": "local_budget_exhausted",
+        "LAN request rejected or response uncorrelated": "rejected_or_uncorrelated",
+        "LAN write not acknowledged": "write_not_acknowledged",
+        "incomplete LAN response": "invalid_response",
+        "invalid LAN response": "invalid_response",
+        "discovery identity or capabilities mismatch": "identity_or_capability_mismatch",
+        "recovery state changed externally": "external_state_changed",
+        "Tuya write uncertain or rejected": "tuya_write_uncertain",
+        "Tuya write protocol return not successful": "tuya_write_retcode",
+        "Tuya write ACK unavailable or rejected": "tuya_write_ack",
+        "Tuya write I/O failed": "tuya_write_io",
+        "Tuya transport unavailable; explicit stop required": "tuya_transport_unavailable",
+        "Tuya transport unavailable": "tuya_transport_unavailable",
+        "Tuya status unavailable or unsupported": "tuya_state_unavailable",
+        "Tuya static native readback unconfirmed": "tuya_readback_unconfirmed",
+        "unsupported Tuya colour mode": "unsupported_or_external_mode",
+        "native flow mode active": "unsupported_or_external_mode",
+        "native music mode active": "unsupported_or_external_mode",
+        "native flow and music mode active": "unsupported_or_external_mode",
+        "Tuya snapshot changed during transport acquisition": "external_state_changed",
+    }.get(str(exc), "transport_error")
+
+
 class Adapter(Protocol):
     async def send_frame(self, frame: Frame) -> bool | None:
         """False for native duplicate suppression; True/None for submission.
@@ -88,6 +121,12 @@ class TransportMetrics:
     prepare_errors: int = 0
     stop_unconfirmed: int = 0
     cleanup_errors: int = 0
+    last_error_category: str | None = None
+    last_error_stage: str | None = None
+    last_stop_error_category: str | None = None
+    recovery_attempts: int = 0
+    recovery_successes: int = 0
+    recovery_failures: int = 0
     last_latency_ms: float | None = None
     max_latency_ms: float | None = None
     last_jitter_ms: float | None = None
@@ -143,6 +182,10 @@ class OutputCoordinator:
         self._handover: set[str] = set()
         self._release_failed: set[str] = set()
         self._terminal_owners: dict[str,str] = {}
+        self._recoveries = {}
+        self._recovery_active = {}
+        self._recovery_count = {}
+        self._recovery_closing = False
         self.status: dict[str, OutputStatus] = {}
         self._metrics = {device: TransportMetrics() for device in self.devices}
         # Runtime-owned stop transactions survive cancellation/timeouts of the
@@ -154,12 +197,24 @@ class OutputCoordinator:
         self.submission_observer = None
         self.maintenance_observer = None
 
+    def cancel_recovery(self):
+        # Called before unload drains native workers. A read already in flight
+        # must settle, but its lease predicate will refuse re-admission.
+        self._recovery_closing=True
+        self._recoveries.clear()
+
     def metrics(self):
         """Bounded process-local transport counters, not optical feedback."""
         now = self.clock()
         return {device: {**metrics.snapshot(), **self.manager.mailbox_metrics(device),
                          "local_capacity_wait_seconds": max(0., self._capacity_until.get(device,now)-now),
                          "in_flight": int(device in self._workers),
+                         "recovery_attempts_remaining": max(0,2-self._recovery_count.get((device,self.manager.owner(device)),0)) if (device in self._recoveries or device in self._recovery_active) else 0,
+                         "recovery_checking": self._recovery_active.get(device)==self.manager.running_output_epoch(device) and device in self._recovery_active,
+                         "recovery_pending": (device in self._recoveries and
+                           self.manager.running_output_epoch(device) is not None and self._recoveries[device][0][0] == self.manager.owner(device)),
+                         "recovery_wait_seconds": max(0., self._recoveries[device][1]-now)
+                            if device in self._recoveries and self.manager.running_output_epoch(device) is not None and self._recoveries[device][0][0]==self.manager.owner(device) else None,
                          "terminal_fenced": (device in self._terminal_owners and
                              self._terminal_owners[device]==self.manager.owner(device))}
                 for device, metrics in self._metrics.items()}
@@ -203,7 +258,25 @@ class OutputCoordinator:
             if self._terminal_owners.get(device)==owner:
                 # The same failed acquisition cannot be recovered by render
                 # ticks, seek, new generation, or a fresh mailbox value.
-                self.manager.discard_latest(device)
+                pending = self._recoveries.get(device)
+                if (pending is None or pending[0][0] != owner
+                        or self._restore_attempted.get(device)==owner):
+                    self._recoveries.pop(device,None)
+                    self.manager.discard_latest(device)
+                    continue
+                # A live revision may change a target while the same owner
+                # awaits cooldown. No native read has begun; bind the future
+                # proof to the newest exact epoch without extending cooldown.
+                # An already active proof is never reused across a revision.
+                if pending[0] != epoch:
+                    pending=(epoch,pending[1])
+                    self._recoveries[device]=pending
+                if now < pending[1]:
+                    self.manager.discard_latest(device)
+                    continue
+                task = asyncio.create_task(self._recover(device, epoch))
+                self._workers[device] = task
+                task.add_done_callback(lambda done, d=device: self._worker_done(d, done))
                 continue
             frame_due = now >= self._next_due.get(device, float("-inf"))
             has_frame = self.manager.peek_latest(device) is not None
@@ -225,11 +298,56 @@ class OutputCoordinator:
         if not task.cancelled():
             task.exception()
 
-    def _fence_terminal(self,device,owner,profile):
+    def _fence_terminal(self,device,owner,profile,epoch=None):
         if (profile.terminal is not None and profile.terminal() is True
                 and self.manager.owner(device)==owner):
             self._terminal_owners[device]=owner
             self.manager.discard_latest(device)
+            deadline = getattr(profile.adapter,"recovery_deadline",None)
+            if (epoch is not None and not self._recovery_closing and self.manager.running_output_epoch(device)==epoch
+                    and self._restore_attempted.get(device)!=owner
+                    and self._recovery_count.get((device,owner),0)<2
+                    and callable(deadline)):
+                due = deadline()
+                if due is not None:
+                    self._recoveries[device]=(epoch,max(self.clock()+15.,due))
+
+    async def _recover(self, device, epoch):
+        async with self._locks[device]:
+            owner,generation=epoch
+            def current():
+                return (not self._recovery_closing and device not in self._handover and device not in self._release_failed
+                    and self.manager.running_output_epoch(device)==epoch
+                    and self._restore_attempted.get(device)!=owner
+                    and self._terminal_owners.get(device)==owner)
+            pending=self._recoveries.pop(device,None)
+            if pending is None or pending[0]!=epoch or not current():
+                return
+            adapter=self.devices[device].adapter
+            metrics=self._metrics[device]
+            self._recovery_count[(device,owner)]=self._recovery_count.get((device,owner),0)+1
+            metrics.recovery_attempts+=1
+            self._recovery_active[device]=epoch
+            try:
+                proven=await adapter.recover(current)
+            except Exception as exc:
+                metrics.last_error_category=error_category(exc)
+                metrics.last_error_stage="recovery_readback"
+                proven=False
+            finally:
+                self._recovery_active.pop(device,None)
+            # A stop/detach or live generation change while awaiting readback
+            # disallows future frame output. Stop will drain this worker.
+            self.manager.discard_latest(device)
+            if proven is True and current():
+                self._terminal_owners.pop(device,None)
+                metrics.recovery_successes+=1
+                self._next_due[device]=self.clock()+self.devices[device].interval
+                self.status[device]=OutputStatus(owner,generation,"readmission_confirmed")
+            else:
+                metrics.recovery_failures+=1
+                if current():
+                    self.status[device]=OutputStatus(owner,generation,"recovery_unconfirmed")
 
     async def _send(self, device):
         async with self._locks[device]:
@@ -247,9 +365,11 @@ class OutputCoordinator:
             if profile.prepare is not None:
                 try:
                     await profile.prepare()
-                except Exception:
+                except Exception as exc:
                     self._metrics[device].prepare_errors += 1
-                    self._fence_terminal(device,owner,profile)
+                    self._metrics[device].last_error_category=error_category(exc)
+                    self._metrics[device].last_error_stage="prepare"
+                    self._fence_terminal(device,owner,profile,before)
                     if self.manager.running_output_epoch(device) == before:
                         # A failed handshake cannot authorize replay of its waiting frame.
                         self.manager.discard_latest(device)
@@ -292,9 +412,11 @@ class OutputCoordinator:
                 self._capacity_until[device] = exc.not_before
                 self._next_due[device] = max(self._next_due[device],exc.not_before)
                 outcome = "capacity_deferred"
-            except Exception:
+            except Exception as exc:
                 self._metrics[device].errors += 1
-                self._fence_terminal(device,owner,profile)
+                self._metrics[device].last_error_category=error_category(exc)
+                self._metrics[device].last_error_stage="frame"
+                self._fence_terminal(device,owner,profile,before)
                 outcome = "transport_error"
             else:
                 if submitted is False:
@@ -520,6 +642,8 @@ class OutputCoordinator:
             return False
         self._release_failed.discard(device)
         self._terminal_owners.pop(device,None)
+        self._recoveries.pop(device,None)
+        self._recovery_count.pop((device,session_id),None)
         self._restore_attempted.pop(device,None)
         self._next_due.pop(device, None)
         self._capacity_until.pop(device,None)
@@ -543,13 +667,14 @@ class OutputCoordinator:
                 first = self._restore_attempted.get(device) != session_id
                 confirmed = False
                 if first or retry:
+                    self._metrics[device].last_stop_error_category=None
                     rows[device] = "restoring"
                     self._restore_attempted[device] = session_id
                     try:
                         operation = adapter.apply_stop if first else adapter.retry_stop
                         confirmed = await operation(intent) is True
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        self._metrics[device].last_stop_error_category=error_category(exc)
                 if not confirmed:
                     rows[device] = "checking"
                     confirmed = await self._verify_restore(adapter,intent,2 if first or retry else 1)
@@ -562,7 +687,10 @@ class OutputCoordinator:
                 if not confirmed:
                     rows[device] = "unverified"
                     self._metrics[device].stop_unconfirmed += 1
+                    if self._metrics[device].last_stop_error_category is None:
+                        self._metrics[device].last_stop_error_category="readback_unconfirmed"
                     return False
+            self._metrics[device].last_stop_error_category=None
             # HOLD or verified restore. A failure only retries cleanup, never
             # a confirmed restore write. Retain every unresolved lease/journal.
             if not self._release_device(device, session_id, current.generation):

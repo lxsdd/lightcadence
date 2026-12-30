@@ -38,6 +38,10 @@ class LanStateError(OSError):
     """Safe error without device-provided content, addresses or identifiers."""
 
 
+class LanDisconnected(LanStateError):
+    """EOF or known closed normal TCP connection, not invalid protocol data."""
+
+
 class NativeQuotaError(LanStateError):
     """Correlated native quota rejection, not a local capacity denial."""
 
@@ -274,6 +278,8 @@ class _Connection:
         await self.writer.drain()
         while True:
             raw = await self.reader.readline()
+            if not raw:
+                raise LanDisconnected("LAN connection closed")
             if not raw.endswith(b"\r\n"):
                 raise LanStateError("incomplete LAN response")
             try:
@@ -487,7 +493,8 @@ class YeelightTcpOutput:
     """Explicit normal-LAN output, not music mode or a Chroma fallback.
 
     One persistent directed connection per acquired device. No per-frame state
-    query, no automatic reconnect or retry. The normal protocol has a 60/minute
+    query or command retry. Explicit coordinator recovery may prove a fresh
+    connection against exact native state after a classified transient fault. The normal protocol has a 60/minute
     per-connection command quota; reserve the full rolling minute before sending.
     Other clients and state transactions also count toward the device-wide quota.
     """
@@ -500,14 +507,99 @@ class YeelightTcpOutput:
         self.connection = None
         self.attempts = deque()
         self.last = None
+        self._ack_state = None
+        self._ack_command = None
+        self._attempt_state = None
+        self._failed_command = None
+        self._recoverable = False
+        self.external_state = False
 
-    def close(self):
+    def _disconnect(self):
         if self.connection is not None:
             # The output coordinator drains the in-flight request before close.
             # No future command is scheduled here.
             self.connection.writer.close()
             self.connection = None
         self.last = None
+
+    def close(self):
+        self._disconnect()
+        self._ack_state = self._ack_command = self._attempt_state = self._failed_command = None
+        self._recoverable = self.external_state = False
+
+    def recovery_deadline(self):
+        if not self._recoverable or self._ack_state is None:
+            return None
+        now = self.clock()
+        budget = self.authority.budget(self.profile)
+        budget._prune()
+        while self.attempts and now-self.attempts[0]>=60.:
+            self.attempts.popleft()
+        needed = len(budget.attempts)+budget.reserved+1-(budget.limit-CONTROL_HEADROOM)
+        local_due = budget.attempts[needed-1]+60. if 0<needed<=len(budget.attempts) else now
+        connection_due = self.attempts[0]+60. if len(self.attempts)>=CONNECTION_TCP_LIMIT else now
+        return max(now+15.,now+budget.admission_hold_seconds(),local_due,connection_due)
+
+    async def recover(self, current):
+        """Read-only new connection; use exactly the enrolled endpoint and state.
+        No command can be issued here other than get_prop. No retry on doubt.
+        """
+        if not current() or not self._recoverable or self._ack_state is None:
+            return False
+        p = self.profile
+        binding = self.authority._binding(p)
+        conn = None
+        self._recoverable = False
+        try:
+            async with self.authority._locks[p.device_id]:
+                budget = self.authority.budget(p)
+                if budget.admission_hold_seconds():
+                    return False
+                # Preserve all original rolling attempts, reserve stop headroom.
+                with budget.reserve(1, continuous=True) as consume:
+                    async with asyncio.timeout(self.authority._timeout):
+                        if not current():
+                            return False
+                        await self.authority._probe(binding)
+                        if not current():
+                            return False
+                        reader, writer = await asyncio.open_connection(
+                            p.host, binding.tcp_port, family=socket.AF_INET, limit=8192)
+                        conn = _Connection(reader, writer, consume, budget.note_native_quota)
+                        if not current():
+                            return False
+                        # Count the read in both device and connection budgets.
+                        now=self.clock()
+                        while self.attempts and now-self.attempts[0]>=60.:
+                            self.attempts.popleft()
+                        if len(self.attempts)>=CONNECTION_TCP_LIMIT:
+                            return False
+                        self.attempts.append(now)
+                        observed = await conn.state(p)
+                        if not current():
+                            return False
+                        if observed not in (self._ack_state, self._attempt_state):
+                            self.external_state = True
+                            raise LanStateError("recovery state changed externally")
+                        self._ack_state = observed
+                        self.connection, conn = conn, None
+                        self.connection.before_call = None
+                        # The failed command is never replayed, even if a fresh
+                        # frame requests the identical value. A changed target
+                        # may be sent normally after a new render.
+                        if observed == self._attempt_state:
+                            self._ack_command = self._failed_command
+                        self.last = self._ack_command
+                        self._attempt_state = None
+                        return True
+        except LanStateError as exc:
+            if str(exc) in ("native flow mode active","native music mode active",
+                            "native flow and music mode active"):
+                self.external_state = True
+            raise
+        finally:
+            if conn is not None:
+                conn.writer.close()
 
     async def acquire(self):
         if self.connection is not None:
@@ -521,6 +613,8 @@ class YeelightTcpOutput:
                 self.connection = _Connection(reader, writer,
                                               on_native_quota=self.authority.budget(self.profile).note_native_quota)
         self.last = None
+        self._ack_state = self._ack_command = self._attempt_state = self._failed_command = None
+        self._recoverable = self.external_state = False
         # Keep the rolling local attempt history across acquisitions; never
         # treat reconnect as a way to bypass command quotas.
 
@@ -529,7 +623,10 @@ class YeelightTcpOutput:
 
     async def maintain(self):
         if self.terminal_failure():
-            raise LanStateError("TCP output unavailable; explicit stop required")
+            if self._ack_state is not None and self.connection is not None:
+                self._disconnect()
+                self._recoverable = True
+            raise LanDisconnected("TCP output unavailable; explicit stop required")
 
     async def send_frame(self, frame):
         await self.maintain()
@@ -548,8 +645,13 @@ class YeelightTcpOutput:
             method, params = (("set_scene", ["ct", k, level]) if level
                               else ("set_power", ["off", "sudden", 0]))
         command = (method, params)
-        if command == self.last:
+        if command == self.last or command == self._failed_command:
             return False
+        if method == "set_scene":
+            expected = (_decode("on",params[2],params[1]) if params[0] == "color"
+                        else _decode_ct("on",params[2],params[1],p))
+        else:
+            expected = replace(self._ack_state,power=False) if self._ack_state is not None else None
         now = self.clock()
         while self.attempts and now - self.attempts[0] >= 60.0:
             self.attempts.popleft()
@@ -560,14 +662,19 @@ class YeelightTcpOutput:
         with self.authority.budget(p).reserve(1,continuous=True) as consume:
             consume()
             self.attempts.append(now)
+            self._attempt_state = expected
             try:
                 async with asyncio.timeout(self.authority._timeout):
                     await self.connection.apply(method, params)
-            except BaseException:
-                # A failed/uncertain command is never replayed or reconnected.
-                self.close()
+            except BaseException as exc:
+                self._recoverable = isinstance(exc,(TimeoutError,ConnectionError,LanDisconnected,NativeQuotaError))
+                self._failed_command = command
+                self._disconnect()
                 raise
-        self.last = command
+        self.last = self._ack_command = command
+        self._failed_command = None
+        self._ack_state = expected
+        self._attempt_state = None
         return True
 
 

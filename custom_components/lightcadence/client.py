@@ -150,6 +150,7 @@ class EngineClient:
             raise EngineError("incompatible_engine")
 
     async def _audio_request(self, path, *, payload=None, data=None, params=None):
+        frame = path.startswith("/audio/frame/")
         try:
             headers = {"Authorization": "Bearer " + self._token}
             if data is not None:
@@ -158,13 +159,44 @@ class EngineClient:
                     json=payload, data=data, params=params, allow_redirects=False,
                     timeout=ClientTimeout(total=2)) as response:
                 if response.status != 200:
-                    raise EngineError("stale_instance" if response.status == 409 else "audio_unavailable")
+                    status=response.status
+                    if status==409:
+                        raise EngineError("stale_instance")
+                    if status in (401,403):
+                        raise EngineError("audio_authorization_rejected")
+                    if frame and status in (408,429,500,502,503,504):
+                        raise EngineError("audio_transport_unconfirmed")
+                    if status==400:
+                        # Only stable, exact reason codes are admitted; no
+                        # arbitrary response bodies enter user diagnostics.
+                        try:body=await response.json()
+                        except (ClientError,ValueError):body=None
+                        code=body.get("reason") if isinstance(body,dict) else None
+                        if code=="source_missing":
+                            raise EngineError("audio_source_missing")
+                        if frame and code=="rate_limited":
+                            raise EngineError("audio_frame_rate_limited")
+                        if frame and code=="sequence_rejected":
+                            raise EngineError("audio_sequence_rejected")
+                    raise EngineError("audio_frame_rejected" if frame else "audio_unavailable")
                 result = await response.json()
                 if not isinstance(result, dict):
-                    raise EngineError("audio_unavailable")
+                    raise EngineError("audio_ack_unconfirmed" if frame else "audio_unavailable")
                 return result
-        except (ClientError, asyncio.TimeoutError, ValueError):
-            raise EngineError("audio_unavailable") from None
+        except asyncio.TimeoutError:
+            raise EngineError("audio_frame_timeout" if frame else "audio_unavailable") from None
+        except (ClientError, ValueError):
+            # A request without a usable ACK might have reached the engine.
+            # Only the capture controller may advance to a new fresh frame.
+            raise EngineError("audio_ack_unconfirmed" if frame else "audio_unavailable") from None
+
+    def audio_lease_remaining(self,owner,instance,sid):
+        """Read-only check of the exact existing controller-owned lease."""
+        active=self.browser_audio
+        if (not self.workspace_ready or self.simulation or active is None
+                or active[0] is not owner or active[1]!=instance or active[2]!=sid):
+            return None
+        return max(0.,5.-(monotonic()-active[3]))
 
     async def audio_meter(self):
         """Bounded lightweight read, independent of capture admission/control.
@@ -246,7 +278,15 @@ class EngineClient:
                 self.browser_audio = (owner, instance, sid, monotonic())
                 return {"source_id":sid}
             if op == "close":
-                result = await self._audio_request("/audio/source", payload={"op":"close","instance_id":instance,"source_id":active[2]})
+                try:
+                    result = await self._audio_request("/audio/source", payload={"op":"close","instance_id":instance,"source_id":active[2]})
+                except EngineError as exc:
+                    if exc.code!="audio_source_missing":
+                        raise
+                    # Exact authenticated engine instance, exact local owner
+                    # and requested source; absence is a positive closed-state
+                    # reply, never a permission to reopen or use a new source.
+                    result={"closed":True}
                 if result.get("closed") is not True:
                     raise EngineError("audio_unavailable")
                 self.browser_audio = None
@@ -254,7 +294,7 @@ class EngineClient:
             result = await self._audio_request("/audio/frame/"+active[2],data=pcm,
                 params={"instance_id":instance,"sequence":str(seq)})
             if result.get("accepted") is not True:
-                raise EngineError("audio_unavailable")
+                raise EngineError("audio_ack_unconfirmed")
             self.browser_audio = (owner, instance, active[2], monotonic())
             return {"accepted":True}
         finally:

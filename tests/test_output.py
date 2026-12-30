@@ -136,6 +136,107 @@ class OutputTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.a.frames),2)
         self.assertEqual(self.a.frames[-1].target_time,101.375)
 
+    async def test_recovery_cancel_on_stop_detach_or_unload(self):
+        for action in ("stop","detach","unload","before_due"):
+            with self.subTest(action=action):
+                self.setUp()
+                broken=[False]
+                entered,release=asyncio.Event(),asyncio.Event()
+                observations=[]
+                async def recover(current):
+                    entered.set()
+                    await release.wait()
+                    observations.append(current())
+                    return current()
+                self.a.recovery_deadline=lambda:self.at+15.
+                self.a.recover=recover
+                self.output.devices["a"]=DeviceOutput(self.a,0,terminal=lambda:broken[0])
+                session=self.start("show",["a","b"],StopPolicy.HOLD)
+                broken[0]=self.a.fail=True
+                self.tick(session,101)
+                await self.output.drain()
+                self.assertTrue(self.output.metrics()["a"]["recovery_pending"])
+                if action=="before_due":
+                    await self.output.stop(session.id,session.revision)
+                    self.assertFalse(self.output.metrics()["a"]["recovery_pending"])
+                    self.assertFalse(entered.is_set())
+                    continue
+                self.tick(session,116)
+                await entered.wait()
+                self.assertTrue(self.output.metrics()["a"]["recovery_checking"])
+                if action=="stop":
+                    task=asyncio.create_task(self.output.stop(session.id,session.revision))
+                elif action=="detach":
+                    task=asyncio.create_task(self.output.detach(session.id,session.revision,"a"))
+                else:
+                    self.output.cancel_recovery()
+                    task=asyncio.create_task(self.output.drain())
+                await asyncio.sleep(0)
+                release.set()
+                await task
+                await self.output.drain()
+                self.assertEqual(observations,[False])
+                self.assertEqual(self.output.metrics()["a"]["recovery_successes"],0)
+                self.assertFalse(self.output.metrics()["a"]["recovery_pending"])
+                self.assertEqual(self.a.frames,[])
+
+    async def test_live_revision_before_read_rebinds_but_inflight_proof_is_never_reused(self):
+        for during in (False,True):
+            with self.subTest(during=during):
+                self.setUp()
+                entered,release=asyncio.Event(),asyncio.Event()
+                observations=[]
+                async def recover(current):
+                    entered.set()
+                    await release.wait()
+                    observations.append(current())
+                    return current()
+                self.a.recovery_deadline=lambda:self.at+15.
+                self.a.recover=recover
+                self.a.fail=True
+                self.output.devices["a"]=DeviceOutput(self.a,0,terminal=lambda:True)
+                session=self.manager.start("show","zone",{"a":DeviceState(True,LightTarget(1,0,0,.4))},
+                    Effect(EffectKind.AUDIO_BEAT,audio_source="line",brightness=.5),StopPolicy.HOLD)
+                self.tick(session,101)
+                await self.output.drain()
+                if during:
+                    self.tick(session,116)
+                    await entered.wait()
+                changed=self.manager.dj_intensity(session.id,session.revision,.7,lambda *_:None)
+                self.assertNotEqual(changed.generation,session.generation)
+                if not during:
+                    self.assertTrue(self.output.metrics()["a"]["recovery_pending"])
+                    self.tick(changed,116)
+                    await entered.wait()
+                release.set()
+                await self.output.drain()
+                self.assertEqual(observations,[not during])
+                self.assertEqual(self.output.metrics()["a"]["recovery_successes"],int(not during))
+                self.assertEqual(self.output.metrics()["a"]["terminal_fenced"],during)
+                self.assertEqual(self.a.frames,[])
+                await self.output.stop(changed.id,changed.revision)
+
+    async def test_recovery_budget_two_actual_attempts_same_owner(self):
+        broken=[True]
+        async def recover(current):
+            self.assertTrue(current())
+            return True
+        self.a.recovery_deadline=lambda:self.at+15.
+        self.a.recover=recover
+        self.a.fail=True
+        self.output.devices["a"]=DeviceOutput(self.a,0,terminal=lambda:broken[0])
+        session=self.start("show",["a","b"],StopPolicy.HOLD)
+        for t in (101,116,117,132,133,148,165):
+            self.tick(session,t)
+            await self.output.drain()
+        metrics=self.output.metrics()["a"]
+        self.assertEqual(metrics["recovery_attempts"],2)
+        self.assertEqual(metrics["recovery_successes"],2)
+        self.assertTrue(metrics["terminal_fenced"])
+        self.assertFalse(metrics["recovery_pending"])
+        self.assertEqual(metrics["recovery_attempts_remaining"],0)
+        self.assertEqual(len(self.b.frames),7)
+
     async def test_terminal_failure_fences_one_of_fifteen_until_explicit_release(self):
         ids=[f"lamp-{i}" for i in range(15)]
         devices={d:RecordingAdapter() for d in ids}

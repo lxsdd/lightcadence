@@ -712,6 +712,141 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
         finally:
             adapter.close()
 
+    async def test_readback_recovery_newest_frame_only(self):
+        from engine.lightcadence_engine.effects import Effect, EffectKind, LightTarget
+        from engine.lightcadence_engine.sessions import SessionManager, DeviceState, StopPolicy
+        from engine.lightcadence_engine.output import OutputCoordinator, DeviceOutput
+        for apply, external, quota in ((True,False,False),(False,False,False),
+                                     (True,True,False),(False,False,True)):
+            with self.subTest(apply=apply,external=external,quota=quota):
+                binding=self.tcp_binding()
+                now=[0.]
+                authority=YeelightLanStatePort([binding],timeout=.35,clock=lambda:now[0])
+                adapter=YeelightTcpOutput(binding.profile,authority,lambda:now[0])
+                d=binding.profile.device_id
+                manager=SessionManager(lambda:now[0])
+                output=OutputCoordinator(manager,{d:DeviceOutput(adapter,1.,prepare=adapter.maintain,
+                    release=adapter.close,terminal=adapter.terminal_failure)},lambda:now[0])
+                session=manager.start("test","zone",{d:DeviceState(True,LightTarget(1,0,0,.5))},
+                    Effect(EffectKind.RAINBOW),StopPolicy.HOLD)
+                async def tick(t):
+                    now[0]=t
+                    manager.render(session.id,t)
+                    output.pump()
+                    await output.drain()
+                try:
+                    self.apply=True
+                    await adapter.acquire()
+                    await tick(1.)
+                    confirmed=self.properties.copy()
+                    self.drop_write_ack=not quota
+                    self.native_quota=quota
+                    self.apply=apply
+                    await tick(2.)
+                    self.assertTrue(output.metrics()[d]["terminal_fenced"])
+                    self.assertTrue(output.metrics()[d]["recovery_pending"])
+                    failed=self.commands[-1]
+                    self.drop_write_ack=False
+                    self.native_quota=False
+                    self.apply=True
+                    if external:
+                        self.properties[:4]=["off","11","255","1"]
+                    elif not apply:
+                        self.properties=confirmed
+                    due=62. if quota else 17.
+                    count=len(self.commands)
+                    await tick(due-.1)
+                    self.assertEqual(len(self.commands),count)
+                    await tick(due)
+                    self.assertEqual(self.commands[-1][0],"get_prop")
+                    self.assertEqual(len(self.commands),count+1)
+                    self.assertEqual(output.metrics()[d]["recovery_successes"],0 if external else 1)
+                    self.assertEqual(output.metrics()[d]["terminal_fenced"],external)
+                    await tick(due+1.123)
+                    if external:
+                        self.assertEqual(len(self.commands),count+1)
+                        self.assertEqual(output.metrics()[d]["last_error_category"],"external_state_changed")
+                    else:
+                        self.assertEqual(len(self.commands),count+2)
+                        self.assertNotEqual(self.commands[-1],failed)
+                        self.assertEqual(output.status[d].outcome,"submitted_unverified")
+                        self.assertEqual(output.metrics()[d]["recovery_attempts"],1)
+                    await output.stop(session.id,session.revision)
+                    self.assertIsNone(adapter.connection)
+                    self.assertFalse(output.metrics()[d]["recovery_pending"])
+                finally:
+                    self.drop_write_ack=self.native_quota=False
+                    self.apply=True
+                    adapter.close()
+
+    async def test_recovery_never_replays_same_target_and_external_restore_is_readonly(self):
+        from engine.lightcadence_engine.enrollment import ProfiledChroma
+        from engine.lightcadence_engine.effects import LightTarget
+        from engine.lightcadence_engine.sessions import DeviceState, StopIntent
+        from types import SimpleNamespace
+        binding=self.tcp_binding()
+        authority=YeelightLanStatePort([binding],timeout=.35,clock=lambda:0.)
+        adapter=YeelightTcpOutput(binding.profile,authority,lambda:0.)
+        wrapper=ProfiledChroma(binding.profile,authority,lambda:0.,lambda p,c:adapter)
+        original=await wrapper.observe()
+        a=SimpleNamespace(device_id=binding.profile.device_id,target=LightTarget(1,0,0,.4))
+        b=SimpleNamespace(device_id=a.device_id,target=LightTarget(0,0,1,.4))
+        try:
+            await wrapper.acquire(original)
+            await adapter.send_frame(a)
+            self.apply=False
+            self.drop_write_ack=True
+            with self.assertRaises(TimeoutError):
+                await adapter.send_frame(b)
+            self.drop_write_ack=False
+            self.apply=True
+            self.assertTrue(await wrapper.recover(lambda:True))
+            before=len(self.commands)
+            self.assertFalse(await adapter.send_frame(a))
+            self.assertFalse(await adapter.send_frame(b))
+            self.assertEqual(len(self.commands),before)
+            c=SimpleNamespace(device_id=a.device_id,target=LightTarget(0,1,0,.4))
+            self.assertTrue(await adapter.send_frame(c))
+            self.drop_write_ack=True
+            with self.assertRaises(TimeoutError):
+                await adapter.send_frame(b)
+            self.drop_write_ack=False
+            self.properties[:4]=["off","11","255","1"]
+            with self.assertRaises(LanStateError):
+                await wrapper.recover(lambda:True)
+            before=len(self.commands)
+            intent=StopIntent("test",1,a.device_id,original)
+            self.assertFalse(await wrapper.apply_stop(intent))
+            self.assertTrue(all(command[0]=="get_prop" for command in self.commands[before:]))
+            self.assertFalse(await wrapper.retry_stop(intent))
+        finally:
+            self.drop_write_ack=False
+            self.apply=True
+            wrapper.release()
+
+    async def test_recovery_permanent_on_uncorrelated_or_no_prior_ack(self):
+        from engine.lightcadence_engine.effects import LightTarget
+        from types import SimpleNamespace
+        binding=self.tcp_binding()
+        adapter=YeelightTcpOutput(binding.profile,YeelightLanStatePort([binding],timeout=.35),lambda:0.)
+        frame=SimpleNamespace(device_id=binding.profile.device_id,target=LightTarget(1,0,0,.4))
+        try:
+            await adapter.acquire()
+            self.drop_write_ack=True
+            with self.assertRaises(TimeoutError):
+                await adapter.send_frame(frame)
+            self.assertIsNone(adapter.recovery_deadline())
+            self.drop_write_ack=False
+            await adapter.acquire()
+            await adapter.send_frame(frame)
+            self.wrong_id=True
+            with self.assertRaises(LanStateError):
+                await adapter.send_frame(SimpleNamespace(device_id=frame.device_id,target=LightTarget(0,0,1,.4)))
+            self.assertIsNone(adapter.recovery_deadline())
+        finally:
+            self.drop_write_ack=self.wrong_id=False
+            adapter.close()
+
     async def test_rolling_capacity_defers_coordinator_without_replay_or_reconnect(self):
         from dataclasses import replace
         from types import SimpleNamespace

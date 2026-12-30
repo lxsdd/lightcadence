@@ -2432,6 +2432,7 @@ try {
           const ctx=window.musicEntry={state,calls:[],hold:false,release:null,nextError:null};
           el.hass={callWS:async msg=>{
             if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["primary"],physical_output_enabled:true,lights:lamps};
+            if(msg.type==="lightcadence/dj_capture")return {phase:"idle",broker_state:"unavailable",cleanup:"confirmed"};
             if(msg.payload){const p=msg.payload;ctx.calls.push(structuredClone(p));if(p.op==="start"&&ctx.hold)await new Promise(resolve=>ctx.release=resolve);if(p.op==="start"&&ctx.nextError){const reason=ctx.nextError;ctx.nextError=null;throw reason==="timeout"?new Error("reply missing"):Object.assign(new Error("start refused"),{code:reason});}if(p.op==="start")state.sessions=[{id:"music-show",zone_id:p.zone_id,phase:"running",revision:1,generation:1,devices:p.devices,effect:p.effect}];if(p.op==="stop")state.sessions=[];}
             return structuredClone(state);
           }};

@@ -209,8 +209,26 @@ async def ws_browser_audio(hass, connection, msg):
         return
     try:
         result = await client.browser_audio_command(connection, msg["payload"])
-    except (ValueError, EngineError):
+    except ValueError:
         connection.send_error(msg["id"], "audio_unavailable", "Local audio source unavailable")
+    except EngineError as exc:
+        # Only a completed, classified frame request can authorize a
+        # subsequent fresh current-time PCM block. The same local connection,
+        # engine and source must still own a live lease. Never forward raw
+        # exception details or authorize reopen/replay after ambiguity.
+        payload=msg["payload"]
+        code="audio_unavailable"
+        if payload.get("op")=="frame":
+            transient=("audio_frame_timeout","audio_transport_unconfirmed",
+                       "audio_ack_unconfirmed","audio_frame_rate_limited")
+            fatal=("audio_source_missing","stale_instance","audio_authorization_rejected",
+                   "audio_sequence_rejected","audio_frame_rejected")
+            lease=client.audio_lease_remaining(connection,payload.get("instance_id"),payload.get("source_id"))
+            if exc.code in fatal:
+                code=exc.code
+            elif exc.code in transient and lease is not None and lease>.25:
+                code=exc.code
+        connection.send_error(msg["id"],code,"Local audio source unavailable")
     else:
         connection.send_result(msg["id"], result)
 

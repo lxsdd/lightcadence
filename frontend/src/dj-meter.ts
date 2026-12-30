@@ -87,17 +87,41 @@ export class DJMeter extends LitElement {
     }
   }
   static styles=css`
-    :host{display:block;color:var(--primary-text-color);min-inline-size:0}
-    .monitor{border:1px solid var(--divider-color,#888);border-radius:12px;padding:12px;display:grid;gap:6px}
-    .header{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
-    p{margin:4px 0}.header label{font-size:.875em;display:flex;align-items:center;gap:6px}
-    select{font:inherit;background:var(--card-background-color,#fff);color:var(--primary-text-color,#222);border-radius:7px;padding:4px}
-    .bands{display:grid;grid-template-columns:4em minmax(0,1fr) minmax(5em,auto);gap:8px;align-items:center;font-size:.95em}
-    .bar{position:relative;background:var(--divider-color,#ddd);block-size:11px;border-radius:6px;overflow:hidden}
+    :host{display:block;color:var(--primary-text-color);min-inline-size:0;container:meter / inline-size}
+    *,*::before,*::after{box-sizing:border-box}
+    .monitor{border:1px solid var(--divider-color,#888);border-radius:12px;padding:12px;display:grid;gap:8px;min-inline-size:0;line-height:1.3}
+    .header{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px}
+    .header label{font-size:.875em;display:flex;align-items:center;gap:6px;min-inline-size:0}
+    p{margin:0}
+    select{font:inherit;background:var(--card-background-color,#202735);color:var(--primary-text-color,#eef1f5);border:1px solid var(--divider-color,#888);border-radius:7px;padding:6px;max-inline-size:100%}
+    article{display:grid;gap:6px;min-inline-size:0}
+    .monitor-status{display:block;min-block-size:2lh;line-height:1.35;overflow-wrap:anywhere;color:var(--secondary-text-color,#bec5cf)}
+    .source-title{min-inline-size:0;overflow-wrap:anywhere;line-height:1.3;min-block-size:2lh}
+    .source-title strong{display:block}
+    .bands{display:grid;grid-template-columns:3.6em minmax(0,1fr) 12ch;gap:6px 8px;align-items:center;font-size:.95em}
+    .bar{position:relative;background:var(--divider-color,#596273);block-size:11px;border-radius:6px;overflow:hidden}
     .bar i{display:block;inline-size:100%;block-size:100%;transform-origin:left center;transition:transform 115ms linear;background:var(--primary-color,#237db8)}
-    .beat{display:inline-block;inline-size:13px;block-size:13px;vertical-align:-1px;margin-inline:4px 6px;border-radius:50%;background:var(--primary-color,#237db8);transition:opacity 95ms linear}
-    .values{font-variant-numeric:tabular-nums;display:flex;gap:12px;flex-wrap:wrap}
-    output{text-align:end;font-variant-numeric:tabular-nums}output small{display:block;color:var(--secondary-text-color,#777);font-size:.82em;white-space:nowrap}
+    .beat{display:inline-block;inline-size:13px;block-size:13px;vertical-align:-1px;margin-inline:0 6px;border-radius:50%;background:var(--primary-color,#237db8);transition:opacity 95ms linear}
+    .values{font-size:.9em;font-variant-numeric:tabular-nums;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px 10px}
+    .values>span{min-inline-size:0;min-block-size:2lh;overflow-wrap:anywhere}
+    .meter-explainer{display:block;min-block-size:2lh}
+    output{text-align:end;font-variant-numeric:tabular-nums;display:grid;align-content:center;min-block-size:2.4em;white-space:nowrap}
+    output small{display:block;color:var(--secondary-text-color,#bec5cf);font-size:.82em;white-space:nowrap}
+    @container meter (min-width:650px){.monitor-status{min-block-size:1lh}.values>span,.meter-explainer{min-block-size:1lh}}
+    @container meter (max-width:500px){
+      .values{grid-template-columns:minmax(0,1fr);gap:2px}
+      .values>span{min-block-size:1lh}
+      .monitor-status{min-block-size:3lh}
+      .source-title{min-block-size:2lh}
+    }
+    @container meter (max-width:280px){
+      .header{grid-template-columns:minmax(0,1fr)}
+      .header label{justify-content:space-between}
+      .monitor-status{min-block-size:4lh}
+      .source-title{min-block-size:3lh}
+      .bands{grid-template-columns:3.3em minmax(0,1fr) 11ch;gap:6px}
+      .meter-explainer{min-block-size:3lh}
+    }
     @media(prefers-reduced-motion:reduce){.bar i,.beat{transition:none}}
   `;
   private renderSource(s:Source,fast:boolean){
@@ -110,9 +134,9 @@ export class DJMeter extends LitElement {
     // Pulse is exactly the server's measured current envelope, not inferred
     // from estimated BPM, no client metronome or fabricated replay.
     const pulse=fast&&live&&validUnit(s.observed_pulse)?s.observed_pulse:0;
-    return html`<article><p><strong>${s.name}</strong> · ${fast?text:"Letzter Status: "+text}</p>
+    return html`<article><p class="source-title"><strong>${s.name}</strong> ${fast?text:"Letzter Status: "+text}</p>
       <div class="values"><span>Pegel momentan: ${level}</span><span>Tempo (geschätzt): ${live&&s.bpm?s.bpm+" BPM":"—"}</span><span><i class="beat" aria-hidden="true" style=${styleMap({opacity:String(.12+.88*pulse)})}></i>Beats: ${s.beat_count}</span></div>
-      <small>${s.meter_peak_bands?"Gemessene 250-ms-Bandspitzen · kein künstliches Signal":"Momentanwerte"}</small>
+      <small class="meter-explainer">${s.meter_peak_bands?"Gemessene 250-ms-Bandspitzen · kein künstliches Signal":"Momentanwerte"}</small>
       <div class="bands">${["Bass","Mitten","Höhen"].map((name,i)=>{
         const measured=raw?.[i],peak=peakRaw?.[i],value=response?.[i];
         const shown=live&&validUnit(value)?showResponse?value:dbScale(value):0;
@@ -127,9 +151,9 @@ export class DJMeter extends LitElement {
     const fast=!!this.samples&&performance.now()-this.received<=STALE;
     const rows=fast?this.samples!:this.sources;
     return html`<section class="monitor" aria-label="Musiksignal Live-Anzeige"><div class="header"><strong>Musiksignal</strong><label>Anzeige <select aria-label="Pegelanzeige" .value=${this.mode} @change=${(e:Event)=>{this.mode=(e.target as HTMLSelectElement).value==="raw"?"raw":"response";}}><option value="response">Lichtreaktion</option><option value="raw">Rohpegel (dBFS)</option></select></label></div>
-      <small>${fast?("Live · "+(this.measuredRate>0?this.measuredRate.toFixed(1)+" Messwerte/s":"Messrate wird ermittelt")):
-        this.unavailable?"Schnelle Anzeige nicht verfügbar · "+this.reason+" · letzter Gesamtstatus":
-        "Gesamtstatus · bis 2/s · "+(document.visibilityState!=="visible"?"Tab im Hintergrund":!this.reader||!this.entry||!this.instance?"Schnelle Verbindung nicht eingerichtet":this.sources.length?this.reason:"Warte auf Quelle")} · keine Änderung der Lichterkennung</small>
+      <small class="monitor-status">${fast?("Live · "+(this.measuredRate>0?this.measuredRate.toFixed(1)+" Messwerte/s":"Messrate wird ermittelt")):
+        this.unavailable?"Schnelle Anzeige nicht verfügbar · "+this.reason.replace(/^Schnelle Anzeige /,"").replace(/^Schnelle /,"")+" · letzter Gesamtstatus":
+        "Gesamtstatus · bis 2/s · "+(document.visibilityState!=="visible"?"Tab im Hintergrund":!this.reader||!this.entry||!this.instance?"Schnelle Verbindung nicht eingerichtet":this.sources.length?this.reason:"Warte auf Quelle")}</small>
       ${rows.length?rows.map(s=>this.renderSource(s,fast)):html`<p>Keine Musikquelle verbunden.</p>`}
     </section>`;
   }

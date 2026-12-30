@@ -35,8 +35,9 @@ _ADMISSION_REASONS = frozenset((
 
 
 def admission_message(body, payload):
-    """Return a scoped, identifier-free diagnostic for a refused start only."""
-    if not isinstance(payload, dict) or payload.get("op") not in ("start", "scene_start", "calibration_start"):
+    """Scoped, identifier-free diagnostics for initial or new membership admission."""
+    if not isinstance(payload, dict) or not (payload.get("op") in ("start", "scene_start", "calibration_start")
+            or payload.get("op")=="dj_members" and payload.get("action")=="add"):
         return None
     devices = payload.get("devices")
     if (not isinstance(devices, list) or not devices
@@ -89,17 +90,18 @@ class EngineClient:
         self.audio_meter_cache = None
 
     async def _request(self, method, path, payload=None):
-        # A native manual operation may need three sequential two-second
-        # read/write/readback transactions, plus bridge overhead. The ordinary
-        # state, other commands and audio retain their existing budgets.
-        manual = (self.physical and method == "POST" and path == "/physical"
-                  and isinstance(payload, dict) and payload.get("op") in
-                  ("manual_set", "manual_on", "manual_off", "manual_brightness"))
+        # Native manual operations and new room admission may need multiple
+        # bounded device transactions (snapshot and acquisition respectively).
+        # Allow bridge overhead while keeping normal state/audio budgets.
+        extended = (self.physical and method == "POST" and path == "/physical"
+                  and isinstance(payload, dict) and (payload.get("op") in
+                  ("manual_set", "manual_on", "manual_off", "manual_brightness")
+                  or payload.get("op")=="dj_members" and payload.get("action")=="add"))
         try:
             async with self.session.request(
                 method, self.base + path,
                 headers={"Authorization": "Bearer " + self._token},
-                json=payload, allow_redirects=False, timeout=ClientTimeout(total=10 if manual else 5),
+                json=payload, allow_redirects=False, timeout=ClientTimeout(total=10 if extended else 5),
             ) as response:
                 if response.status == 401:
                     raise EngineError("unauthorized")

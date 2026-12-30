@@ -1,8 +1,13 @@
 import {LitElement, html, css} from "lit";
 
 type Sender=(payload:Record<string,unknown>)=>Promise<Record<string,unknown>>;
-type Playing={context:AudioContext;node:AudioBufferSourceNode;buffer:AudioBuffer;id:string;instance:string;send:Sender;sequence:number;start:number;timer:number;inflight?:Promise<unknown>};
+type Playing={context:AudioContext;node:AudioBufferSourceNode;buffer:AudioBuffer;id:string;instance:string;send:Sender;sequence:number;start:number;timer:number;lastConfirmed:number;incident?:{deadline:number;attempts:number};recoveries:number;inflight?:Promise<unknown>};
 const MAX_FILE=64*1024*1024,MAX_PCM=256*1024*1024;
+const LEASE_GUARD_MS=4500,RECOVERY_MS=3000,MAX_FRESH_ATTEMPTS=2;
+const recoverable=new Set(["audio_frame_timeout","audio_transport_unconfirmed","audio_ack_unconfirmed","audio_frame_rate_limited"]);
+function errorCode(error:unknown){return error&&typeof error==="object"&&"code" in error&&typeof error.code==="string"?error.code:"";}
+const playingText="Musik läuft auf diesem Gerät. Wähle die Quelle „Lokale Musikdatei“ für deine Lichtshow.";
+
 // Conservative UI restriction, not network-path attestation. No DNS probes.
 function localAddress(host:string){
   const h=host.toLowerCase().replace(/^\[|\]$/g,"").replace(/\.$/,"");
@@ -26,9 +31,10 @@ class LocalAudioPlayer extends LitElement {
   private active?:Playing;private generation=0;
   private get localConnection(){return localAddress(window.location.hostname);}
   static styles=css`
-    :host{display:block;border:1px solid var(--divider-color,#888);border-radius:16px;padding:12px;margin:12px 0}
-    h3{margin:0 0 8px}p{margin:8px 0}label{display:grid;gap:6px;min-width:0}input{max-width:100%;font:inherit}
-    button{min-height:44px;font:inherit;color:var(--primary-text-color);background:var(--secondary-background-color);border:1px solid var(--divider-color,#888);border-radius:10px;padding:8px 14px}
+    :host{display:block;border:1px solid var(--divider-color,#888);border-radius:12px;padding:10px;margin:8px 0;min-inline-size:0;max-inline-size:100%;overflow-wrap:anywhere}
+    *,*::before,*::after{box-sizing:border-box}
+    h3{margin:0 0 8px}p{margin:8px 0}label{display:grid;gap:6px;min-width:0}input{display:block;inline-size:100%;min-inline-size:0;max-inline-size:100%;font:inherit}
+    button{min-height:44px;font:inherit;color:var(--primary-text-color);background:var(--secondary-background-color);border:1px solid var(--divider-color,#888);border-radius:10px;padding:8px 12px;min-inline-size:0;max-inline-size:100%;white-space:normal;overflow-wrap:anywhere}
     button:disabled{opacity:.55}.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
   `;
   constructor(){super();this.instance="";this.entry="";this.available=false;this.opening=false;this.playing=false;this.message="Keine Musikdatei wird abgespielt.";}
@@ -53,6 +59,13 @@ class LocalAudioPlayer extends LitElement {
   private pump(a:Playing){
     if(this.active!==a||a.inflight)return;
     if(a.context.state!=="running"){void this.finish(a,"Musikwiedergabe unterbrochen.");return;}
+    const now=performance.now();
+    // Audio clocks or JS timers can stall while the browser still reports
+    // "running". A source whose last confirmed send is too old may have
+    // expired; refuse further frames rather than silently recreate it.
+    if(now-a.lastConfirmed>=LEASE_GUARD_MS||(a.incident&&now>=a.incident.deadline)){
+      void this.finish(a,"Musiksignal zu lange unterbrochen. Wiedergabe beendet.");return;
+    }
     const elapsed=a.context.currentTime-a.start;if(elapsed<0)return;
     const seq=Math.floor(elapsed*48000/2048),offset=seq*2048;
     if(seq<=a.sequence||offset>=a.buffer.length)return;
@@ -62,10 +75,37 @@ class LocalAudioPlayer extends LitElement {
       const sample=channels.reduce((sum,c)=>sum+c[offset+i],0)/channels.length;
       view.setInt16(i*2,Math.round(Math.max(-1,Math.min(1,sample))*32767),true);
     }
+    if(a.incident){
+      if(a.incident.attempts>=MAX_FRESH_ATTEMPTS){void this.finish(a,"Musiksignal wiederholt unterbrochen. Wiedergabe beendet.");return;}
+      a.incident.attempts++;
+    }
     a.sequence=seq;
+    const sentAt=performance.now();
     a.inflight=bounded(a.send,{op:"frame",instance_id:a.instance,source_id:a.id,sequence:seq,pcm:btoa(String.fromCharCode(...pcm))})
-      .then(result=>{if(result.accepted!==true)throw Error("frame refused");})
-      .catch(()=>{if(this.active===a)void this.finish(a,"Musiksignal unterbrochen. Wiedergabe beendet.");})
+      .then(result=>{
+        if(result.accepted!==true)throw Error("frame refused");
+        if(this.active!==a)return;
+        a.lastConfirmed=sentAt;
+        if(a.incident){
+          a.incident=undefined;a.recoveries++;
+          this.message=playingText+" Signal wiederhergestellt ("+a.recoveries+").";
+        }
+      })
+      .catch(error=>{
+        if(this.active!==a)return;
+        const code=errorCode(error),now=performance.now();
+        // Browser timeout/disconnect has no classification or server lease
+        // proof. Only an explicit HA response can admit recovery. Advance
+        // from the live audio clock, never replay the uncertain PCM block.
+        const incident=a.incident??{deadline:Math.min(now+RECOVERY_MS,a.lastConfirmed+LEASE_GUARD_MS),attempts:0};
+        if(recoverable.has(code)&&now<incident.deadline&&incident.attempts<MAX_FRESH_ATTEMPTS){
+          a.incident=incident;
+          this.message="Musiksignal unterbrochen. Verbindung wird mit aktuellen Audioblöcken geprüft …";
+          return;
+        }
+        const lost=code==="audio_source_missing"||code==="stale_instance"||code==="audio_authorization_rejected";
+        void this.finish(a,lost?"Musikquelle nicht mehr verfügbar. Wiedergabe beendet; bitte neu starten.":"Musiksignal unterbrochen. Wiedergabe beendet.");
+      })
       .finally(()=>{a.inflight=undefined;});
   }
   private async play(){
@@ -79,15 +119,16 @@ class LocalAudioPlayer extends LitElement {
       context=new AudioContext({sampleRate:48000});await context.resume();
       const buffer=await context.decodeAudioData(await file.arrayBuffer());
       if(generation!==this.generation||!this.isConnected||!this.available||context.sampleRate!==48000||buffer.sampleRate!==48000||!buffer.length||buffer.length*buffer.numberOfChannels*4>MAX_PCM)throw Error("format");
+      const openedAt=performance.now();
       const result=await bounded(send,{op:"open",instance_id:instance});
       if(typeof result.source_id!=="string"||!result.source_id)throw Error("source");
       id=result.source_id;
       if(generation!==this.generation||!this.isConnected||!this.available)throw Error("cancelled");
       const node=context.createBufferSource();node.buffer=buffer;node.connect(context.destination);
-      const a:Playing={context,node,buffer,id,instance,send,sequence:-1,start:context.currentTime+.05,timer:0};
+      const a:Playing={context,node,buffer,id,instance,send,sequence:-1,start:context.currentTime+.05,timer:0,lastConfirmed:openedAt,recoveries:0};
       this.active=a;this.playing=true;node.onended=()=>void this.finish(a,"Musikdatei beendet. Lichtshow bei Bedarf separat beenden.");
       node.start(a.start);a.timer=window.setInterval(()=>this.pump(a),20);
-      this.message="Musik läuft auf diesem Gerät. Wähle die Quelle „Lokale Musikdatei“ für deine Lichtshow.";
+      this.message=playingText;
       this.dispatchEvent(new CustomEvent("audio-source-changed",{bubbles:true,composed:true}));
     }catch{
       if(this.active)await this.finish(this.active,"Musik konnte nicht gestartet werden.");

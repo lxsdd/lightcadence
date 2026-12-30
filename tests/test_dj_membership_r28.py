@@ -81,6 +81,54 @@ class Membership(unittest.IsolatedAsyncioTestCase):
     async def test_spectrum_existing_render_position_unchanged(self):
         s=await self.start(('a','b'),kind='audio_spectrum');before=dict(self.manager._get(s.id).positions);compact=self.manager._get(s.id).compact_bands
         await self.edit(s,('c',));cur=self.manager._get(s.id);self.assertEqual({d:cur.positions[d] for d in before},before);self.assertEqual(cur.compact_bands,compact)
+    async def test_r34_existing_terminal_member_does_not_block_healthy_room(self):
+        s=await self.start(('a','b'),kind='audio_spectrum')
+        old_records=dict(self.journal.records);oldframes=len(self.transports['a'].frames)
+        self.transports['a'].dead=True;self.authority.reads.clear()
+        await self.edit(s,('c','d'),'healthy-room');cur=self.manager.snapshot(s.id)
+        await self.physical.output.drain()
+        self.assertEqual((cur.id,cur.generation,cur.started_at,cur.effect),(s.id,s.generation,s.started_at,s.effect))
+        self.assertEqual(cur.devices,('a','b','c','d'));self.assertEqual(self.authority.reads,['c','d'])
+        self.assertEqual(self.journal.records['a'],old_records['a']);self.assertEqual(self.transports['a'].acquires,1)
+        self.assertEqual(self.transports['a'].closes,0);self.assertEqual(len(self.transports['a'].frames),oldframes)
+        self.assertTrue(self.physical.output.metrics()['a']['terminal_fenced'])
+        self.assertTrue(self.transports['c'].frames and self.transports['d'].frames)
+    async def test_r34_existing_member_fails_during_room_admission(self):
+        s=await self.start(('a','b'));self.transports['c'].gate=asyncio.Event()
+        task=asyncio.create_task(self.edit(s,('c',),'new-room'));await self.transports['c'].entered.wait()
+        self.transports['a'].dead=True;self.transports['c'].gate.set();await task
+        await self.physical.output.drain();cur=self.manager.snapshot(s.id)
+        self.assertEqual(cur.devices,('a','b','c'));self.assertEqual(cur.id,s.id)
+        self.assertTrue(self.physical.output.metrics()['a']['terminal_fenced']);self.assertTrue(self.transports['c'].frames)
+    async def test_r34_new_terminal_member_remains_rejected(self):
+        s=await self.start(('a','b'));self.transports['a'].dead=True;self.transports['c'].dead=True
+        with self.assertRaises(SessionError):await self.edit(s,('c','d'),'unsafe')
+        self.assertEqual(self.manager.snapshot(s.id),s);self.assertEqual(set(self.journal.records),{'a','b'})
+        self.assertIsNone(self.manager.owner('c'));self.assertFalse(self.transports['c'].frames)
+        self.assertTrue(self.physical.output.metrics()['a']['terminal_fenced'])
+    async def test_r34_membership_admission_diagnostic_crosses_http_bridge(self):
+        import importlib,sys,types,json
+        path=Path(__file__).resolve().parents[1]/"custom_components"/"lightcadence"
+        pkg=types.ModuleType("r34_member_review");pkg.__path__=[str(path)];sys.modules[pkg.__name__]=pkg
+        module=importlib.import_module("r34_member_review.client")
+        s=await self.start();self.authority.fail.add('c');token='x'*40
+        async with TestServer(create_app(token,self.runtime)) as server,ClientSession() as session:
+            client=module.EngineClient(session,server.port,token,physical=True);client.workspace_ready=True
+            body={**self.command(s,('b','c'),'room-refused'),'instance_id':self.runtime.instance_id}
+            with self.assertRaises(module.EngineError) as err:await client.physical_command(body)
+            self.assertEqual(err.exception.code,"admission_refused")
+            self.assertEqual(json.loads(err.exception.diagnostic),{"admission_failures":[{"participant":1,"phase":"state_read","reason":"io_unavailable"}]})
+            self.assertEqual(self.manager.snapshot(s.id),s)
+        body={"error":"transport_unavailable","admission_failures":[{"device_id":"c","phase":"state_read","reason":"io_unavailable"}]}
+        self.assertIsNone(module.admission_message(body,{"op":"dj_members","action":"remove","devices":["c"]}))
+        self.assertIsNone(module.admission_message(body,{"op":"dj_members","action":"add","devices":["b"]}))
+        self.assertIsNone(module.admission_message({"error":"transport_unavailable","admission_failures":[{"device_id":"c","phase":"state_read","reason":"secret peer text"}]},{"op":"dj_members","action":"add","devices":["c"]}))
+        class ObserveTimeout:
+            def request(self,*args,**kwargs):self.timeout=kwargs["timeout"].total;raise ValueError("synthetic refusal")
+        fake=ObserveTimeout();client=module.EngineClient(fake,17842,token,physical=True);client.workspace_ready=True
+        for command,expected in [("add",10),("remove",5)]:
+            with self.assertRaises(module.EngineError):await client.physical_command({"op":"dj_members","action":command})
+            self.assertEqual(fake.timeout,expected)
     async def test_duplicate_no_additional_acquisitions_or_reads(self):
         s=await self.start();body=self.command(s,('b',));await self.runtime.command(body);reads=list(self.authority.reads);await self.runtime.command(body)
         self.assertEqual(self.authority.reads,reads);self.assertEqual(self.transports['b'].acquires,1)

@@ -719,8 +719,11 @@ class PhysicalSessions:
         if conflicts:
             raise Conflict(conflicts)
         self._check_recovery(selected)
-        if any(self._adapters[d].terminal_failure() for d in current.devices):
-            raise SessionError("existing output uncertain; explicit stop first")
+        # A failed existing member retains its lease and restore journal but
+        # must not veto admission of an unrelated healthy room. Fence the
+        # existing output without asking for reacquisition or writing to it.
+        for d in current.devices:
+            self.output._fence_terminal(d,session_id,self.output.devices[d])
         if self.manager.audio_start_check is not None:
             self.manager.audio_start_check(current.effect)
         if self.effect_preflight is not None:
@@ -747,8 +750,12 @@ class PhysicalSessions:
             attempted=[self._adapters[d] for d in selected]
             await self._settle([self._adapters[d].acquire(originals[d]) for d in selected],selected,"transport_acquire")
             self.manager.dj_members(session_id,revision,source)
+            for d in current.devices:
+                self.output._fence_terminal(d,session_id,self.output.devices[d])
+            # Admission remains atomic for the *new* devices. An old failure
+            # is isolated; never publish a newly acquired dead transport.
             if not self.dj_editable(current) or any(self._adapters[d].terminal_failure()
-                                          for d in (*current.devices,*selected)):
+                                          for d in selected):
                 raise SessionError("DJ transport or recovery unavailable at publication")
             # Calibration/related selection might have changed while awaiting.
             if self.dj_members_preflight is not None:

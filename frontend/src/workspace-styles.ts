@@ -43,24 +43,37 @@ export const workspaceStyles=css`
   .manual-resolution p{margin-block:4px 8px}
   .music-live{border:2px solid var(--primary-color,#237db8);border-radius:12px;padding:12px}
   .music-live h3,.music-live h4{margin-block:0 6px}
+  .music-live,.music-quickstart,lightcadence-dj-meter{margin-block:8px}
+  article[aria-label="DJ-Line-In (UCA202)"]{margin-block:8px;display:grid;gap:6px;min-inline-size:0}
+  article[aria-label="DJ-Line-In (UCA202)"] h3{margin:0}
+  article[aria-label="DJ-Line-In (UCA202)"] .group-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  article[aria-label="DJ-Line-In (UCA202)"] .group-actions button{margin:0;min-inline-size:0;min-block-size:44px}
+  article[aria-label="DJ-Line-In (UCA202)"]>p[role="status"]{margin:0;line-height:1.3;min-block-size:2lh}
+  @container lightcadence (max-width:380px){article[aria-label="DJ-Line-In (UCA202)"] .group-actions{grid-template-columns:minmax(0,1fr)}article[aria-label="DJ-Line-In (UCA202)"]>p[role="status"]{min-block-size:3lh}}
   .music-live article{display:grid;gap:6px}
   .music-level{display:grid;grid-template-columns:auto minmax(0,1fr) 4ch;align-items:center;gap:10px}
   .music-level input{inline-size:100%;min-inline-size:0}
   .music-live button.primary{margin-top:4px}
-  .dj-live-heading{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;position:sticky;top:0;z-index:2;background:var(--card-background-color,var(--primary-background-color));padding-block:6px;border-bottom:1px solid var(--divider-color,#888)}
+  .dj-live-heading{display:grid;grid-template-columns:minmax(0,1fr) minmax(10rem,auto);align-items:center;gap:8px;position:sticky;top:0;z-index:2;background:var(--card-background-color,var(--primary-background-color));padding-block:6px;border-bottom:1px solid var(--divider-color,#888)}
   .dj-live-heading h4{margin:0;overflow-wrap:anywhere}
-  .dj-live-heading button{flex:0 0 auto;min-block-size:44px}
+  .dj-live-heading button{margin:0!important;min-block-size:44px;min-inline-size:10rem;text-align:center}
+  .dj-live-source{display:grid;gap:3px;margin:0;font-variant-numeric:tabular-nums;line-height:1.3;min-inline-size:0}
+  .dj-live-source span{min-block-size:1lh;overflow-wrap:anywhere}
   .dj-live-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 24px;min-inline-size:0}
   .dj-live-controls .dj-tuning{display:contents}
   .dj-auto-controls{display:grid;gap:6px;min-inline-size:0}
   .dj-auto-controls>label{margin:0;min-inline-size:0}
-  .dj-auto-controls .dj-auto-status{margin:0;padding:10px;min-inline-size:0}
-  .dj-auto-controls .dj-auto-status p{margin:4px 0}
+  .dj-auto-controls .dj-auto-status{margin:0;padding:10px;min-inline-size:0;display:grid;gap:4px;line-height:1.3;font-variant-numeric:tabular-nums}
+  .dj-auto-controls .dj-auto-status p{margin:0}
+  .dj-auto-transition,.dj-auto-source,.dj-auto-current,.dj-auto-next{display:block;min-block-size:1lh;overflow-wrap:anywhere}
   .dj-live-controls .dj-auto-controls{grid-column:1/-1;order:-1}
   .dj-live-controls .dj-auto-controls .dj-variation{order:0}
 
   .dj-live-controls>label,.dj-live-controls .dj-tuning>label{margin:0;min-inline-size:0}
-  .dj-live-controls .music-level{grid-template-columns:minmax(0,1fr) 4ch;gap:4px 10px}
+  .dj-live-controls .music-level{grid-template-columns:minmax(0,1fr) 5ch;gap:2px 8px;align-content:start}
+  .dj-live-controls .music-level output{font-variant-numeric:tabular-nums;text-align:end;white-space:nowrap}
+  .dj-live-controls>label:not(.music-level),.dj-live-controls .dj-tuning>label:not(.music-level){display:grid;align-content:start;gap:4px}
+  .dj-live-controls select{inline-size:100%;min-inline-size:0;max-inline-size:100%}
   .dj-live-controls .music-level input{grid-row:2;grid-column:1/-1;margin:0}
   .dj-live-controls .dj-brightness{order:0}.dj-live-controls .dj-response_gain{order:1}
   .dj-live-controls .dj-base_light{order:2}.dj-live-controls .dj-beat_emphasis{order:3}
@@ -68,9 +81,13 @@ export const workspaceStyles=css`
   .dj-live-controls .dj-motion{order:6}.dj-live-controls .dj-period{order:7}
   .dj-live-controls .dj-advanced-hint,.dj-live-controls .dj-custom-colors{grid-column:1/-1;order:8;margin:0}
   .dj-participants{gap:4px;padding:8px;margin-block:4px}.dj-participants .dj-room{padding:4px}
-  @container lightcadence (max-width:680px){.dj-live-controls{grid-template-columns:minmax(0,1fr);gap:8px}.dj-live-controls .dj-advanced-hint,.dj-live-controls .dj-custom-colors{grid-column:auto}}
+  @container lightcadence (max-width:680px){.dj-live-controls{grid-template-columns:minmax(0,1fr);gap:8px}.dj-live-heading{grid-template-columns:minmax(0,1fr)}.dj-live-heading button{inline-size:100%;min-inline-size:0}.dj-live-source span{min-block-size:1lh}.dj-auto-next,.dj-auto-source{min-block-size:2lh}.dj-live-controls .dj-advanced-hint,.dj-live-controls .dj-custom-colors{grid-column:auto}}
+  @container lightcadence (max-width:380px){.dj-auto-current,.dj-auto-transition,.dj-live-source span{min-block-size:2lh}.dj-auto-next{min-block-size:3lh}}
   .dj-participants .dj-room{border-top:1px solid var(--divider-color,#888);padding-block:6px}
-  .dj-participants .dj-room .group-actions{align-items:center}
+  .dj-participants .dj-member-status{margin:0;line-height:1.3;min-block-size:2lh;overflow-wrap:anywhere}
+  .dj-participants .dj-room .group-actions{display:grid;grid-template-columns:minmax(0,1fr) repeat(2,minmax(8rem,auto));align-items:center;gap:6px;min-inline-size:0}
+  .dj-participants .dj-room .group-actions button{margin:0;min-block-size:44px;min-inline-size:0}
+  @container lightcadence (max-width:680px){.dj-participants .dj-room .group-actions{grid-template-columns:repeat(2,minmax(0,1fr))}.dj-participants .dj-room .group-actions strong{grid-column:1/-1}.dj-participants .dj-member-status{min-block-size:3lh}}
   .dj-participants .dj-room .music-direct-lamps button{min-block-size:44px;overflow-wrap:anywhere}
   .music-direct-lamps{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:4px 12px;margin-block:8px}
   .music-direct-lamps label{min-block-size:40px;display:flex;align-items:center;gap:8px;overflow-wrap:anywhere}

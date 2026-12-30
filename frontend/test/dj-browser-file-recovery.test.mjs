@@ -104,14 +104,46 @@ try {
       await page.close();
    });
    await test("source lease expired during browser main-thread stall: no new frame or reopen",async()=>{
-      const page=await browser.newPage();const el=await player(page);
-      const before=await get();
-      assert.equal(await el.getByRole("button",{name:"Musik beenden",exact:true}).isEnabled(),true);
-      await page.evaluate(()=>{const until=performance.now()+5100;while(performance.now()<until){}});
-      await el.getByRole("status").filter({hasText:"Musiksignal zu lange unterbrochen"}).waitFor();
-      const after=await get();assert.equal(after.sources.length,0);
-      const delta=after.records.slice(before.records.length);assert.equal(delta.filter(r=>r.op==="open").length,0);assert.ok(delta.filter(r=>r.op==="frame").length<=1);
-      await page.close();
+      for(const withInflight of [false,true]){
+        const page=await browser.newPage();const el=await player(page);
+        try{
+          const before=await get(),sid=before.sources[0].id;
+          assert.equal(await el.getByRole("button",{name:"Musik beenden",exact:true}).isEnabled(),true);
+          // Select the actual idle/in-flight state immediately before the
+          // stall, in the same browser task. Record sends at invocation,
+          // not after their HTTP ACK; a request already in flight is allowed
+          // to arrive late, never a new PCM send or reopen after the stall.
+          const started=await page.evaluate(async withInflight=>{
+            const player=document.querySelector("lightcadence-local-audio"),active=player.active,original=active.send;
+            const trace=[];player.__stallTrace=trace;
+            active.send=async payload=>{trace.push({op:payload.op,seq:payload.sequence,source:payload.source_id,at:performance.now()});return original(payload);};
+            const deadline=performance.now()+2000;
+            while(Boolean(active.inflight)!==withInflight&&performance.now()<deadline)await new Promise(r=>setTimeout(r,1));
+            if(Boolean(active.inflight)!==withInflight)throw Error("requested in-flight state not observed");
+            const start=performance.now();
+            while(performance.now()-start<5100){}
+            return start;
+          },withInflight);
+          // A pending send timeout and the expired-lease timer can settle
+          // in either order. Both must end playback without re-admission.
+          await el.getByRole("status").filter({hasText:/Musiksignal (?:zu lange )?unterbrochen\. Wiedergabe beendet/}).waitFor();
+          const trace=await page.evaluate(()=>document.querySelector("lightcadence-local-audio").__stallTrace);
+          assert.deepEqual(trace.filter(r=>r.at>=started).map(r=>r.op),["close"]);
+          assert.equal(trace.find(r=>r.op==="close").source,sid);
+          assert.equal(await el.getByRole("button",{name:"Musik beenden",exact:true}).isEnabled(),false);
+          const after=await get();assert.equal(after.sources.length,0);
+          const delta=after.records.slice(before.records.length);
+          assert.equal(delta.filter(r=>r.op==="open").length,0);
+          const frames=after.records.filter(r=>r.op==="frame"&&r.id===sid).map(r=>r.seq);
+          assert.ok(frames.every((v,i)=>!i||v>frames[i-1]));
+          const preStall=trace.filter(r=>r.op==="frame"&&r.at<started).map(r=>r.seq);
+          // At most a single already outstanding untraced send at the
+          // instrumentation boundary; all other frames must be pre-stall.
+          assert.ok(delta.filter(r=>r.op==="frame"&&!preStall.includes(r.seq)).length<=1);
+          await page.waitForTimeout(150);
+          assert.deepEqual(await page.evaluate(()=>document.querySelector("lightcadence-local-audio").__stallTrace),trace);
+        }finally{await page.close();}
+      }
    });
  }
 }finally{await browser.close();child.kill();rl.close();}

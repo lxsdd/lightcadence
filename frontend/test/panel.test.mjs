@@ -2254,9 +2254,15 @@ try {
           const b={id:"b",name:"Weißlicht",entity_id:"light.b",available:true,area_id:"room",area_name:"Wohnzimmer",transport:{kind:"yeelight_tcp",interval_seconds:.1,white_kelvin:3000}};
           const c={id:"c",name:"Dimmer",entity_id:"light.c",available:true,area_id:"room",area_name:"Wohnzimmer",transport:{kind:"ha_reported_dimmer",interval_seconds:1},setup:{configured:true,configured_transport:"ha_reported_dimmer",ha_channel_connected:true,capabilities:{source:"ha_state",color_modes:["brightness"]}}};
           const state={schema_version:1,instance_id:"mixed",output_mode:"physical_candidate",physical_output_enabled:true,hardware_qualified:false,enrolled_devices:["a","b","c"],sessions:[],targets:{},library:{revision:1,zones:[],scenes:[],persistent:true,fault:false}};
-          const ctx=window.mixedGroup={state,lamps:[a,b,c],calls:[],uncertain:false};
+          const ctx=window.mixedGroup={state,lamps:[a,b,c],calls:[],statusPolls:[],uncertain:false};
           el.hass={callWS:async msg=>{
             if(msg.type==="lightcadence/catalog")return {schema_version:1,entries:["primary"],physical_output_enabled:true,lights:structuredClone(ctx.lamps)};
+            // Only the exact read-only capture-status WS route is excluded
+            // from command counts. All other payloads, including capture
+            // start/stop, remain subject to the original strict assertions.
+            if(msg.type==="lightcadence/dj_capture"&&msg.payload?.op==="status"&&Object.keys(msg.payload).length===1){
+              ctx.statusPolls.push(structuredClone(msg));return {phase:"idle",cleanup:"confirmed",broker_state:"idle"};
+            }
             if(msg.payload){const p=msg.payload;ctx.calls.push(structuredClone(p));
               if(p.op==="start"){if(ctx.uncertain)throw {code:"engine_error"};state.sessions=[{id:"mixed-group",zone_id:p.zone_id,phase:"running",revision:1,generation:1,devices:p.devices,effect:p.effect}];}
               if(p.op==="live_static"){if(ctx.liveHold)await new Promise(resolve=>ctx.liveRelease=resolve);if(ctx.liveUncertain)throw {code:"engine_error"};const s=state.sessions[0];s.revision++;s.generation++;s.effect={...s.effect,color:p.color,brightness:p.brightness};}
@@ -2293,6 +2299,8 @@ try {
         assert.deepEqual(await page.evaluate(()=>window.mixedGroup.calls),[]);
         await editor.getByRole("button",{name:"Musikquellen öffnen",exact:true}).click();
         await main.getByRole("heading",{name:"Musikreaktives Licht",exact:true}).waitFor();
+        await page.waitForFunction(()=>window.mixedGroup.statusPolls.length>0);
+        assert.deepEqual(await page.evaluate(()=>window.mixedGroup.calls),[]);
         await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
         await group.getByRole("button",{name:"Neue Show aus Auswahl gestalten",exact:true}).waitFor();
         await page.evaluate(()=>window.mixedGroup.lamps[1].entity_id="light.rebound");

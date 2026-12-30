@@ -372,16 +372,27 @@ class LightCadencePanel extends LitElement {
   private capturePolling=false;
   private captureLastPoll=0;
   private captureEpoch=0;
+  private audioIdentityRejected=false;
+  private get knownPrimaryAudioEntry(){
+    if(!this.primaryWorkspace||!this.hass||this.audioIdentityRejected||!this.catalog||
+       this.catalog.simulation_only||this.catalog.entries.length!==1)return undefined;
+    return this.entry??this.catalog.entries[0];
+  }
+  private get knownCaptureEntry(){return this.catalog?.physical_output_enabled===true?this.knownPrimaryAudioEntry:undefined;}
   private async captureRequest(op:"status"|"start"|"stop"){
-    if(!this.primaryWorkspace||!this.hass||!this.entry||!this.online||this.view!=="audio")return;
+    // A read-only global state failure must not block an independently
+    // available capture controller's status or explicit Stop. Starts still
+    // require fresh global state and the exact admitted entry.
+    const controlEntry=this.knownCaptureEntry;
+    if(!this.hass||!controlEntry||this.view!=="audio"||op==="start"&&(!this.online||this.entry!==controlEntry))return;
     if(op==="status"&&(this.capturePolling||this.capturePending))return;
     if(op!=="status"&&this.capturePending)return;
-    const entry=this.entry,epoch=this.epoch,request=++this.captureEpoch;
+    const entry=controlEntry,epoch=this.epoch,request=++this.captureEpoch;
     if(op==="status")this.capturePolling=true;else this.capturePending=true;
     try{
       const payload=op==="start"?{op,profile:"dj_usb",consent:true}:{op};
       const status=await this.hass.callWS<NonNullable<typeof this.captureStatus>>({type:"lightcadence/dj_capture",entry_id:entry,payload});
-      if(this.epoch===epoch&&this.entry===entry&&request===this.captureEpoch)this.captureStatus=typeof status?.phase==="string"&&typeof status.cleanup==="string"?status:undefined;
+      if(this.epoch===epoch&&this.knownCaptureEntry===entry&&request===this.captureEpoch)this.captureStatus=typeof status?.phase==="string"&&typeof status.cleanup==="string"?status:undefined;
     }catch{if(this.epoch===epoch&&request===this.captureEpoch)this.captureStatus=undefined;}
     finally{
       if(op==="status")this.capturePolling=false;
@@ -397,7 +408,7 @@ class LightCadencePanel extends LitElement {
     const text=s?.phase==="degraded"?"Signal unterbrochen · automatische Wiederverbindung läuft":s?.phase==="failed"?"DJ-Eingang unterbrochen · "+reason(s.error):s?.phase==="starting"?"Verbindet …":s?.phase==="stopping"?"Wird gestoppt …":s?.phase==="running"?(source?.status==="live"?this.djSignal(source):"PCM bestätigt · Pegelstatus fehlt"):s?.cleanup==="unconfirmed"?"Stopp nicht vollständig bestätigt":s?.broker_state==="idle"?"Bereit":s?.broker_state==="busy"?"Eingang bereits belegt":"DJ-Eingang nicht verfügbar";
     return html`<article aria-label="DJ-Line-In (UCA202)"><h3>DJ-Line-In (UCA202)</h3><p role="status">${text}</p>
       <div class="group-actions"><button class="primary" ?disabled=${!this.online||!!this.capturePending||active||s?.broker_state!=="idle"} @click=${()=>this.captureRequest("start")}>DJ-Eingang starten</button>
-      <button ?disabled=${!this.online||(!active&&s?.cleanup!=="unconfirmed")} @click=${()=>this.captureRequest("stop")}>DJ-Eingang stoppen</button></div>
+      <button ?disabled=${!this.knownCaptureEntry||(!active&&s?.cleanup!=="unconfirmed")} @click=${()=>this.captureRequest("stop")}>DJ-Eingang stoppen</button></div>
       ${s?.phase==="failed"?html`<p>Wenn die bisherige Audioquelle verloren ist, die laufende Show stoppen und mit der neu verbundenen Quelle erneut starten.</p>`:nothing}
       ${s?.cleanup==="unconfirmed"?html`<p role="status">Bereinigung nicht vollständig bestätigt. Eingang und Verbindungsstatus prüfen.</p>`:nothing}
       ${s?.last_error||s?.frames_unconfirmed?html`<details><summary>Verbindungsdetails</summary><p>Bestätigte Audioblöcke: ${s.frames_confirmed??0} · Nicht bestätigte Übertragungen: ${s.frames_unconfirmed??0} · Ausgelassene oder unbestätigte Blöcke: ${s.skipped??0} · Erfolgreiche Wiederverbindungen: ${s.recoveries??0}</p><p>Letzte Störung: ${reason(s.last_error)}</p></details>`:nothing}
@@ -530,7 +541,8 @@ class LightCadencePanel extends LitElement {
         const scope=this.workspaceScope,signal=this.catalogSignal;
         const cat=await this.hass.callWS<Catalog>({type:"lightcadence/catalog",...(scope?{workspace:scope}:{})});
         if(epoch!==this.epoch) return;
-        if(cat.schema_version!==1 || typeof cat.physical_output_enabled!=="boolean" || cat.entries.length!==1 || (scope==="simulation"&&(cat.native_simulation!==true||cat.simulation_only!==true||cat.physical_output_enabled)) || (scope==="primary"&&(cat.native_simulation===true||cat.simulation_only===true))) throw new Error("engine workspace unavailable");
+        if(cat.schema_version!==1 || typeof cat.physical_output_enabled!=="boolean" || cat.entries.length!==1 || (scope==="simulation"&&(cat.native_simulation!==true||cat.simulation_only!==true||cat.physical_output_enabled)) || (scope==="primary"&&(cat.native_simulation===true||cat.simulation_only===true))) {this.audioIdentityRejected=true;throw new Error("engine workspace unavailable");}
+        this.audioIdentityRejected=false;
         this.catalog=cat; this.entry=cat.entries[0];this.lastCatalogRefresh=performance.now();
         this.lastCatalogAt=this.receiptTime();this.catalogAcknowledged=signal;
         this.checkSelection();
@@ -538,14 +550,15 @@ class LightCadencePanel extends LitElement {
       const state=await this.hass.callWS<Snapshot>({type:"lightcadence/state",entry_id:this.entry});
       if(epoch!==this.epoch) return;
       const restarted=this.snapshot&&this.snapshot.instance_id!==state.instance_id;
-      this.accept(state);
+      try{this.accept(state);}catch(error){this.audioIdentityRejected=true;throw error;}
+      this.audioIdentityRejected=false;
       if(restarted&&this.focused)this.status="Die Lichtsteuerung wurde neu gestartet. Prüfe laufende Wiedergaben und Wiederherstellungen.";
       else if(!this.online) this.status=this.focused?(state.physical_output_enabled?"Mit der lokalen Lichtsteuerung verbunden.":"Mit der lokalen Vorschau verbunden."):state.simulation_only?(this.catalog?.native_simulation?"Connected · isolated HA simulation":"Connected · synthetic workbench"):state.physical_output_enabled?"Connected · hardware candidate (unqualified)":"Connected · preview only";
       this.online=true;
       this.reconcileManualReceipts();
       this.reconcileManualObservation();
     } catch(error) {
-      if(epoch===this.epoch) {this.online=false; this.entry=undefined; this.status=explain(error,this.focused);}
+      if(epoch===this.epoch) {this.online=false; this.entry=undefined; this.status=explain(error,this.focused);this.requestUpdate();}
     } finally {if(epoch===this.epoch) this.refreshing=false;}
   }
   private controlTimeline(s:Session,action:"pause"|"resume"|"seek",position?:number) {
@@ -1688,7 +1701,7 @@ class LightCadencePanel extends LitElement {
         ${s.status==="live"?this.renderMusicZoneStarts(s):nothing}
         <details><summary>Eigene Musikshow gestalten</summary><button ?disabled=${locked||s.status!=="live"} @click=${()=>this.chooseMusicSource(s.id)}>Erweiterte Show gestalten: ${s.name}</button></details>
         <details><summary>Technische Signaldetails</summary><p>${s.clock_mapping==="local_read_monotonic"?"Lokaler Lesezeitpunkt":"Ankunftszeit an der Engine"} · ${s.beat_count} erkannte Impulse${s.read_to_engine_seconds!=null?` · Eingangslatenz ${Math.round(s.read_to_engine_seconds*1000)} ms`:""}${s.transport_jitter_seconds!=null?` · Transport-Jitter ${Math.round(s.transport_jitter_seconds*1000)} ms`:""}</p></details></article>`):!sources.length?html`<p role="status">Noch keine Musikquelle verbunden.</p><p>DJ-Eingang oben starten oder den vorhandenen R24-Line-In-Adapter verwenden. Keine automatische Aufnahme.</p>`:nothing}
-      <details class="music-file" ?open=${sources.some(a=>a.kind==="browser_file")||(!running.length&&!sources.some(a=>a.status==="live"))}><summary>Musikdatei vom Browser abspielen</summary>      <lightcadence-local-audio .instance=${this.snapshot?.instance_id??""} .entry=${this.entry??""} .available=${this.online&&!!this.entry&&!!this.hass&&!this.catalog?.simulation_only} .sender=${this.hass&&this.entry?((hass,entry)=>(payload:Record<string,unknown>)=>hass.callWS<Record<string,unknown>>({type:"lightcadence/browser_audio",entry_id:entry,payload}))(this.hass,this.entry):undefined} @audio-source-changed=${()=>this.refresh()}></lightcadence-local-audio>
+      <details class="music-file" ?open=${sources.some(a=>a.kind==="browser_file")||(!running.length&&!sources.some(a=>a.status==="live"))}><summary>Musikdatei vom Browser abspielen</summary>      <lightcadence-local-audio .instance=${this.snapshot?.instance_id??""} .entry=${this.knownPrimaryAudioEntry??""} .available=${this.online&&!!this.entry&&!!this.knownPrimaryAudioEntry} .statusUnavailable=${!this.online&&!!this.knownPrimaryAudioEntry} .sender=${this.hass&&this.entry?((hass,entry)=>(payload:Record<string,unknown>)=>hass.callWS<Record<string,unknown>>({type:"lightcadence/browser_audio",entry_id:entry,payload}))(this.hass,this.entry):undefined} @audio-source-changed=${()=>this.refresh()}></lightcadence-local-audio>
       </details><details><summary>Weitere Audioquellen</summary><p>Multiroom: noch keine verifizierte reale PCM-Quelle verbunden. Keine simulierte Analyse.</p></details>
     </section>`;
   }

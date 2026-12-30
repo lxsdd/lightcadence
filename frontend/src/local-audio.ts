@@ -25,8 +25,8 @@ function bounded(send:Sender,payload:Record<string,unknown>){
   return Promise.race([Promise.resolve().then(()=>send(payload)),wait]).finally(()=>window.clearTimeout(timer));
 }
 class LocalAudioPlayer extends LitElement {
-  static properties={instance:{attribute:false},entry:{attribute:false},sender:{attribute:false},available:{type:Boolean},message:{state:true},opening:{state:true},playing:{state:true},file:{state:true}};
-  declare instance:string;declare entry:string;declare sender?:Sender;declare available:boolean;
+  static properties={instance:{attribute:false},entry:{attribute:false},sender:{attribute:false},available:{type:Boolean},statusUnavailable:{type:Boolean,attribute:false},message:{state:true},opening:{state:true},playing:{state:true},file:{state:true}};
+  declare instance:string;declare entry:string;declare sender?:Sender;declare available:boolean;declare statusUnavailable:boolean;
   declare message:string;declare opening:boolean;declare playing:boolean;declare file?:File;
   private active?:Playing;private generation=0;
   private get localConnection(){return localAddress(window.location.hostname);}
@@ -37,11 +37,16 @@ class LocalAudioPlayer extends LitElement {
     button{min-height:44px;font:inherit;color:var(--primary-text-color);background:var(--secondary-background-color);border:1px solid var(--divider-color,#888);border-radius:10px;padding:8px 12px;min-inline-size:0;max-inline-size:100%;white-space:normal;overflow-wrap:anywhere}
     button:disabled{opacity:.55}.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
   `;
-  constructor(){super();this.instance="";this.entry="";this.available=false;this.opening=false;this.playing=false;this.message="Keine Musikdatei wird abgespielt.";}
+  constructor(){super();this.instance="";this.entry="";this.available=false;this.statusUnavailable=false;this.opening=false;this.playing=false;this.message="Keine Musikdatei wird abgespielt.";}
   disconnectedCallback(){this.cancel();super.disconnectedCallback();}
   protected updated(changed:Map<PropertyKey,unknown>){
     if((changed.has("instance")||changed.has("entry"))&&(this.active||this.opening))this.cancel();
-    if(changed.has("available")&&!this.available&&(this.active||this.opening))this.cancel();
+    // Status reads and current PCM acknowledgements are independent.
+    // Keep an explicitly opened stream only while its exact entry/instance
+    // and fresh ACK lease remain valid. A disconnected/revoked workspace
+    // still cancels; no new Start is possible without fresh global status.
+    if((changed.has("available")||changed.has("statusUnavailable"))&&!this.available&&
+       (this.opening||this.active&&!this.statusUnavailable))this.cancel();
   }
   private cancel(){this.generation++;if(this.active)void this.finish(this.active,"Musikzuführung beendet. Lichtshows bleiben separat steuerbar.");}
   private async finish(a:Playing,text:string){

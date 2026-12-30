@@ -66,6 +66,12 @@ jobs:
         id: browser_regression
         if: ${{ !cancelled() && steps.source_verified.outcome == 'success' && steps.frontend_build.outcome == 'success' && steps.browser_runtime.outcome == 'success' }}
         run: |
+          # The browser-file regression launches the real loopback Python
+          # engine/HA-handler fixture. Install the already pinned engine
+          # dependencies in an ephemeral test-only venv, not the NAS image.
+          python3 -m venv "$RUNNER_TEMP/lightcadence-browser-python"
+          "$RUNNER_TEMP/lightcadence-browser-python/bin/python" -m pip install --disable-pip-version-check -r engine/requirements.txt
+          export PATH="$RUNNER_TEMP/lightcadence-browser-python/bin:$PATH"
           cd frontend
           npm test
       - name: Prepare and verify exact-source preview build (local only)

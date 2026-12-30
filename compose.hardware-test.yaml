@@ -1,0 +1,19 @@
+# Explicit owner-approved test overlay; never used by the default Compose file.
+services:
+  lightcadence:
+    environment:
+      LIGHTCADENCE_MODE: physical_candidate
+      LIGHTCADENCE_DEVICE_FILE: /run/secrets/devices.json
+      LIGHTCADENCE_JOURNAL_DIR: /var/lib/lightcadence/recovery
+    volumes:
+      - type: bind
+        source: "${LIGHTCADENCE_DEVICE_PATH:?Set the owner-local read-only device file}"
+        target: /run/secrets/devices.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${LIGHTCADENCE_JOURNAL_PATH:?Set a persistent owner-local journal directory}"
+        target: /var/lib/lightcadence/recovery
+        bind:
+          create_host_path: false

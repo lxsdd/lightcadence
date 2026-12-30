@@ -1,0 +1,11 @@
+# Optional local persistence, separate from HA and the recovery journal.
+services:
+  lightcadence:
+    environment:
+      LIGHTCADENCE_LIBRARY_DIR: /var/lib/lightcadence/library
+    volumes:
+      - type: bind
+        source: "${LIGHTCADENCE_LIBRARY_PATH:?Set owner-local library directory}"
+        target: /var/lib/lightcadence/library
+        bind:
+          create_host_path: false

@@ -1,0 +1,38 @@
+# Separate explicit project; do not merge into the primary Compose files.
+# Only owner-local reference data, token and dedicated simulation persistence.
+name: lightcadence-simulation
+services:
+  lightcadence-simulation:
+    build:
+      context: "${LIGHTCADENCE_BUILD_PATH:-.}"
+    network_mode: host
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      LIGHTCADENCE_MODE: simulation
+      LIGHTCADENCE_PORT: "17844"
+      LIGHTCADENCE_TOKEN_FILE: /run/secrets/simulation_token
+      LIGHTCADENCE_REFERENCE_FILE: /run/secrets/reference.zip
+      LIGHTCADENCE_REFERENCE_MEMBER: "${LIGHTCADENCE_SIM_REFERENCE_MEMBER:?Set explicit reference member}"
+      LIGHTCADENCE_REFERENCE_SHA256: "${LIGHTCADENCE_SIM_REFERENCE_SHA256:?Set exact reference SHA256}"
+      LIGHTCADENCE_LIBRARY_DIR: /var/lib/lightcadence/simulation
+    volumes:
+      - type: bind
+        source: "${LIGHTCADENCE_SIM_TOKEN_PATH:?Set separate local simulation token file}"
+        target: /run/secrets/simulation_token
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${LIGHTCADENCE_SIM_REFERENCE_PATH:?Set local reference archive path}"
+        target: /run/secrets/reference.zip
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${LIGHTCADENCE_SIM_LIBRARY_PATH:?Set dedicated simulation library directory}"
+        target: /var/lib/lightcadence/simulation
+        bind:
+          create_host_path: false

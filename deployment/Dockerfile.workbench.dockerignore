@@ -1,0 +1,7 @@
+**
+!deployment/
+!deployment/workbench.py
+!custom_components/
+!custom_components/lightcadence/
+!custom_components/lightcadence/frontend/
+!custom_components/lightcadence/frontend/panel.js

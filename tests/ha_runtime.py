@@ -1228,6 +1228,19 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
                 assert result["success"] and result["result"]["manual_result"]=="confirmed",result
                 assert result["result"]["manual_observation"]["device_id"]==a.id
                 assert authority.states[a.id]==_decode("on",43,0x4080ff)
+                # Reconciliation crosses native HA authentication and exact
+                # entity binding. The result is a fresh read, never a replay.
+                writes_before=len(authority.writes)
+                async with await auth(session,admin) as recheck_ws:
+                    check={**dim,"recheck_only":True}
+                    fresh=await command(recheck_ws,1,"lightcadence/physical",entry_id=entry_id,payload=check)
+                    assert fresh["success"] and fresh["result"]["manual_recheck"]["matches"] is True,fresh
+                    denied=await command(recheck_ws,2,"lightcadence/physical",entry_id=entry_id,payload={**check,"request_id":"missing-readback"})
+                    assert not denied["success"],denied
+                    denied=await command(recheck_ws,3,"lightcadence/physical",entry_id=entry_id,payload={**check,"expected_entity_id":b.entity_id})
+                    assert not denied["success"],denied
+                assert len(authority.writes)==writes_before
+                print("HA_RUNTIME_MANUAL_READONLY_RECHECK=PASS")
                 # Restore the previous test fixture through its normal API.
                 result=await command(power_ws,5,"lightcadence/physical",entry_id=entry_id,payload={**manual,"request_id":"panel-rgb-again"})
                 assert result["success"] and authority.states[a.id]==_decode("on",71,0x4080ff)

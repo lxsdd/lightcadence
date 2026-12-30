@@ -489,6 +489,76 @@ class PhysicalApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second["manual_result"], "unconfirmed")
         self.assertEqual(len(self.authority.writes), 1)
 
+    async def test_manual_recheck_is_fresh_read_without_replay(self):
+        self.authority.apply = False
+        command = {"op": "manual_set", "request_id": "readback", "device_id": "lamp",
+                   "state": MANUAL, "require_unleased": True}
+        _, first = await self.request(command)
+        self.assertEqual(first["manual_result"], "unconfirmed")
+        self.assertEqual(len(self.authority.writes), 1)
+        check = {**command, "recheck_only": True}
+        code, result = await self.request(check)
+        self.assertEqual(code, 200)
+        self.assertEqual(result["manual_recheck"]["matches"], False)
+        self.assertEqual(result["manual_recheck"]["observation"]["state"]["target"]["brightness"], .6)
+        self.authority.value = self.authority.writes[0]
+        code, result = await self.request(check)
+        self.assertEqual(code, 200)
+        self.assertEqual(result["manual_recheck"]["matches"], True)
+        self.assertEqual(result["manual_recheck"]["request_id"], "readback")
+        self.assertEqual(result["manual_receipts"]["lamp"]["outcome"], "unconfirmed")
+        self.assertEqual(len(self.authority.writes), 1)
+
+    async def test_manual_recheck_missing_mismatched_and_superseded_never_writes(self):
+        command = {"op": "manual_set", "request_id": "old", "device_id": "lamp",
+                   "state": MANUAL, "require_unleased": True}
+        check = {**command, "recheck_only": True}
+        self.assertNotEqual((await self.request(check))[0], 200)
+        self.assertEqual(len(self.authority.writes), 0)
+        self.authority.apply = False
+        await self.request(command)
+        self.assertNotEqual((await self.request({**check, "state": {**MANUAL, "power": False}}))[0], 200)
+        self.assertNotEqual((await self.request({**check, "recheck_only": False}))[0], 200)
+        self.assertNotEqual((await self.request({k:v for k,v in check.items() if k != "require_unleased"}))[0], 200)
+        await self.request({**command, "request_id": "new"})
+        self.assertNotEqual((await self.request(check))[0], 200)
+        self.assertEqual(len(self.authority.writes), 2)
+
+    async def test_manual_recheck_active_lease_and_bad_identity_never_writes(self):
+        command = {"op": "manual_set", "request_id": "old", "device_id": "lamp",
+                   "state": MANUAL, "require_unleased": True}
+        self.authority.apply = False
+        await self.request(command)
+        check = {**command, "recheck_only": True}
+        self.authority.wrong = True
+        self.assertNotEqual((await self.request(check))[0], 200)
+        self.assertFalse(self.runtime.physical._reserved)
+        self.authority.wrong = False
+        session = (await self.start())["sessions"][0]
+        self.assertEqual((await self.request(check))[0], 409)
+        self.assertEqual(self.runtime.manager.owner("lamp"), session["id"])
+        self.assertEqual(len(self.authority.writes), 1)
+
+    async def test_manual_recheck_during_write_is_not_a_second_write(self):
+        entered, release = asyncio.Event(), asyncio.Event()
+        write = self.authority.write
+        async def hold(profile, state):
+            entered.set()
+            await release.wait()
+            return await write(profile, state)
+        self.authority.write = hold
+        command = {"op": "manual_set", "request_id": "waiting", "device_id": "lamp",
+                   "state": MANUAL, "require_unleased": True}
+        task = asyncio.create_task(self.request(command))
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            self.assertNotEqual((await self.request({**command, "recheck_only": True}))[0], 200)
+            self.assertEqual(self.authority.writes, [])
+        finally:
+            release.set()
+            await task
+        self.assertEqual(len(self.authority.writes), 1)
+
     async def test_srgb_manual_state_exact_and_invalid_before_detach(self):
         await self.start()
         command = {"op": "manual_set", "request_id": "rgb", "device_id": "lamp",

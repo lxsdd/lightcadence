@@ -1323,7 +1323,7 @@ class PhysicalRuntime(PreviewRuntime):
             self.library_command(body)
             return self.state()
         fields(body, ("op",), ("request_id", "zone_id", "devices", "effect", "positions",
-                               "session_id", "revision", "device_id", "stop_policy", "state", "record_id", "decision", "trial_fps", "brightness_pct", "require_unleased"))
+                               "session_id", "revision", "device_id", "stop_policy", "state", "record_id", "decision", "trial_fps", "brightness_pct", "require_unleased", "recheck_only"))
         op = body["op"]
         manual_result = None
         manual_observation = None
@@ -1358,7 +1358,7 @@ class PhysicalRuntime(PreviewRuntime):
                 identity(body["record_id"]), body["decision"])
         elif op in ("manual_set", "manual_off", "manual_on", "manual_brightness"):
             fields(body, ("op", "request_id", "device_id") + (("state",) if op=="manual_set" else ("brightness_pct",) if op=="manual_brightness" else ()),
-                   ("require_unleased",))
+                   ("require_unleased", "recheck_only"))
             require_unleased = "require_unleased" in body
             if require_unleased and body["require_unleased"] is not True:
                 raise ValueError("invalid manual ownership guard")
@@ -1370,6 +1370,21 @@ class PhysicalRuntime(PreviewRuntime):
                 raise ValueError("invalid manual brightness")
             fingerprint = (op, device, state, require_unleased)
             previous = self._manual.get(request_id)
+            if "recheck_only" in body:
+                # A check may never become a write, even if the request was
+                # never received, is still running, or has been superseded.
+                if (body["recheck_only"] is not True or not require_unleased
+                        or previous is None or previous[0] != fingerprint
+                        or previous[1] is None or self._manual_latest.get(device) != request_id):
+                    raise ValueError("manual readback requires latest completed direct request")
+                matches, observed = await self.physical.manual_recheck(device, op, state)
+                result = self.state()
+                result["manual_recheck"] = {
+                    "request_id": request_id, "device_id": device, "matches": matches,
+                    "observation": {"device_id": device, "state": asdict(observed)}}
+                # Keep the original write receipt historical. This is a new
+                # observation, not confirmation of past delivery.
+                return result
             if previous is not None:
                 if previous[0] != fingerprint or previous[1] is None:
                     raise ValueError("manual request conflict or pending")

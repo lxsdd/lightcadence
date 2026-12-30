@@ -91,3 +91,25 @@ Stop the light session to restore its original state and Ctrl+C to close the
 source. Source loss fades to ambient; no predicted beats or automatic replay.
 Audio arrival is not a verified presentation clock; optical synchronization
 and real Windows capture remain separate practical acceptance.
+
+## DJ quick operation and measured line-input response
+
+The explicit line-input source uses a dedicated measured onset analysis.
+A bass envelope is the anchor when bass is present; positive, independently
+thresholded mid/high transients can establish an onset on bass-poor audio.
+Only observed onsets trigger an effect. Estimated tempo tolerates up to two
+plausible missing intervals in a predominantly regular train, for display
+only. A sequence gap resets the estimator. This does not predict beats or
+establish optical synchronization. The raw three FFT RMS bands remain
+unchanged; line-input light response applies a fixed square-root compression
+above a small amplitude floor, with zero preserved and no cross-band copying.
+The music panel displays this response and exposes raw band dBFS in tooltips.
+Synthetic 136 BPM mixed-band reference and counterexamples are regression
+fixtures, not a recording or measurement of any owner's music.
+
+For a connected DJ line input, directly select free configured colour lamps
+or room buttons on Musik (even when saved groups exist), set the brightness
+ceiling and choose Beat-Akzente or Farbshow. Running music sessions expose
+relative live intensity and stop on the same page. Direct selection is
+ephemeral; no group, scene or preset is saved. Native stop restores according
+to the existing session and ownership policy. No changes to unrelated views.

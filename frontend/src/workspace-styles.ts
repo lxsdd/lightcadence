@@ -33,8 +33,25 @@ export const workspaceStyles=css`
   .quick-tile{text-align:start;min-block-size:76px;padding:14px;display:grid;align-content:center;gap:4px;border-radius:12px}
   .quick-tile strong{font-size:1.04rem}
   .quick-tile:not(:disabled):hover{border-color:var(--primary-color,#237db8)}
-  .session-bar{position:sticky;top:0;z-index:2;background:var(--card-background-color,#202735);border:1px solid var(--divider-color,#596273);border-radius:12px;display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px;min-inline-size:0}
+  .session-bar{position:static;background:var(--card-background-color,#202735);border:1px solid var(--divider-color,#596273);border-radius:12px;display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px;min-inline-size:0}
   .session-bar button{overflow-wrap:anywhere}
+  .primary-workspace .quickstart{padding:10px}
+  .primary-workspace .quick-tile{min-block-size:44px;padding:8px 10px}
+  .primary-workspace .quick-tile small{display:none}
+  .manual-resolution{border-inline-start:4px solid var(--warning-color,#d89c43);padding:10px;margin-block:8px}
+  .manual-resolution-actions{display:flex;flex-wrap:wrap;gap:8px}
+  .manual-resolution p{margin-block:4px 8px}
+  .music-live{border:2px solid var(--primary-color,#237db8);border-radius:12px;padding:12px}
+  .music-live h3,.music-live h4{margin-block:0 6px}
+  .music-live article{display:grid;gap:6px}
+  .music-level{display:grid;grid-template-columns:auto minmax(0,1fr) 4ch;align-items:center;gap:10px}
+  .music-level input{inline-size:100%;min-inline-size:0}
+  .music-live button.primary{margin-top:4px}
+  .music-direct-lamps{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:4px 12px;margin-block:8px}
+  .music-direct-lamps label{min-block-size:40px;display:flex;align-items:center;gap:8px;overflow-wrap:anywhere}
+  .music-direct-lamps input{flex:0 0 auto;inline-size:1.2em;block-size:1.2em}
+
+  @container lightcadence (max-width:480px){.music-level{grid-template-columns:minmax(0,1fr) 4ch}.music-level input{grid-row:2;grid-column:1/-1}}
   [tabindex="-1"]{scroll-margin-block-start:5rem}
   #devices,#teststudio{border:1px solid var(--divider-color,#596273);border-radius:12px;padding:12px;background:var(--card-background-color,#202735)}
   #devices>summary,#teststudio>summary{min-block-size:44px;align-content:center;font-weight:600;cursor:pointer}

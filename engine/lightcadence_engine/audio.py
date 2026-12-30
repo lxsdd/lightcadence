@@ -1,7 +1,7 @@
 """Local PCM ingestion and analysis; no recording, playback, or synthetic beats."""
 from collections import deque
 from dataclasses import dataclass
-from math import isfinite
+from math import isfinite, sqrt
 from statistics import median
 from time import monotonic
 from uuid import uuid4
@@ -41,8 +41,12 @@ class Features:
 
 class Analyzer:
     """Windowed real FFT, RMS bands and conservative bass onset estimate."""
-    def __init__(self):
+    def __init__(self, *, dj=False):
         import numpy as np
+        self.dj = dj
+        self.previous_bands = None
+        self.dj_flux = tuple(deque(maxlen=32) for _ in range(3))
+        self.bass_history = deque(maxlen=12)
         self.np = np
         self.window = np.hanning(FRAME_SAMPLES)
         frequencies = np.fft.rfftfreq(FRAME_SAMPLES, 1 / SAMPLE_RATE)
@@ -68,6 +72,26 @@ class Analyzer:
         threshold = max(.025, 2.5 * median(self.flux)) if self.flux else .025
         beat = (self.previous is not None and rms > .015 and delta > threshold
                 and (self.last_beat is None or at - self.last_beat >= .25))
+        if self.dj:
+            # DJ input often has a steady bass bed and quieter kick, mids and
+            # treble. Use separate measured band envelopes, not a BPM clock.
+            # Bass stays the anchor when present: off-beat hats must not
+            # manufacture additional kick pulses. On bass-poor material,
+            # measured positive mid/high transients can establish a beat.
+            previous = self.previous_bands
+            rises = tuple(max(0., v - old) for v, old in zip(bands, previous)) if previous else (0.,)*3
+            thresholds = tuple(max(floor, 3 * median(history)) if history else floor
+                               for floor, history in zip((.008, .012, .012), self.dj_flux))
+            strong = tuple(previous is not None and d > t and d > .10 * old
+                           for d, t, old in zip(rises, thresholds, previous or (0.,)*3))
+            bass_present = max(bands[0], median(self.bass_history) if self.bass_history else 0.) > .018
+            onset = strong[0] if bass_present else strong[1] or strong[2]
+            beat = bool(previous is not None and rms > .012 and onset and
+                        (self.last_beat is None or at - self.last_beat >= .25))
+            for history, rise in zip(self.dj_flux, rises):
+                history.append(rise)
+            self.bass_history.append(bands[0])
+            self.previous_bands = bands
         if beat:
             if self.last_beat is not None:
                 interval = at - self.last_beat
@@ -88,6 +112,16 @@ class Analyzer:
                 # Median is the stability gate, not a quantised beat clock.
                 # Summing consecutive intervals cancels intermediate rounding errors.
                 bpm = round(60 * len(self.intervals) / sum(self.intervals), 1)
+            elif len(self.intervals) >= 6:
+                # A predominantly regular measured pulse train may contain
+                # one or two missed onsets. Accept only integer double
+                # intervals with a clear majority of observed single beats.
+                # This estimates display tempo only; it creates no beat event.
+                singles = [i for i in self.intervals if abs(i - typical) <= .15 * typical]
+                doubles = [i for i in self.intervals if abs(i - 2*typical) <= .15 * 2*typical]
+                if (len(singles) >= 5 and 1 <= len(doubles) <= 2 and
+                        len(singles) + len(doubles) == len(self.intervals)):
+                    bpm = round(60 * (len(singles) + 2*len(doubles)) / sum(self.intervals), 1)
         return Features(rms, bands, beat, bpm)
 
 
@@ -135,7 +169,7 @@ class AudioHub:
         if kind in HA_AUDIO_KINDS and any(s.kind in HA_AUDIO_KINDS for s in self.sources.values()):
             raise ValueError("browser source already active")
         source = str(uuid4())
-        self.sources[source] = _Source(name.strip(), Analyzer(), kind, clock_mapping, opened=now)
+        self.sources[source] = _Source(name.strip(), Analyzer(dj=kind == "ha_line_input"), kind, clock_mapping, opened=now)
         return source
 
     def close(self, source):
@@ -170,7 +204,7 @@ class AudioHub:
             raise ValueError("invalid source clock")
         if (sequence != s.sequence + 1 or (s.arrival is not None and now - s.arrival > FRESH_SECONDS)
                 or (s.read_time is not None and read_time - s.read_time > FRESH_SECONDS)):
-            s.analyzer = Analyzer()
+            s.analyzer = Analyzer(dj=s.kind == "ha_line_input")
             s.beat_at = None
         features = s.analyzer.analyze(pcm, source_time)
         if transit is not None:
@@ -194,13 +228,20 @@ class AudioHub:
         timestamp = s.read_time if s.read_time is not None else s.arrival
         return timestamp is not None and max(0., self.clock() - timestamp) <= FRESH_SECONDS
 
+    @staticmethod
+    def response_bands(bands):
+        # Fixed, monotonic compression above a measured noise floor. No
+        # automatic gain chasing, no cross-band copying or synthetic energy.
+        return tuple(min(1., sqrt(max(0., v - .005) / .995)) for v in bands)
+
     def levels(self, source, at):
         s = self.sources.get(source)
         if s is None or s.arrival is None or s.features is None:
             return AMBIENT
         timestamp = s.read_time if s.read_time is not None else s.arrival
         fade = max(0., min(1., (at - timestamp - FRESH_SECONDS) / FADE_SECONDS))
-        return tuple(v * (1 - fade) + base * fade for v, base in zip(s.features.bands, AMBIENT))
+        levels = self.response_bands(s.features.bands) if s.kind == "ha_line_input" else s.features.bands
+        return tuple(v * (1 - fade) + base * fade for v, base in zip(levels, AMBIENT))
 
     def signal(self, source, at):
         # The source timestamp is arrival/read completion, not a measured
@@ -233,6 +274,7 @@ class AudioHub:
                            "source_time": s.source_time, "age_seconds": age,
                            "rms": f.rms if f else None, "bands": list(f.bands) if f else None,
                            "beat_count": s.beats, "bpm": f.bpm if f else None,
+                           **({"response_bands": list(self.response_bands(f.bands)) if f else None} if s.kind == "ha_line_input" else {}),
                            "kind": s.kind, "clock_mapping": s.clock_mapping,
                            "read_to_engine_seconds": s.transit_seconds if live else None,
                            "transport_jitter_seconds": s.jitter_seconds if live else None,

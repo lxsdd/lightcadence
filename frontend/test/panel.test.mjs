@@ -1613,6 +1613,14 @@ try {
               return {...reply,instance_id:"unexpected-engine",manual_result:"confirmed"};
             if(window.focusManualResult==="uncertain")throw {code:"engine_error"};
             const p=msg.payload;
+            if(p.recheck_only){
+              const native=window.focusNativeTargets[p.device_id]??{rgb:[32,64,128],power:true,brightness_pct:40};
+              const toLinear=v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;};
+              const rgb=native.kelvin?[1,1,1]:native.rgb.map(toLinear);
+              // Read only: use a device-side fixture observation, not the resend target.
+              const observation={device_id:p.device_id,state:{power:native.power??true,kelvin:native.kelvin??null,target:{red:rgb[0],green:rgb[1],blue:rgb[2],brightness:(native.brightness_pct??40)/100}}};
+              return {...reply,manual_recheck:{request_id:p.request_id,device_id:p.device_id,matches:false,observation}};
+            }
             if(window.focusManualResult==="confirmed"&&p.op==="manual_set")window.focusNativeTargets[p.device_id]=structuredClone(p.state);
             if(window.focusManualResult==="confirmed"&&p.op==="manual_brightness"){
               const native=window.focusNativeTargets[p.device_id]??{rgb:[32,64,128],power:true};
@@ -1759,9 +1767,7 @@ try {
       await editor.getByRole("button",{name:"Aktuelle Teilnehmer ausdrücklich bestätigen",exact:true}).click();
       assert.equal(await editor.getByRole("button",{name:"Lichtshow starten",exact:true}).isDisabled(),true);
       await main.getByRole("button",{name:"Offene Lichtänderung prüfen",exact:true}).click();
-      await main.getByText("Offene Anfrage verwerfen",{exact:true}).click();
-      await main.getByLabel("Ich habe die betroffene Leuchte geprüft.",{exact:true}).check();
-      await main.getByRole("button",{name:"Anfrage bewusst verwerfen",exact:true}).click();
+      await main.getByRole("button",{name:"Anfrage verwerfen",exact:true}).click();
       await openExpert(main);
       await nav.getByRole("button",{name:"Effekte und Shows",exact:false}).click();
       await editor.getByRole("button",{name:"Lichtshow starten",exact:true}).click();
@@ -1777,17 +1783,16 @@ try {
       assert.equal(await main.getByRole("button",{name:"Weißlicht",exact:true}).getAttribute("aria-pressed"),"true");
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),10);
       await main.getByRole("button",{name:"Warmweiß",exact:true}).click();
-      await main.getByRole("button",{name:"Gleiche Lichtänderung prüfen",exact:true}).waitFor();
+      await main.getByRole("button",{name:"Lichtzustand neu lesen",exact:true}).waitFor();
       await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
       await main.getByRole("button",{name:"Offene Lichtänderung prüfen",exact:true}).click();
-      await main.getByText("Offene Anfrage verwerfen",{exact:true}).click();
-      assert.equal(await main.getByRole("button",{name:"Anfrage bewusst verwerfen",exact:true}).isDisabled(),true);
+      assert.equal(await main.getByRole("button",{name:"Anfrage verwerfen",exact:true}).isDisabled(),false);
       await page.evaluate(()=>window.focusManualResult="confirmed");
-      await main.getByRole("button",{name:"Gleiche Lichtänderung prüfen",exact:true}).click();
+      await main.getByRole("button",{name:"Lichtzustand neu lesen",exact:true}).click();
       await waitForWrites(12);
-      await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
+      await main.getByRole("status").filter({hasText:"Aktueller Lichtzustand gelesen"}).waitFor();
       const manualRequests=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="manual_set").map(x=>x.payload));
-      assert.equal(manualRequests.length,4);assert.deepEqual(manualRequests[2],manualRequests[3]);
+      assert.equal(manualRequests.length,4);assert.deepEqual({...manualRequests[2],recheck_only:true},manualRequests[3]);
       if(!await nav.locator("details.expert-nav").evaluate(el=>el.open))await nav.getByText("Gestalten, einrichten & Diagnose",{exact:true}).click();
       await openExpert(main);
       await nav.getByRole("button",{name:"Kalibrierung",exact:false}).click();
@@ -1851,18 +1856,16 @@ try {
       await nav.getByRole("button",{name:"Licht steuern",exact:false}).click();
       await page.evaluate(()=>window.focusManualResult="uncertain");
       await main.getByRole("button",{name:"Ausschalten",exact:true}).click();
-      await main.getByRole("button",{name:"Gleiche Lichtänderung prüfen",exact:true}).waitFor();
+      await main.getByRole("button",{name:"Lichtzustand neu lesen",exact:true}).waitFor();
       await page.evaluate(()=>{window.focusState.instance_id="new-engine";window.focusState.sessions=[];window.focusState.recovery_required=[];});
       await main.getByText("Die Anfrage gehört zu einer früheren Engine.",{exact:false}).waitFor();
-      assert.equal(await main.getByRole("button",{name:"Gleiche Lichtänderung prüfen",exact:true}).isDisabled(),true);
+      assert.equal(await main.getByRole("button",{name:"Lichtzustand neu lesen",exact:true}).isDisabled(),true);
       await openExpert(main);
       await nav.getByRole("button",{name:"Effekte und Shows",exact:false}).click();
       assert.equal(await editor.getByRole("button",{name:"Lichtshow starten",exact:true}).isDisabled(),true);
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload?.op==="start").length),1);
       await main.getByRole("button",{name:"Offene Lichtänderung prüfen",exact:true}).click();
-      await main.getByText("Offene Anfrage verwerfen",{exact:true}).click();
-      await main.getByLabel("Ich habe die betroffene Leuchte geprüft.",{exact:true}).check();
-      await main.getByRole("button",{name:"Anfrage bewusst verwerfen",exact:true}).click();
+      await main.getByRole("button",{name:"Anfrage verwerfen",exact:true}).click();
       await openExpert(main);
       await nav.getByRole("button",{name:"Effekte und Shows",exact:false}).click();
       assert.equal(await editor.getByRole("button",{name:"Lichtshow starten",exact:true}).isDisabled(),true);
@@ -1903,7 +1906,7 @@ try {
       await page.evaluate(()=>window.focusManualResult="unconfirmed");
       await main.getByLabel("Leuchtenhelligkeit (%)",{exact:true}).evaluate(el=>{el.value="60";el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));});
       await waitForWrites(before+4);
-      await main.getByRole("button",{name:"Gleiche Lichtänderung prüfen",exact:true}).waitFor();
+      await main.getByRole("button",{name:"Lichtzustand neu lesen",exact:true}).waitFor();
       assert.equal(await main.getByLabel("Leuchtenfarbe",{exact:true}).isDisabled(),true);
       assert.equal(await main.getByRole("group",{name:"Direkte Farbauswahl"}).count(),0);
       const last=await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).slice(-1)[0].payload);
@@ -1911,10 +1914,10 @@ try {
       assert.equal(last.brightness_pct,60);assert.equal("state" in last,false);
       assert.equal(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).length),before+4);
       await page.evaluate(()=>window.focusManualResult="confirmed");
-      await main.getByRole("button",{name:"Gleiche Lichtänderung prüfen",exact:true}).click();
+      await main.getByRole("button",{name:"Lichtzustand neu lesen",exact:true}).click();
       await waitForWrites(before+5);
-      await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
-      assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).at(-1).payload),last);
+      await main.getByRole("status").filter({hasText:"Aktueller Lichtzustand gelesen"}).waitFor();
+      assert.deepEqual(await page.evaluate(()=>window.focusCalls.filter(x=>x.payload).at(-1).payload),{...last,recheck_only:true});
       assert.deepEqual(await page.evaluate(()=>window.focusNativeTargets.b.rgb),wheelTarget);
       await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
       await main.getByRole("button",{name:"Ausschalten: Reference B",exact:true}).click();
@@ -2156,11 +2159,11 @@ try {
       assert.equal(await quickA.getByLabel("Farbe: Reference A",{exact:true}).isDisabled(),true);
       assert.equal(await quickB.getByLabel("Farbe: Reference B",{exact:true}).isDisabled(),false);
       await quickA.getByRole("button",{name:"Offene Änderung prüfen: Reference A",exact:true}).click();
-      await main.getByRole("button",{name:"Gleiche Lichtänderung prüfen",exact:true}).click();
+      await main.getByRole("button",{name:"Lichtzustand neu lesen",exact:true}).click();
       await waitForWrites(isolationBefore+3);
-      await main.getByRole("status").filter({hasText:"Gerätezustand durch Rücklesen bestätigt"}).waitFor();
+      await main.getByRole("status").filter({hasText:"Aktueller Lichtzustand gelesen"}).waitFor();
       const isolated=await page.evaluate(n=>window.focusCalls.filter(x=>x.payload).slice(n).map(x=>x.payload),isolationBefore);
-      assert.equal(isolated.length,3);assert.equal(isolated[0].device_id,"a");assert.equal(isolated[1].device_id,"b");assert.deepEqual(isolated[2],isolated[0]);
+      assert.equal(isolated.length,3);assert.equal(isolated[0].device_id,"a");assert.equal(isolated[1].device_id,"b");assert.deepEqual(isolated[2],{...isolated[0],recheck_only:true});
       // A late exact readback in the existing polling snapshot resolves the
       // request without dispatching the original write again.
       await main.getByRole("button",{name:"Zur Übersicht",exact:true}).click();
@@ -2440,7 +2443,7 @@ try {
         await main.getByText("Noch keine Musikquelle verbunden.",{exact:true}).waitFor();
         await page.evaluate(()=>window.musicEntry.state.audio_sources=[{id:"digital",name:"Digital",status:"live",kind:"pulse_monitor",beat_count:4,bpm:120,bands:[.3,.4,.2]},{id:"lost",name:"Disconnected",status:"lost",beat_count:0,bpm:null,bands:null}]);
         await main.getByRole("button",{name:"Audioquellen aktualisieren",exact:true}).click();
-        assert.equal(await main.getByRole("button",{name:"Erweiterte Show gestalten: Disconnected",exact:true}).isDisabled(),true);
+        assert.equal(await main.locator("button").filter({hasText:"Erweiterte Show gestalten: Disconnected"}).isDisabled(),true);
         const groupChoice=main.getByLabel("Lichtgruppe für Digital",{exact:true});
         const startColor=main.getByRole("button",{name:"Farbshow starten",exact:true});
         const startBeat=main.getByRole("button",{name:"Beat-Akzente starten",exact:true});
@@ -2453,11 +2456,12 @@ try {
         assert.equal(await startColor.isEnabled(),true);
         assert.deepEqual(await page.evaluate(()=>window.musicEntry.calls),[]);
         await startBeat.click();
-        await main.getByRole("heading",{name:"Musik · Wohnzimmer gemischt · nur Farbleuchten",exact:true}).waitFor();
+        await main.getByRole("region",{name:"Laufende Musikshows"}).getByRole("heading",{name:"Musik · Wohnzimmer gemischt · nur Farbleuchten",exact:true}).waitFor();
         const mixed=await page.evaluate(()=>window.musicEntry.calls[0]);
         assert.deepEqual(mixed.devices,["a"]);assert.equal(mixed.effect.kind,"audio_beat");assert.equal(mixed.stop_policy,"restore");
-        await main.getByRole("button",{name:"Beenden: Musik · Wohnzimmer gemischt · nur Farbleuchten",exact:true}).first().click();
-        await main.getByRole("heading",{name:"Aktive Wiedergaben · 0",exact:true}).waitFor();
+        await main.getByRole("region",{name:"Laufende Musikshows"}).getByRole("button",{name:"Musiklicht stoppen",exact:true}).click();
+        await main.getByRole("region",{name:"Laufende Musikshows"}).waitFor({state:"detached"});
+        assert.equal(await main.locator("section[aria-labelledby=audio]").isVisible(),true);
         assert.deepEqual(await page.evaluate(()=>window.musicEntry.calls.map(p=>p.op)),["start","stop"]);
         await page.evaluate(()=>window.musicEntry.calls.length=0);
         await nav.getByRole("button",{name:"Musik",exact:true}).click();
@@ -2476,13 +2480,14 @@ try {
         assert.equal(await main.getByRole("button",{name:"Gleiche Musikstartanfrage prüfen",exact:true}).isDisabled(),true);
         await page.waitForFunction(()=>typeof window.musicEntry.release==="function");
         await page.evaluate(()=>{window.musicEntry.hold=false;window.musicEntry.release();});
-        await main.getByRole("heading",{name:"Musik · Wohnzimmer",exact:true}).waitFor();
+        await main.getByRole("region",{name:"Laufende Musikshows"}).getByRole("heading",{name:"Musik · Wohnzimmer",exact:true}).waitFor();
         const started=await page.evaluate(()=>window.musicEntry.calls[0]);
         assert.equal(started.op,"start");assert.equal(started.instance_id,"music");assert.deepEqual(started.devices,["a"]);
         assert.deepEqual(started.effect,{kind:"audio_spectrum",period_seconds:4,brightness:.5,color:[1,1,1],width:.25,audio_source:"digital"});
         assert.equal(started.stop_policy,"restore");
-        await main.getByRole("button",{name:"Beenden: Musik · Wohnzimmer",exact:true}).first().click();
-        await main.getByRole("heading",{name:"Aktive Wiedergaben · 0",exact:true}).waitFor();
+        await main.getByRole("region",{name:"Laufende Musikshows"}).getByRole("button",{name:"Musiklicht stoppen",exact:true}).click();
+        await main.getByRole("region",{name:"Laufende Musikshows"}).waitFor({state:"detached"});
+        assert.equal(await main.locator("section[aria-labelledby=audio]").isVisible(),true);
         assert.deepEqual(await page.evaluate(()=>window.musicEntry.calls.map(p=>p.op)),["start","stop"]);
         await page.evaluate(()=>{window.musicEntry.calls.length=0;window.musicEntry.nextError="timeout";});
         await nav.getByRole("button",{name:"Musik",exact:true}).click();
@@ -2510,6 +2515,7 @@ try {
         await pending.waitFor({state:"detached"});
         assert.equal(await page.evaluate(()=>window.musicEntry.calls.length),2);
         await page.evaluate(()=>window.musicEntry.calls.length=0);
+        await main.getByText("Eigene Musikshow gestalten",{exact:true}).first().click();
         await main.getByRole("button",{name:"Erweiterte Show gestalten: Digital",exact:true}).click();
         const editor=main.locator("section[aria-labelledby=setup]");
         await editor.getByLabel("Musikquelle",{exact:true}).waitFor();

@@ -676,6 +676,39 @@ class PhysicalSessions:
         finally:
             self._reserved.discard(device_id)
 
+    async def manual_recheck(self, device_id, op, state):
+        """Read a fresh complete native state without acquiring or changing a lamp.
+
+        The runtime verifies the exact completed request before this call.
+        Never detach a lease, retry a write, or infer what happened earlier.
+        """
+        adapter = self._adapters.get(device_id)
+        if adapter is None or isinstance(adapter, HAReportedDimmerAdapter):
+            raise SessionError("manual readback requires an enrolled native light")
+        owner = self.manager.owner(device_id)
+        if owner is not None or device_id in self._reserved:
+            raise Conflict({device_id: owner or "operation_pending"})
+        self._check_recovery((device_id,))
+        self._reserved.add(device_id)
+        try:
+            check = getattr(adapter.state_port, "check_capacity", None)
+            if callable(check):
+                check(adapter.profile, "manual")
+            observed = await adapter.observe()
+            if op == "manual_set":
+                target = (adapter.state_port.normalize(adapter.profile, state)
+                          if adapter.profile.transport == "tuya_v35" else state)
+                matches = observed == target
+            elif op == "manual_brightness":
+                matches = observed.power and round(observed.target.brightness * 100) == state
+            elif op in ("manual_on", "manual_off"):
+                matches = observed.power == (op == "manual_on")
+            else:
+                raise ValueError("invalid manual readback operation")
+            return matches, observed
+        finally:
+            self._reserved.discard(device_id)
+
     async def manual_set(self, device_id, state):
         """One cooperating manual write, confirmed by independent observation."""
         if not isinstance(state, DeviceState):

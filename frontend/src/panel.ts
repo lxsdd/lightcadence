@@ -29,7 +29,7 @@ type Session = {generation?:number;comparison?:{reference:string|null;variant?:"
 type LiveTarget = {color:number[];brightness:number;kelvin?:number};
 type RGB = {red: number; green: number; blue: number; brightness: number; kelvin?:number;power_off?:boolean};
 type Recovery = {device_id:string; record_id:string; original:{power:boolean;target:RGB;kelvin?:number}; policy:string; binding_matches:boolean};
-type AudioSource = {id:string;name:string;status:"waiting"|"live"|"lost";bands:number[]|null;bpm:number|null;beat_count:number;kind?:string;clock_mapping?:string;read_to_engine_seconds?:number|null;transport_jitter_seconds?:number|null};
+type AudioSource = {id:string;name:string;status:"waiting"|"live"|"lost";rms?:number|null;bands:number[]|null;response_bands?:number[]|null;bpm:number|null;beat_count:number;kind?:string;clock_mapping?:string;read_to_engine_seconds?:number|null;transport_jitter_seconds?:number|null};
 type LeafEffect={kind:string;period_seconds:number;brightness:number;color:number[];width:number;kelvin?:number};
 type Layer={effect:LeafEffect;opacity:number;blend:"over"|"add"|"max";devices?:string[]};
 type PresetEffect=LeafEffect & Timing & {mixed_targets?:Record<string,RGB|null>;layers?:Layer[];tracks?:Track[];loop?:boolean;auto_end?:boolean};
@@ -61,7 +61,7 @@ type AdmissionRow={device_id:string;phase:string;reason:string;power?:boolean;mo
 type TrialPreparation={template:string;request:Start;library_revision:number;device_io:false};
 type ManualObservation={device_id:string;state:{power:boolean;target:RGB;kelvin?:number|null;native_hsv?:string|null}};
 type ManualReceipt={request_id:string;op:Manual["op"];outcome:"pending"|"confirmed"|"unconfirmed";observation?:ManualObservation};
-type Snapshot = {manual_receipts?:Record<string,ManualReceipt>;ha_extension_profiles?:HAProfileRow[];tuya_static_readback?:Record<string,{session_id:string;generation:number;readback_generation?:number;sequence:number;outcome:"confirmed"|"unconfirmed";expected_hsv:string;reported_hsv:string|null;reported_power:boolean|null}>;published_scene_id?:string;trial_result?:TrialResult;test_history?:TestHistory;trial_templates?:TrialTemplate[];trial_preparation?:TrialPreparation;admission_review?:{devices:AdmissionRow[];state_read_only:true;hardware_qualified:false};trial_frame_rates?:Record<string,number>;trial_evidence?:Record<string,{positions:Record<string,number>;stop_reason:string|null;active_seconds:number|null}>;maintenance_holds?:MaintenanceHold[];maintenance_supported_devices?:string[];quota_monitor?:QuotaMonitor;simulation_only?:boolean;effect_template_review?:EffectTemplateReview;prepared_scene_draft?:DraftValue;scene_draft_review?:DraftReview;communication_budgets?:Record<string,CommunicationBudget>;saved_scene_review?:SavedReview;calibration_coverage?:Coverage;transport_metrics?:Record<string,TransportMetrics>;transport_status?:Record<string,{session_id:string;generation:number;outcome:string;sequence?:number|null}>;calibration_projection?:Projection;calibration_bindings?:Record<string,{model:string;firmware:string;transport:string}>;library?:Library;audio_sources?:AudioSource[];recovery_required?:Recovery[]; recovery_journal_fault?:boolean; schema_version: 1; instance_id: string; output_mode: "preview" | "physical_candidate" | "simulation"; physical_output_enabled: boolean; hardware_qualified?: boolean; enrolled_devices?: string[]; manual_result?: "confirmed" | "unconfirmed"; manual_observation?:ManualObservation; sessions: Session[]; targets: Record<string, {target: RGB}>};
+type Snapshot = {manual_recheck?:{request_id:string;device_id:string;matches:boolean;observation:ManualObservation};manual_receipts?:Record<string,ManualReceipt>;ha_extension_profiles?:HAProfileRow[];tuya_static_readback?:Record<string,{session_id:string;generation:number;readback_generation?:number;sequence:number;outcome:"confirmed"|"unconfirmed";expected_hsv:string;reported_hsv:string|null;reported_power:boolean|null}>;published_scene_id?:string;trial_result?:TrialResult;test_history?:TestHistory;trial_templates?:TrialTemplate[];trial_preparation?:TrialPreparation;admission_review?:{devices:AdmissionRow[];state_read_only:true;hardware_qualified:false};trial_frame_rates?:Record<string,number>;trial_evidence?:Record<string,{positions:Record<string,number>;stop_reason:string|null;active_seconds:number|null}>;maintenance_holds?:MaintenanceHold[];maintenance_supported_devices?:string[];quota_monitor?:QuotaMonitor;simulation_only?:boolean;effect_template_review?:EffectTemplateReview;prepared_scene_draft?:DraftValue;scene_draft_review?:DraftReview;communication_budgets?:Record<string,CommunicationBudget>;saved_scene_review?:SavedReview;calibration_coverage?:Coverage;transport_metrics?:Record<string,TransportMetrics>;transport_status?:Record<string,{session_id:string;generation:number;outcome:string;sequence?:number|null}>;calibration_projection?:Projection;calibration_bindings?:Record<string,{model:string;firmware:string;transport:string}>;library?:Library;audio_sources?:AudioSource[];recovery_required?:Recovery[]; recovery_journal_fault?:boolean; schema_version: 1; instance_id: string; output_mode: "preview" | "physical_candidate" | "simulation"; physical_output_enabled: boolean; hardware_qualified?: boolean; enrolled_devices?: string[]; manual_result?: "confirmed" | "unconfirmed"; manual_observation?:ManualObservation; sessions: Session[]; targets: Record<string, {target: RGB}>};
 type StopPolicy = "restore" | "hold" | "off";
 type Start = {trial_fps?:number;stop_policy?: StopPolicy; instance_id?: string; op: "start"; request_id: string; zone_id: string; devices: string[]; positions?:Record<string,number>; effect: Timing & {kind: string; period_seconds: number; brightness: number; color?:number[];width?:number;kelvin?:number;neutral_devices?:string[];audio_source?:string;layers?:Layer[];tracks?:Track[];loop?:boolean;auto_end?:boolean}};
 type CalibrationStartRequest=Extract<CalibrationCommand,{op:"calibration_start"}>&{trial_fps?:never};
@@ -125,7 +125,7 @@ function color(t: RGB | undefined): string {
 }
 class LightCadencePanel extends LitElement {
   static properties = {
-    haBatch:{state:true},haBatchReview:{state:true},haBatchMessage:{state:true},deviceFilter:{state:true},deviceSearch:{state:true},selectionIssue:{state:true},view:{state:true},simulationOpened:{state:true},manualMode:{state:true},homeArea:{state:true},homeMode:{state:true},homeSceneSearch:{state:true},musicZoneChoice:{state:true},musicQuickRequest:{state:true},musicQuickDiscard:{state:true},quickScene:{state:true},quickRequest:{state:true},quickDiscard:{state:true},quickRefusal:{state:true},calibrationDiscard:{state:true},
+    haBatch:{state:true},haBatchReview:{state:true},haBatchMessage:{state:true},deviceFilter:{state:true},deviceSearch:{state:true},selectionIssue:{state:true},view:{state:true},simulationOpened:{state:true},manualMode:{state:true},homeArea:{state:true},homeMode:{state:true},homeSceneSearch:{state:true},musicZoneChoice:{state:true},musicQuickRequest:{state:true},musicQuickDiscard:{state:true},musicIntensity:{state:true},musicDirectChoice:{state:true},quickScene:{state:true},quickRequest:{state:true},quickDiscard:{state:true},quickRefusal:{state:true},calibrationDiscard:{state:true},
     studioDevices:{state:true},studioTemplate:{state:true},studioPrepared:{state:true},studioReview:{state:true},studioNote:{state:true},studioRating:{state:true},studioResult:{state:true},studioHistory:{state:true},studioRestore:{state:true},
     hass:{attribute:false}, catalog:{state:true}, snapshot:{state:true}, chosen:{state:true},quotaReview:{state:true},quotaMessage:{state:true},maintenanceCancelId:{state:true},
     zone:{state:true}, effect:{state:true},effectKelvin:{state:true},layers:{state:true}, tracks:{state:true},timing:{state:true},timelineLoop:{state:true},timelineAutoEnd:{state:true}, audioSource:{state:true}, selectedZone:{state:true},spatialPath:{state:true},floorplanOpen:{state:true},selectedScene:{state:true},sceneName:{state:true}, period:{state:true}, brightness:{state:true},
@@ -141,6 +141,8 @@ class LightCadencePanel extends LitElement {
   declare musicZoneChoice?:{source:string;zone:string;instance:string;revision:number;binding:string;colourOnly?:boolean};
   declare musicQuickRequest?:string;
   declare musicQuickDiscard?:boolean;
+  declare musicIntensity:number;
+  declare musicDirectChoice?:{source:string;instance:string;entry:string;rows:{id:string;binding:string}[]};
   private uncertainMusicRequest?:string;
   private homeSearch="";
   private showHomeMode(mode:"rooms"|"scenes"){
@@ -390,7 +392,7 @@ class LightCadencePanel extends LitElement {
     this.selectedZone=zone?.id??"";this.loadedLibraryRevision=this.snapshot?.library?.revision??-1;
   }
   constructor() {
-    super(); this.haBatch=[];this.haBatchMessage="";this.deviceFilter="all";this.deviceSearch="";this.selectionIssue="";this.homeArea=null;this.homeMode="rooms";this.homeSceneSearch="";this.view="all";this.simulationOpened=false;this.manualMode="rgb";this.studioDevices=[];this.studioTemplate="";this.studioNote="";this.studioRating="not_rated";this.studioRestore=false;this.localCandidateId="";this.localCandidateMessage="";this.quotaMessage="";this.reviewSource="native";this.reviewElapsed=0;this.templateSample="";this.calibrationOpen=false; this.nativeScenes=[];this.nativeSelected="";this.nativeName="";this.chosen=[]; this.zone=""; this.effect="rainbow"; this.effectKelvin=3000; this.layers=[];this.tracks=[];this.timing={};this.timelineLoop=true;this.timelineAutoEnd=false; this.audioSource=""; this.selectedZone="";this.spatialPath="";this.floorplanOpen=false;this.selectedScene="";this.sceneName=""; this.period=4;
+    super(); this.haBatch=[];this.haBatchMessage="";this.deviceFilter="all";this.deviceSearch="";this.selectionIssue="";this.homeArea=null;this.homeMode="rooms";this.musicIntensity=50;this.homeSceneSearch="";this.view="all";this.simulationOpened=false;this.manualMode="rgb";this.studioDevices=[];this.studioTemplate="";this.studioNote="";this.studioRating="not_rated";this.studioRestore=false;this.localCandidateId="";this.localCandidateMessage="";this.quotaMessage="";this.reviewSource="native";this.reviewElapsed=0;this.templateSample="";this.calibrationOpen=false; this.nativeScenes=[];this.nativeSelected="";this.nativeName="";this.chosen=[]; this.zone=""; this.effect="rainbow"; this.effectKelvin=3000; this.layers=[];this.tracks=[];this.timing={};this.timelineLoop=true;this.timelineAutoEnd=false; this.audioSource=""; this.selectedZone="";this.spatialPath="";this.floorplanOpen=false;this.selectedScene="";this.sceneName=""; this.period=4;
     this.brightness=1; this.stopPolicy="restore"; this.manualDevice=""; this.manualColor="#ffffff"; this.manualBrightness=50; this.manualKelvin=4000; this.busy=false; this.status="Connecting to local engine…"; this.online=false;
   }
   connectedCallback() {
@@ -737,7 +739,7 @@ class LightCadencePanel extends LitElement {
         this.confirmManual(payload,state.manual_observation);
       }
       if(payload.op==="scene_start"){this.quickRequest=undefined;this.quickScene=undefined;this.quickRefusal=undefined;this.uncertainSceneRequest=undefined;this.quickDiscard=false;if(this.view==="play")this.jump("running");}
-      if(payload.op==="start"){if(music){this.clearMusicQuickState();this.jump("running");}else if(payload.request_id===this.groupRequest){this.groupRequest=undefined;this.groupSelection=[];this.groupMode="rgb";this.groupDiscard=false;if(this.primaryWorkspace)this.jump("running");}else if(payload.trial_fps)this.studioPrepared=undefined;else{this.setSelection([]); this.zone="";if(this.primaryWorkspace)this.jump("running");}}
+      if(payload.op==="start"){if(music){this.clearMusicQuickState();this.jump("audio");}else if(payload.request_id===this.groupRequest){this.groupRequest=undefined;this.groupSelection=[];this.groupMode="rgb";this.groupDiscard=false;if(this.primaryWorkspace)this.jump("running");}else if(payload.trial_fps)this.studioPrepared=undefined;else{this.setSelection([]); this.zone="";if(this.primaryWorkspace)this.jump("running");}}
       this.status=this.focused?this.commandStatus(payload,state):payload.op==="maintenance_hold"?"Local maintenance reserved — no restart sent":payload.op==="maintenance_cancel_unused"?"Unused reservation cancelled — not a reboot verification":payload.op==="effect_template_review"?"Effect template reviewed — no show started or saved":payload.op==="scene_review"?"Saved scene sample reviewed — no lamp commands":payload.op==="library_save"||payload.op==="library_delete"?"Library updated — no lamp commands sent":payload.op==="recover"?(state.manual_result==="confirmed"?"Recovery resolved after state readback":"Recovery unconfirmed — inspect the lamp before making a new decision"):manual?(state.manual_result==="confirmed"?"Manual state readback confirmed (not optical confirmation)":"Manual outcome unconfirmed — inspect device before another command"):state.physical_output_enabled?"Engine command accepted · not optical confirmation":"Preview command confirmed";
       return state;
     } catch(error) {
@@ -1139,8 +1141,9 @@ class LightCadencePanel extends LitElement {
       this.status=targets.neutral.length?"Farbleuchten-Auswahl erneut bestätigen.":"Musikquelle oder Lichtgruppe hat sich geändert. Bitte erneut bestätigen.";this.requestUpdate();return;
     }
     if(targets.neutral.length&&(!colourOnly||!selected.colourOnly)){this.status="Farbleuchten-Auswahl erneut bestätigen.";return;}
+    if(!Number.isInteger(this.musicIntensity)||this.musicIntensity<1||this.musicIntensity>100)return;
     const payload:Start={op:"start",request_id:requestId(),instance_id:instance,zone_id:"Musik · "+z.name+(targets.neutral.length?" · nur Farbleuchten":""),devices:[...targets.colour],
-      effect:{kind,period_seconds:4,brightness:.5,color:kind==="audio_beat"?[.45,.02,.9]:[1,1,1],width:.25,audio_source:source},stop_policy:"restore"};
+      effect:{kind,period_seconds:4,brightness:this.musicIntensity/100,color:kind==="audio_beat"?[.45,.02,.9]:[1,1,1],width:.25,audio_source:source},stop_policy:"restore"};
     this.pendingStart=payload;
     // Keep the user in the simple music workflow while the actual Start is
     // pending. The existing send() success path opens running playback.
@@ -1162,7 +1165,7 @@ class LightCadencePanel extends LitElement {
   private discardMusicQuickStart(p:Start,instance:string|undefined){
     if(this.musicQuickPending()!==p||!this.musicQuickDiscard||!this.online||this.busy||
        !instance||instance!==this.snapshot?.instance_id)return;
-    this.pendingStart=undefined;this.clearMusicQuickState();this.musicZoneChoice=undefined;
+    this.pendingStart=undefined;this.clearMusicQuickState();this.musicZoneChoice=undefined;this.musicDirectChoice=undefined;
     this.status="Offene Musikstartanfrage bewusst verworfen. Keine neue Lichtänderung angefordert.";void this.refresh(true);
   }
   private retryMusicQuickStart(p:Start){
@@ -1183,9 +1186,79 @@ class LightCadencePanel extends LitElement {
         <label><input type="checkbox" .checked=${!!this.musicQuickDiscard} @change=${(e:Event)=>{if(this.musicQuickPending()===p&&this.snapshot?.instance_id===instance)this.musicQuickDiscard=(e.target as HTMLInputElement).checked;}}> Ich habe die betroffenen Leuchten und Wiedergaben geprüft.</label>
         <button ?disabled=${!this.musicQuickDiscard||!this.online||this.busy||!instance} @click=${()=>this.discardMusicQuickStart(p,instance)}>Musikstartanfrage bewusst verwerfen</button></details></article>`;
   }
+  private directMusicBinding(l:Light){
+    return JSON.stringify([l.id,l.entity_id,l.area_id,l.transport?.kind,l.transport?.white_kelvin,l.setup?.configured_transport,l.setup?.ha_candidate_digest]);
+  }
+  private directMusicLamps(){
+    return this.controlLights.filter(l=>!!l.transport&&["chroma_v2","yeelight_tcp","tuya_v35"].includes(l.transport.kind)&&
+      l.transport.white_kelvin===undefined&&this.groupLampAllowed(l));
+  }
+  private directMusicReady(source:string,instance:string,entry:string){
+    const s=this.snapshot;
+    return this.primaryWorkspace&&this.view==="audio"&&this.online&&!this.busy&&!this.pendingStart&&!this.catalog?.simulation_only&&
+      !!s?.physical_output_enabled&&!s.recovery_journal_fault&&!s.library?.fault&&s.instance_id===instance&&this.entry===entry&&
+      !!s.audio_sources?.some(a=>a.id===source&&a.status==="live");
+  }
+  private directMusicProblem(source:string,instance:string,entry:string){
+    if(!this.directMusicReady(source,instance,entry))return "Musiksteuerung momentan nicht bereit.";
+    const q=this.musicDirectChoice;
+    if(!q||q.source!==source||q.instance!==instance||q.entry!==entry||!q.rows.length)return "Farbleuchten auswählen.";
+    const lamps=this.directMusicLamps();
+    if(q.rows.some(row=>!lamps.some(l=>l.id===row.id&&this.directMusicBinding(l)===row.binding)))
+      return "Eine Zuordnung oder Verfügbarkeit hat sich geändert. Auswahl erneuern.";
+    if(new Set(q.rows.map(r=>r.id)).size!==q.rows.length)return "Auswahl erneuern.";
+    return "";
+  }
+  private setDirectMusic(source:string,instance:string,entry:string,rendered:string,
+      expected:typeof this.musicDirectChoice,ids:string[],mode:"add"|"remove"|"clear"){
+    if(!this.directMusicReady(source,instance,entry)||this.musicDirectChoice!==expected)return;
+    const lamps=this.directMusicLamps();
+    if(JSON.stringify(lamps.map(l=>this.directMusicBinding(l)))!==rendered){this.status="Leuchtenauswahl geändert. Bitte erneut wählen.";this.requestUpdate();return;}
+    if(mode!=="clear"&&ids.some(id=>!lamps.some(l=>l.id===id)))return;
+    const old=expected?.source===source&&expected.instance===instance&&expected.entry===entry?expected.rows:[];
+    let rows=mode==="clear"?[]:mode==="remove"?old.filter(row=>!ids.includes(row.id)):[...old.filter(row=>!ids.includes(row.id)),
+      ...ids.map(id=>({id,binding:this.directMusicBinding(lamps.find(l=>l.id===id)!)}))];
+    // Selection only; never publish, persist or auto-start a show.
+    this.musicDirectChoice={source,instance,entry,rows};
+  }
+  private startDirectMusic(source:string,instance:string,entry:string,expected:typeof this.musicDirectChoice,kind:"audio_beat"|"audio_spectrum"){
+    if(expected!==this.musicDirectChoice)return;
+    const problem=this.directMusicProblem(source,instance,entry);
+    if(problem||!expected){this.status=problem;return;}
+    if(!Number.isInteger(this.musicIntensity)||this.musicIntensity<1||this.musicIntensity>100)return;
+    const payload:Start={op:"start",request_id:requestId(),instance_id:instance,zone_id:"Musik · Direktauswahl",
+      devices:expected.rows.map(row=>row.id),effect:{kind,period_seconds:4,brightness:this.musicIntensity/100,color:kind==="audio_beat"?[.45,.02,.9]:[1,1,1],width:.25,audio_source:source},stop_policy:"restore"};
+    this.pendingStart=payload;this.musicQuickRequest=payload.request_id;this.uncertainMusicRequest=undefined;this.musicQuickDiscard=false;void this.send(payload);
+  }
+  private renderDirectMusicStarts(source:AudioSource){
+    const s=this.snapshot,entry=this.entry;
+    if(!s||!entry)return nothing;
+    const instance=s.instance_id,id=source.id,expected=this.musicDirectChoice;
+    const lamps=this.directMusicLamps(),rendered=JSON.stringify(lamps.map(l=>this.directMusicBinding(l)));
+    const ready=this.directMusicReady(id,instance,entry),problem=this.directMusicProblem(id,instance,entry);
+    const selected=expected?.source===id&&expected.instance===instance&&expected.entry===entry?expected.rows:[];
+    const areas=new Map<string,{name:string;ids:string[]}>();
+    for(const l of lamps){const a=l.area_id??"",row=areas.get(a)??{name:l.area_name??"Ohne Raum",ids:[]};row.ids.push(l.id);areas.set(a,row);}
+    const toggle=(ids:string[],mode:"add"|"remove"|"clear")=>this.setDirectMusic(id,instance,entry,rendered,expected,ids,mode);
+    return html`<section class="music-quickstart" aria-label="DJ-Leuchten direkt auswählen">
+      <h4>DJ-Licht direkt starten</h4>
+      <p>Wähle die Farbleuchten für deine nächste Show. Weißlicht und andere Geräte bleiben unverändert.</p>
+      ${areas.size?html`<div class="group-actions">${[...areas.values()].map(a=>html`<button ?disabled=${!ready}
+        @click=${()=>toggle(a.ids,a.ids.every(i=>selected.some(row=>row.id===i))?"remove":"add")}>${a.name} · ${a.ids.length}</button>`)}</div>`:nothing}
+      <div class="group-actions"><button ?disabled=${!ready||!lamps.length} @click=${()=>toggle(lamps.map(l=>l.id),"add")}>Alle freien Farbleuchten wählen (${lamps.length})</button>
+      <button ?disabled=${!ready||!selected.length} @click=${()=>toggle([],"clear")}>Auswahl leeren</button></div>
+      <div class="music-direct-lamps">${lamps.map(l=>html`<label><input type="checkbox" aria-label=${"DJ: "+l.name} .checked=${selected.some(r=>r.id===l.id&&r.binding===this.directMusicBinding(l))}
+        ?disabled=${!ready} @change=${(e:Event)=>toggle([l.id],(e.target as HTMLInputElement).checked?"add":"remove")}> ${l.name}</label>`)}</div>
+      <p>${selected.length} ausgewählt · ${selected.map(r=>this.name(r.id)).join(", ")}</p>
+      <label class="music-level">Maximale Helligkeit <input aria-label="Musikshow Helligkeit" type="range" min="1" max="100" step="1" .value=${String(this.musicIntensity)} ?disabled=${!ready} @input=${(e:Event)=>{const v=(e.target as HTMLInputElement).valueAsNumber;if(ready&&this.directMusicReady(id,instance,entry)&&Number.isInteger(v)&&v>=1&&v<=100)this.musicIntensity=v;}}><output>${this.musicIntensity}%</output></label>
+      <div class="group-actions"><button class="primary" ?disabled=${!!problem} @click=${()=>this.startDirectMusic(id,instance,entry,expected,"audio_beat")}>Beat-Akzente starten</button>
+      <button ?disabled=${!!problem} @click=${()=>this.startDirectMusic(id,instance,entry,expected,"audio_spectrum")}>Farbshow starten</button></div>
+      ${problem?html`<small role="status">${problem}</small>`:nothing}<small>Beim Beenden wird das vorherige Licht wiederhergestellt.</small>
+      </section>`;
+  }
   private renderMusicZoneStarts(source:AudioSource){
     const state=this.snapshot,lib=state?.library;
-    if(!state||!lib||!lib.zones.length)return nothing;
+    if(source.kind==="ha_line_input"||!state||!lib||!lib.zones.length||lib.fault)return this.renderDirectMusicStarts(source);
     const sourceId=source.id,instance=state.instance_id,revision=lib.revision;
     const q=this.musicZoneChoice;
     const selected=q&&q.source===sourceId&&q.instance===instance&&q.revision===revision&&this.musicZoneBinding(q.zone)===q.binding?q:undefined;
@@ -1206,20 +1279,53 @@ class LightCadencePanel extends LitElement {
              this.musicZoneBinding(selected.zone)!==selected.binding)return;
           this.musicZoneChoice={...selected,colourOnly:(e.target as HTMLInputElement).checked};
         }}>Nur diese Farbleuchten starten</label></div>`:nothing}
+      <label class="music-level">Maximale Helligkeit <input aria-label="Musikshow Helligkeit" type="range" min="1" max="100" step="1" .value=${String(this.musicIntensity)} ?disabled=${!this.online||this.busy||!!this.pendingStart} @input=${(e:Event)=>{const v=(e.target as HTMLInputElement).valueAsNumber;if(Number.isInteger(v)&&v>=1&&v<=100)this.musicIntensity=v;}}><output>${this.musicIntensity}%</output></label>
       <div class="group-actions"><button class="primary" ?disabled=${!!problem||!selected} @click=${()=>{if(selected)this.startMusicZone(selected.source,selected.zone,selected.instance,selected.revision,selected.binding,"audio_spectrum",!!selected.colourOnly);}}>Farbshow starten</button><button ?disabled=${!!problem||!selected} @click=${()=>{if(selected)this.startMusicZone(selected.source,selected.zone,selected.instance,selected.revision,selected.binding,"audio_beat",!!selected.colourOnly);}}>Beat-Akzente starten</button></div>
-      ${problem?html`<small role="status">${problem}</small>`:nothing}<small>50 % Helligkeit. Beim Beenden wird das vorherige Licht wiederhergestellt. Es wird keine Lichtstimmung gespeichert.</small></div>`;
+      ${problem?html`<small role="status">${problem}</small>`:nothing}<small>Beim Beenden wird das vorherige Licht wiederhergestellt.</small></div>`;
+  }
+  private djSignal(s:AudioSource|undefined){
+    if(!s||s.status!=="live")return "Signal fehlt";
+    if(typeof s.rms!=="number"||!Number.isFinite(s.rms)||s.rms<0)return "Audio verbunden";
+    return s.rms<.001?"Audio verbunden · Stille":"Signal aktiv";
+  }
+  private djLevel(s:AudioSource){
+    if(s.status!=="live"||typeof s.rms!=="number"||!Number.isFinite(s.rms)||s.rms<0)return "—";
+    return s.rms<.00001?"unter −100 dBFS":Math.round(20*Math.log10(s.rms))+" dBFS RMS";
+  }
+  private musicSessionAction(instance:string,s:Session,action:"stop"|"master",value?:number){
+    const state=this.snapshot,current=state?.sessions.find(row=>row.id===s.id);
+    if(this.view!=="audio"||!this.online||this.busy||state?.instance_id!==instance||!current||
+       current.revision!==s.revision||current.phase==="stopped"||
+       !["audio_spectrum","audio_beat"].includes(current.effect.kind))return;
+    if(action==="stop"){void this.send({op:"stop",instance_id:instance,session_id:current.id,revision:current.revision});return;}
+    if(!current.mix||current.phase!=="running"||typeof value!=="number"||!Number.isFinite(value)||value<0||value>1)return;
+    this.controlMix(current,"master",value);
+  }
+  private renderMusicLive(sources:AudioSource[]){
+    const instance=this.snapshot?.instance_id;
+    const sessions=this.snapshot?.sessions.filter(s=>s.phase!=="stopped"&&["audio_spectrum","audio_beat"].includes(s.effect.kind))??[];
+    if(!instance||!sessions.length)return nothing;
+    return html`<section class="music-live" aria-label="Laufende Musikshows"><h3>Jetzt läuft</h3>${sessions.map(s=>{
+      const source=sources.find(a=>a.id===s.effect.audio_source);
+      const ready=this.online&&!this.busy&&s.phase==="running"&&!!s.mix;
+      return html`<article><h4>${s.zone_id}</h4>
+        <p role="status">${s.phase==="stopping"?"Stopp wird geprüft":source?.status==="live"?this.djSignal(source)+" · "+(source.bpm??"Tempo wird ermittelt")+(source.bpm?" BPM":""):"Signal fehlt · Ersatzlicht"}</p>
+        ${s.mix?html`<label class="music-level">Live-Intensität <input aria-label=${"Live-Intensität: "+s.zone_id} type="range" min="0" max="100" step="1" .value=${String(Math.round(s.mix.master*100))} ?disabled=${!ready} @input=${(e:Event)=>this.previewRange(e,v=>v+"%")} @change=${(e:Event)=>this.musicSessionAction(instance,s,"master",(e.target as HTMLInputElement).valueAsNumber/100)}><output .value=${Math.round(s.mix.master*100)+"%"}></output></label><small>Relativ zur gewählten maximalen Helligkeit.</small>`:nothing}
+        <button class="primary" ?disabled=${!this.online||this.busy} @click=${()=>this.musicSessionAction(instance,s,"stop")}>${s.phase==="stopping"?"Stopp erneut prüfen":"Musiklicht stoppen"}</button>
+      </article>`;})}</section>`;
   }
   private renderPrimaryAudio(sources:AudioSource[]){
     const locked=!this.online||this.busy||!!this.pendingStart||!!this.snapshot?.recovery_journal_fault;
     return html`<section ?hidden=${!this.visible("audio")} aria-labelledby="audio"><h2 id="audio" tabindex="-1">Musikreaktives Licht</h2>
-      <p>1. Musikquelle prüfen. 2. Lichtgruppe wählen. 3. Farbshow oder Beat-Akzente starten. Die Auswahl verändert kein Licht.</p>
-      ${this.renderMusicQuickPending()}<button ?disabled=${this.busy} @click=${()=>this.refresh(true)}>Audioquellen aktualisieren</button>
+      <p>Musiksignal prüfen → Leuchten oder Räume auswählen → Show starten.</p>
+      ${this.renderMusicLive(sources)}${this.renderMusicQuickPending()}<button ?disabled=${this.busy} @click=${()=>this.refresh(true)}>Audioquellen aktualisieren</button>
 
       ${!this.online?html`<p role="status">Verbindung zur Engine fehlt. Die angezeigten Quellen sind zuletzt bekannte Werte.</p>`:nothing}
       ${sources.length?sources.map(s=>html`<article><h3>${s.name}</h3><p role="status">${this.audioStatus(s)} · ${s.kind==="browser_file"?"Digitale Musikdatei":s.kind==="ha_line_input"?"DJ-Line-In":s.kind==="pulse_monitor"?"Digitales Audiosignal":s.kind==="pulse_microphone"?"Mikrofon":"Lokales Audiosignal"}</p>
-        ${s.status==="live"?html`<p>Tempo: ${s.bpm??"Wird ermittelt"} ${s.bpm?"BPM":""}</p>${s.bands?.map((v,i)=>html`<label>${["Bass","Mitten","Höhen"][i]} <meter min="0" max="1" .value=${v}>${Math.round(v*100)}%</meter></label>`)}`:html`<p>Prüfe, ob die ausgewählte Audioquelle Musik überträgt. Bei Signalverlust laufen bestehende Shows mit dem vorgesehenen Ersatzlicht weiter.</p>`}
-        <button class="primary" ?disabled=${locked||s.status!=="live"} @click=${()=>this.chooseMusicSource(s.id)}>Erweiterte Show gestalten: ${s.name}</button>${s.status==="live"?this.renderMusicZoneStarts(s):nothing}
-        <details><summary>Technische Signaldetails</summary><p>${s.clock_mapping==="local_read_monotonic"?"Lokaler Lesezeitpunkt":"Ankunftszeit an der Engine"} · ${s.beat_count} erkannte Impulse${s.read_to_engine_seconds!=null?` · Eingangslatenz ${Math.round(s.read_to_engine_seconds*1000)} ms`:""}${s.transport_jitter_seconds!=null?` · Transport-Jitter ${Math.round(s.transport_jitter_seconds*1000)} ms`:""}</p></details></article>`):html`<p role="status">Noch keine Musikquelle verbunden.</p><p>Starte einen bereits freigegebenen lokalen Audioadapter für den gewünschten digitalen Wiedergabeausgang. Home Assistant und Cast-Geräte liefern nicht automatisch ein Audiosignal an LightCadence.</p>`}
+        ${s.status==="live"?html`<p><strong>${this.djSignal(s)}</strong> · Pegel: ${this.djLevel(s)} · Tempo: ${s.bpm??"Wird ermittelt"} ${s.bpm?"BPM":""} · Beats: ${s.beat_count}</p>${(s.response_bands??s.bands)?.map((v,i)=>html`<label title=${s.response_bands?"Lichtreaktion · Rohpegel "+(s.bands?.[i]?Math.round(20*Math.log10(s.bands[i]))+" dBFS":"−∞ dBFS"):"Gemessener Band-RMS"}>${["Bass","Mitten","Höhen"][i]} <meter min="0" max="1" .value=${v}>${Math.round(v*100)}%</meter></label>`)}`:html`<p>Prüfe, ob die ausgewählte Audioquelle Musik überträgt. Bei Signalverlust laufen bestehende Shows mit dem vorgesehenen Ersatzlicht weiter.</p>`}
+        ${s.status==="live"?this.renderMusicZoneStarts(s):nothing}
+        <details><summary>Eigene Musikshow gestalten</summary><button ?disabled=${locked||s.status!=="live"} @click=${()=>this.chooseMusicSource(s.id)}>Erweiterte Show gestalten: ${s.name}</button></details>
+        <details><summary>Technische Signaldetails</summary><p>${s.clock_mapping==="local_read_monotonic"?"Lokaler Lesezeitpunkt":"Ankunftszeit an der Engine"} · ${s.beat_count} erkannte Impulse${s.read_to_engine_seconds!=null?` · Eingangslatenz ${Math.round(s.read_to_engine_seconds*1000)} ms`:""}${s.transport_jitter_seconds!=null?` · Transport-Jitter ${Math.round(s.transport_jitter_seconds*1000)} ms`:""}</p></details></article>`):html`<p role="status">Noch keine Musikquelle verbunden.</p><p>DJ-Pult: Verbinde den lokalen Line-In-Adapter. Sobald Musik am Eingang anliegt, erscheint hier die Quelle. Keine automatische Aufnahme.</p>`}
       <details class="music-file" ?open=${sources.some(a=>a.kind==="browser_file")||!sources.some(a=>a.status==="live")}><summary>Musikdatei vom Browser abspielen</summary>      <lightcadence-local-audio .instance=${this.snapshot?.instance_id??""} .entry=${this.entry??""} .available=${this.online&&!!this.entry&&!!this.hass&&!this.catalog?.simulation_only} .sender=${this.hass&&this.entry?((hass,entry)=>(payload:Record<string,unknown>)=>hass.callWS<Record<string,unknown>>({type:"lightcadence/browser_audio",entry_id:entry,payload}))(this.hass,this.entry):undefined} @audio-source-changed=${()=>this.refresh()}></lightcadence-local-audio>
       </details><small>Externe Quellen werden nicht durch dieses Panel aufgenommen oder gesteuert. Optische Synchronisation ist noch nicht bestätigt.</small>
     </section>`;
@@ -1317,7 +1423,7 @@ class LightCadencePanel extends LitElement {
     }
     return true;
   }
-  private async sendDirect(p:Manual){
+  private async sendDirect(p:Manual,recheck=false){
     const id=p.device_id,l=this.controlLights.find(row=>row.id===id);
     if(!this.hass||!this.entry||!l||this.flights.has(id)||this.pendingManual!==p||!this.manualScopeReady||!this.manualSelectionMatches||this.manualDevice!==id)return;
     if(!this.directContexts.has(p))this.directContexts.set(p,{entry:this.entry,entity:l.entity_id,observation:this.manualObservationKey,changed:false});
@@ -1330,7 +1436,7 @@ class LightCadencePanel extends LitElement {
       // Only a matching receipt is consumed. The shared snapshot belongs to refresh().
       const state=await this.waitForCommand(this.hass.callWS<Snapshot>({
         type:this.commandRoute,entry_id:this.entry,
-        payload:{...p,expected_entity_id:l.entity_id,require_unleased:true}
+        payload:{...p,expected_entity_id:l.entity_id,require_unleased:true,...(recheck?{recheck_only:true}:{})}
       }));
       if(this.flights.get(id)!==p||!this.isConnected||!this.online)return;
       const active=this.snapshot?.manual_receipts?.[id];
@@ -1342,6 +1448,14 @@ class LightCadencePanel extends LitElement {
          state.output_mode!=="physical_candidate"||state.physical_output_enabled!==true||state.hardware_qualified!==false||
          !state.enrolled_devices?.includes(id)||state.simulation_only===true)throw new Error("manual binding changed");
       const row=state.manual_receipts?.[id],show=visible();
+      if(recheck){
+        const result=state.manual_recheck;
+        if(!result||result.request_id!==p.request_id||result.device_id!==id||
+           typeof result.matches!=="boolean"||!this.resolveManualRecheck(p,result.observation,show))
+          throw new Error("manual readback mismatch");
+        if(show)this.status=result.matches?"Aktueller Lichtzustand entspricht der Einstellung.":"Aktueller Lichtzustand gelesen. Du kannst direkt weiter einstellen.";
+        return state;
+      }
       if(state.manual_result==="confirmed"){
         if(state.manual_receipts&&(!row||row.op!==p.op||row.request_id!==p.request_id||row.outcome!=="confirmed"||
            !this.validManualReadback(p,row.observation)))throw new Error("manual receipt mismatch");
@@ -1361,6 +1475,55 @@ class LightCadencePanel extends LitElement {
     }
   }
 
+  // A fresh read settles the UI's uncertainty, even when the previous
+  // requested target was not reached. It does not assert past delivery.
+  private resolveManualRecheck(p:Manual,o:ManualObservation,show:boolean){
+    const t=o?.state?.target;
+    if(!this.directBinding(p)||o?.device_id!==p.device_id||typeof o.state.power!=="boolean"||
+       !t||![t.red,t.green,t.blue,t.brightness].every(v=>Number.isFinite(v)&&v>=0&&v<=1)||
+       (o.state.kelvin!=null&&(!Number.isInteger(o.state.kelvin)||o.state.kelvin<1700||o.state.kelvin>6500)))return false;
+    const selected=this.pendingManual===p;
+    const parked=this.parkedManual.get(p.device_id)?.request===p;
+    if(!selected&&!parked)return false;
+    if(selected){this.pendingManual=undefined;this.pendingManualEntity=undefined;this.manualDiscard=false;}
+    else this.parkedManual.delete(p.device_id);
+    this.recentManual.delete(p.device_id);
+    // Never update a different selected lamp or trust a changed binding.
+    if(selected&&show&&this.manualDevice===p.device_id){
+      this.cancelManualStream();
+      if(!this.currentObservation(p)){this.selectManual(p.device_id);return true;}
+      const target={mode:(o.state.kelvin!=null?"ct":"rgb") as "ct"|"rgb",
+        kelvin:o.state.kelvin??4000,color:this.layerHex([t.red,t.green,t.blue]),
+        brightness:Math.max(1,Math.round(t.brightness*100))};
+      this.manualObservedPower=o.state.power;this.manualObservation=this.manualObservationKey;
+      this.manualBasis=target.mode;this.manualKnownTarget=target;
+      this.manualMode=target.mode;this.manualColor=target.color;this.manualKelvin=target.kelvin;this.manualBrightness=target.brightness;
+      this.recentManual.set(p.device_id,{request:p,power:o.state.power,target});
+    }
+    return true;
+  }
+  private retryManualReadback(p:Manual){
+    if(this.pendingManual!==p||!this.manualRetryReady||!this.online||this.busy)return;
+    const context=this.directContexts.get(p);
+    if(!context)return; // Only the direct protocol guarantees read-only retry.
+    context.observation=this.manualObservationKey;context.changed=false;
+    this.cancelManualStream();void this.sendDirect(p,true);
+  }
+  private discardDirectManual(p:Manual){
+    if(this.pendingManual!==p||!this.directContexts.has(p)||this.busy||this.flights.has(p.device_id))return;
+    this.pendingManual=undefined;this.pendingManualEntity=undefined;this.manualDiscard=false;
+    this.recentManual.delete(p.device_id);this.cancelManualStream();this.selectManual(this.manualDevice);
+    this.status="Anfrage verworfen. Licht unverändert.";
+  }
+  private renderDirectManualResolution(){
+    const p=this.pendingManual;
+    if(!p||!this.directContexts.has(p)||this.flights.has(p.device_id))return nothing;
+    return html`<article class="manual-resolution" role="status"><strong>Lichtzustand nicht bestätigt</strong>
+      <p>${this.name(p.device_id)}: Lichtzustand neu lesen oder die offene Änderung verwerfen. Beides sendet keinen Lichtbefehl.</p>
+      ${p.instance_id!==this.snapshot?.instance_id?html`<p>Die Anfrage gehört zu einer früheren Engine. Sie kann nur verworfen werden.</p>`:nothing}
+      <div class="manual-resolution-actions"><button ?disabled=${!this.online||this.busy||!this.manualRetryReady} @click=${()=>this.retryManualReadback(p)}>Lichtzustand neu lesen</button>
+      <button ?disabled=${this.busy} @click=${()=>this.discardDirectManual(p)}>Anfrage verwerfen</button></div></article>`;
+  }
   private parkedManual=new Map<string,{request:Manual;entity?:string}>();
   private pendingManualEntity?:string;
   private get hasOutstandingManual(){return !!this.pendingManual||this.parkedManual.size>0;}
@@ -2143,7 +2306,7 @@ class LightCadencePanel extends LitElement {
     }
   }
   private manual(off:boolean){
-    if(this.pendingManual){if(this.manualRetryReady)void this.send(this.pendingManual);return;}
+    if(this.pendingManual){if(this.directContexts.has(this.pendingManual))this.retryManualReadback(this.pendingManual);else if(this.manualRetryReady)void this.send(this.pendingManual);return;}
     if(!this.manualCanSet||this.manualPendingFor(this.manualDevice))return;
     this.cancelManualStream();
     const target=this.buildManual(off);
@@ -2330,7 +2493,7 @@ class LightCadencePanel extends LitElement {
           ${this.focused&&this.pendingStart?.request_id===this.quickRequest&&this.quickRequest?html`<button @click=${()=>this.jump("play")}>Offene Lichtstimmungsanfrage prüfen</button>`:nothing}
           ${this.focused&&this.pendingStart?.op==="calibration_start"?html`<button @click=${()=>this.jump("calibration-title")}>Offenen Lichtabgleich prüfen</button>`:nothing}
           ${this.focused&&this.musicQuickPending()?html`<button @click=${()=>this.jump("audio")}>Offene Musikstartanfrage prüfen</button>`:nothing}
-          ${this.focused&&this.hasOutstandingManual?html`<button ?disabled=${this.busy} @click=${()=>this.reviewOutstandingManual()}>Offene Lichtänderung prüfen</button>${this.parkedManual.size?html`<small>${this.parkedManual.size+(this.pendingManual?1:0)} offene Lichtänderungen</small>`:nothing}`:nothing}
+          ${this.focused&&this.hasOutstandingManual&&!(this.view==="manual"&&!!this.pendingManual&&this.directContexts.has(this.pendingManual))?html`<button ?disabled=${this.busy} @click=${()=>this.reviewOutstandingManual()}>Offene Lichtänderung prüfen</button>${this.parkedManual.size?html`<small>${this.parkedManual.size+(this.pendingManual?1:0)} offene Lichtänderungen</small>`:nothing}`:nothing}
           ${this.focused&&this.pendingStart?.request_id===this.groupRequest&&this.groupRequest?html`<button @click=${()=>this.showHomeMode("rooms")}>Offene Gruppenanfrage prüfen</button>`:nothing}
           ${this.focused&&active.length?html`<button @click=${()=>this.jump("running")}>Wiedergaben verwalten</button>`:nothing}
           ${this.primaryWorkspace&&sources.some(a=>a.kind==="browser_file"||a.kind==="ha_line_input")?html`<button @click=${()=>this.jump("audio")}>${sources.some(a=>a.kind==="browser_file")?"Musikdatei verwalten":"Musikquelle verwalten"}</button>`:nothing}
@@ -2459,8 +2622,9 @@ class LightCadencePanel extends LitElement {
           </section>
         ${this.primaryWorkspace?this.renderPrimaryAudio(sources):html`<section ?hidden=${!this.visible("audio")} aria-labelledby="audio"><h2 id="audio" tabindex="-1">${this.ui("Musik und Audioquellen","Audio analysis")}</h2>${this.focused?html`<button @click=${()=>{this.effect="audio_spectrum";this.jump("setup");}}>Musikeffekt gestalten</button>`:nothing}<p>Local PCM · playback synchronization unverified</p>${sources.length?sources.map(s=>html`<article><h3>${s.name}</h3><p>${s.status==="live"?"Live":s.status==="lost"?"Source lost — fading to ambient":"Waiting for PCM"} · BPM ${s.bpm??"—"} · ${s.beat_count} onsets</p><p>${s.kind==="pulse_monitor"?"Digital monitor":s.kind==="pulse_microphone"?"Microphone":"PCM input"} · ${s.clock_mapping==="local_read_monotonic"?"Local read clock":"Arrival clock only"}${s.read_to_engine_seconds!=null?html` · Read-to-engine ${Math.round(s.read_to_engine_seconds*1000)} ms`:nothing}${s.transport_jitter_seconds!=null?html` · Transport jitter ${Math.round(s.transport_jitter_seconds*1000)} ms`:nothing}</p>${s.bands?.map((v,i)=>html`<label>${["Bass","Mid","Treble"][i]} <meter min="0" max="1" .value=${v}>${Math.round(v*100)}%</meter></label>`)}</article>`):html`<p>No local audio source connected.</p>`}</section>`}
         ${physical&&!simulated&&(fault||recovery.length)?html`<section ?hidden=${!this.visible("system")} aria-labelledby="recovery"><h2 id="recovery" tabindex="-1">${this.ui("Wiederherstellung erforderlich","Recovery required")}</h2><p>${this.ui("Unterbrochene Wiedergaben werden nicht automatisch neu gestartet. Prüfe die Leuchte und entscheide dann, ob ihr aktuelles Licht bleiben oder der gespeicherte ursprüngliche Zustand wiederhergestellt werden soll. Das kann zwischenzeitliche Änderungen überschreiben.","Interrupted shows are never restarted automatically. Check the actual lamp before choosing to keep its current state or explicitly restore its recorded original state. Restoring may overwrite changes made outside LightCadence.")}</p>${fault?html`<p role="alert">${this.ui("Wiederherstellungsdaten nicht verfügbar. Neue Starts und Lichtänderungen sind gesperrt. Prüfe den lokalen Speicher.","Journal unavailable. New starts and manual actions are blocked. Inspect local storage and restart safely.")}</p>`:nothing}${unmatchedRecovery?html`<p role="alert">${this.ui("Gerätezuordnung der Wiederherstellung unklar. Alle neuen Lichtänderungen sind gesperrt. Prüfe die ursprüngliche Zuordnung.","Unresolved recovery binding — new starts and manual actions are blocked for all enrolled lamps. Restore the original enrollment identity before continuing.")}</p>`:nothing}${recovery.map(r=>html`<article><h3>${this.name(r.device_id)}</h3><p>Recorded: ${r.original.power?"On":"Off"} · ${Math.round(r.original.target.brightness*100)}%${r.original.kelvin!==undefined?` · ${r.original.kelvin} K`:""} · ${r.policy}</p><p>${r.binding_matches?"Identity will be rechecked":"Binding changed — recovery blocked"}</p>${(["keep","restore"] as const).map(decision=>html`<button ?disabled=${!this.online||this.busy||fault||!r.binding_matches||!this.catalog?.lights.some(l=>l.id===r.device_id)} @click=${()=>this.snapshot&&this.send({op:"recover",instance_id:this.snapshot.instance_id,device_id:r.device_id,record_id:r.record_id,decision})}>${decision==="keep"?this.ui("Aktuelles Licht beibehalten","Keep current state"):this.ui("Ursprüngliches Licht wiederherstellen","Restore recorded state")}</button> `)}</article>`)}</section>`:nothing}
-        ${physical?html`<section ?hidden=${!this.visible("manual")} class="manual" aria-labelledby="manual"><h2 id="manual" tabindex="-1">${this.ui("Licht steuern","Manual lamp control")}</h2><p>${this.ui("Wähle eine Leuchte und gestalte ihr Licht direkt. Eine Farbwahl oder Regleränderung schaltet sie bei Bedarf ein. Die Auswahl der Leuchte allein ändert nichts.","Take the selected lamp out of any running show before changing it. Other lamps continue. No automatic retry after an uncertain result.")}</p>
+        ${physical?html`<section ?hidden=${!this.visible("manual")} class="manual" aria-labelledby="manual"><h2 id="manual" tabindex="-1">${this.ui("Licht steuern","Manual lamp control")}</h2><p>${this.ui("Leuchte wählen, Farbe und Helligkeit einstellen.","Take the selected lamp out of any running show before changing it. Other lamps continue. No automatic retry after an uncertain result.")}</p>
           <label>${this.ui("Leuchte","Manual lamp")} <select aria-label=${this.ui("Leuchte","Manual lamp")} .value=${this.manualDevice} ?disabled=${this.busy} @change=${(e:Event)=>this.selectManual((e.target as HTMLSelectElement).value)}><option value="" .selected=${!this.manualDevice}>${this.ui("Leuchte auswählen","Select a lamp")}</option>${this.controlLights.map(l=>html`<option value=${l.id} .selected=${l.id===this.manualDevice}>${l.name}</option>`)}</select></label>
+          ${this.primaryWorkspace?this.renderDirectManualResolution():nothing}
           ${this.focused&&white?.white_kelvin===undefined&&white?.ct_min_kelvin!==undefined&&white?.ct_max_kelvin!==undefined?html`<div class="mode-switch"><button aria-pressed=${this.manualMode==="rgb"} ?disabled=${this.busy||!!this.pendingManual} @click=${()=>{this.cancelManualStream();this.manualMode="rgb";}}>Farbe</button><button aria-pressed=${this.manualMode==="ct"} ?disabled=${this.busy||!!this.pendingManual} @click=${()=>{this.cancelManualStream();this.manualMode="ct";}}>Weißlicht</button></div>`:nothing}
           ${manualCT?this.primaryWorkspace?html`${white?.white_kelvin!==undefined?html`<p>Festes Weißlicht · ${this.whiteTone(white.white_kelvin)}</p>`:this.renderWhiteChoice(this.manualKelvin,white?.ct_min_kelvin??1700,white?.ct_max_kelvin??6500,!this.manualEditorReady,k=>{if(!this.manualEditorReady)return;this.manualKelvin=k;this.directManual("ct");},"","Weißlichtregler",true)}
 <details class="white-expert"><summary>Erweitert · genaue Farbtemperatur</summary><label>${this.ui("Farbtemperatur (K)","Manual temperature (K)")} <input aria-label=${this.ui("Farbtemperatur (K)","Manual temperature (K)")} type="number" min=${white.ct_min_kelvin??1700} max=${white.ct_max_kelvin??6500} step="1" .value=${String(this.manualKelvin)} ?disabled=${!this.manualEditorReady||white.white_kelvin!==undefined} @input=${(e:Event)=>this.manualKelvin=(e.target as HTMLInputElement).valueAsNumber} @change=${()=>this.directManual("ct")}></label></details>`:html`<label>${this.ui("Farbtemperatur (K)","Manual temperature (K)")} <input aria-label=${this.ui("Farbtemperatur (K)","Manual temperature (K)")} type="number" min=${white.ct_min_kelvin??1700} max=${white.ct_max_kelvin??6500} step="1" .value=${String(this.manualKelvin)} ?disabled=${this.busy||!!this.pendingManual} @input=${(e:Event)=>this.manualKelvin=(e.target as HTMLInputElement).valueAsNumber} @change=${()=>this.directManual("ct")}></label>`:html`<label>${this.ui("Farbe","Manual colour")} <input aria-label=${this.ui("Leuchtenfarbe","Manual colour")} type="color" .value=${this.manualColor} ?disabled=${this.primaryWorkspace?!this.manualEditorReady:this.busy||!!this.pendingManual} @input=${(e:Event)=>{this.manualColor=(e.target as HTMLInputElement).value;this.directManual("rgb");}} @change=${()=>this.directManual("rgb")}></label>`}
@@ -2468,8 +2632,8 @@ class LightCadencePanel extends LitElement {
           ${this.manualInputReady&&!manualCT?html`<div class="manual-swatches" role="group" aria-label="Direkte Farbauswahl">${[["Rot","#ff3030"],["Orange","#ff9933"],["Gelb","#ffe040"],["Grün","#40d060"],["Blau","#4080ff"],["Violett","#a060ff"],["Weiß","#ffffff"]].map(([name,value])=>html`<button aria-label=${name} aria-pressed=${String(this.manualColor===value)} style=${"background:"+value} @click=${()=>{this.manualColor=value;this.directManual("rgb");}}></button>`)}</div>`:nothing}
           <label>${this.ui("Helligkeit (%)","Manual brightness (%)")} <input aria-label=${this.ui("Leuchtenhelligkeit (%)","Manual brightness (%)")} type=${this.focused?"range":"number"} min="1" max="100" step="1" .value=${String(this.manualBrightness)} ?disabled=${this.primaryWorkspace?!this.manualEditorReady:this.busy||!!this.pendingManual} @input=${(e:Event)=>{this.manualBrightness=(e.target as HTMLInputElement).valueAsNumber;this.directManual("brightness");}} @change=${()=>this.directManual("brightness")}></label>
           ${this.focused&&manualLamp&&locked.has(manualLamp.id)?html`<p role="alert">Diese Leuchte gehört zu einer laufenden Wiedergabe. Anwenden oder Ausschalten löst nur diese Leuchte aus der Wiedergabe; die übrigen laufen weiter.</p>`:nothing}
-          ${this.focused?html`<p>${this.manualDirectReady?(this.manualBasis?"Direkte Änderung · Farbflächen sind Vorschauen, keine optische Messung.":"Ausgangsfarbe nicht bekannt. Deine gewählte Lichtfarbe und die angezeigte Helligkeit werden verwendet."):this.manualDevice&&!this.manualSelectionMatches?"Die Gerätezuordnung oder Engine hat sich geändert. Leuchte erneut auswählen.":"Bei laufender Wiedergabe zuerst die Leuchte übernehmen. Ein geänderter Lichtzustand wird automatisch übernommen, sobald die Verbindung bereit ist."}</p><output>${this.manualBrightness}%${manualCT?" · "+(this.primaryWorkspace?this.whiteTone(this.manualKelvin):this.manualKelvin+" K"):""}</output><p role="status">${!this.online?"Keine Verbindung.":!this.manualDevice?"Zuerst eine Leuchte auswählen.":!manualLamp?.available?"HA meldet die Leuchte als nicht verfügbar.":fault||blocked.has(this.manualDevice)?"Wiederherstellung oder Wartung zuerst klären.":this.pendingStart||this.pendingManual||this.busy?"Laufende Anfrage zuerst abschließen.":!this.manualSelectionMatches?"Leuchte erneut auswählen.":this.manualDirectReady?"Direktsteuerung bereit.":"Bereit für eine ausdrückliche Änderung."}</p>`:nothing}
-          ${(this.manualStreamSending||this.flights.has(this.manualDevice)&&!!this.pendingManual)?html`<p role="status">Lichtänderung läuft. Andere freie Leuchten bleiben bedienbar.</p>`:this.pendingManual?html`<p>${this.ui("Betroffene Leuchte","Affected lamp")}: ${this.name(this.pendingManual.device_id)}</p>${this.pendingManual.instance_id!==this.snapshot?.instance_id?html`<p role="alert">${this.ui("Die Anfrage gehört zu einer früheren Engine. Prüfe die Leuchte und verwerfe die alte Anfrage bewusst; sie wird nicht erneut gesendet.","Old engine request; inspect the lamp and explicitly discard. No replay.")}</p>`:nothing}<button ?disabled=${!this.online||this.busy||!this.manualRetryReady} @click=${()=>this.manual(false)}>${this.ui("Gleiche Lichtänderung prüfen","Check same manual request")}</button>${this.focused?html`<p role="alert">Die vorherige Lichtänderung ist noch nicht bestätigt. Prüfe dieselbe Anfrage mit unveränderten Zielwerten, statt eine weitere Anfrage zu erstellen.</p><details><summary>Offene Anfrage verwerfen</summary><p>Das Verwerfen ändert das Licht nicht und macht eine möglicherweise ausgeführte Änderung nicht rückgängig.</p><label><input type="checkbox" .checked=${!!this.manualDiscard} @change=${(e:Event)=>this.manualDiscard=(e.target as HTMLInputElement).checked}> Ich habe die betroffene Leuchte geprüft.</label><button ?disabled=${this.busy||!this.online||!this.manualDiscard} @click=${()=>{if(!this.busy&&this.online&&this.manualDiscard&&this.pendingManual){this.pendingManual=undefined;this.pendingManualEntity=undefined;this.manualDiscard=false;this.manualBasis=undefined;this.manualKnownTarget=undefined;this.manualObservedPower=undefined;this.status="Offene Anfrage verworfen. Keine neue Lichtänderung angefordert.";}}}>Anfrage bewusst verwerfen</button></details>`:html`<button ?disabled=${this.busy} @click=${()=>{this.pendingManual=undefined;this.pendingManualEntity=undefined;this.status="Manual outcome may be uncertain. Inspect the device before a new action.";}}>Clear pending request</button>`}`:html`${!this.primaryWorkspace||!!manualLamp&&locked.has(manualLamp.id)?html`<button ?disabled=${!this.online||this.busy||fault||blocked.has(this.manualDevice)||!manualLamp?.available||!!this.pendingStart||!this.manualSelectionMatches} @click=${()=>this.manual(false)}>${this.ui(this.primaryWorkspace?"Leuchte aus Wiedergabe übernehmen":manualCT?"Weißlicht anwenden":"Farbe anwenden",manualCT?"Apply temperature and turn on":"Apply colour and turn on")}</button>`:nothing} <button ?disabled=${!this.online||this.busy||fault||blocked.has(this.manualDevice)||!manualLamp?.available||!!this.pendingStart||!this.manualSelectionMatches} @click=${()=>this.manual(true)}>${this.ui("Ausschalten","Turn off lamp")}</button>`}
+           ${this.focused&&!(this.primaryWorkspace&&this.pendingManual&&this.directContexts.has(this.pendingManual))?html`<p>${this.manualDirectReady?(this.manualBasis?"Direkte Änderung · Farbflächen sind Vorschauen, keine optische Messung.":"Ausgangsfarbe nicht bekannt. Deine gewählte Lichtfarbe und die angezeigte Helligkeit werden verwendet."):this.manualDevice&&!this.manualSelectionMatches?"Die Gerätezuordnung oder Engine hat sich geändert. Leuchte erneut auswählen.":"Bei laufender Wiedergabe zuerst die Leuchte übernehmen. Ein geänderter Lichtzustand wird automatisch übernommen, sobald die Verbindung bereit ist."}</p><output>${this.manualBrightness}%${manualCT?" · "+(this.primaryWorkspace?this.whiteTone(this.manualKelvin):this.manualKelvin+" K"):""}</output><p role="status">${!this.online?"Keine Verbindung.":!this.manualDevice?"Zuerst eine Leuchte auswählen.":!manualLamp?.available?"HA meldet die Leuchte als nicht verfügbar.":fault||blocked.has(this.manualDevice)?"Wiederherstellung oder Wartung zuerst klären.":this.pendingStart||this.pendingManual||this.busy?"Laufende Anfrage zuerst abschließen.":!this.manualSelectionMatches?"Leuchte erneut auswählen.":this.manualDirectReady?"Direktsteuerung bereit.":"Bereit für eine ausdrückliche Änderung."}</p>`:nothing}
+          ${(this.manualStreamSending||this.flights.has(this.manualDevice)&&!!this.pendingManual)?html`<p role="status">Lichtänderung läuft. Andere freie Leuchten bleiben bedienbar.</p>`:this.pendingManual&&this.primaryWorkspace&&this.directContexts.has(this.pendingManual)?nothing:this.pendingManual?html`<p>${this.ui("Betroffene Leuchte","Affected lamp")}: ${this.name(this.pendingManual.device_id)}</p>${this.pendingManual.instance_id!==this.snapshot?.instance_id?html`<p role="alert">${this.ui("Die Anfrage gehört zu einer früheren Engine. Prüfe die Leuchte und verwerfe die alte Anfrage bewusst; sie wird nicht erneut gesendet.","Old engine request; inspect the lamp and explicitly discard. No replay.")}</p>`:nothing}<button ?disabled=${!this.online||this.busy||!this.manualRetryReady} @click=${()=>this.manual(false)}>${this.ui("Gleiche Lichtänderung prüfen","Check same manual request")}</button>${this.focused?html`<p role="alert">Die vorherige Lichtänderung ist noch nicht bestätigt. Prüfe dieselbe Anfrage mit unveränderten Zielwerten, statt eine weitere Anfrage zu erstellen.</p><details><summary>Offene Anfrage verwerfen</summary><p>Das Verwerfen ändert das Licht nicht und macht eine möglicherweise ausgeführte Änderung nicht rückgängig.</p><label><input type="checkbox" .checked=${!!this.manualDiscard} @change=${(e:Event)=>this.manualDiscard=(e.target as HTMLInputElement).checked}> Ich habe die betroffene Leuchte geprüft.</label><button ?disabled=${this.busy||!this.online||!this.manualDiscard} @click=${()=>{if(!this.busy&&this.online&&this.manualDiscard&&this.pendingManual){this.pendingManual=undefined;this.pendingManualEntity=undefined;this.manualDiscard=false;this.manualBasis=undefined;this.manualKnownTarget=undefined;this.manualObservedPower=undefined;this.status="Offene Anfrage verworfen. Keine neue Lichtänderung angefordert.";}}}>Anfrage bewusst verwerfen</button></details>`:html`<button ?disabled=${this.busy} @click=${()=>{this.pendingManual=undefined;this.pendingManualEntity=undefined;this.status="Manual outcome may be uncertain. Inspect the device before a new action.";}}>Clear pending request</button>`}`:html`${!this.primaryWorkspace||!!manualLamp&&locked.has(manualLamp.id)?html`<button ?disabled=${!this.online||this.busy||fault||blocked.has(this.manualDevice)||!manualLamp?.available||!!this.pendingStart||!this.manualSelectionMatches} @click=${()=>this.manual(false)}>${this.ui(this.primaryWorkspace?"Leuchte aus Wiedergabe übernehmen":manualCT?"Weißlicht anwenden":"Farbe anwenden",manualCT?"Apply temperature and turn on":"Apply colour and turn on")}</button>`:nothing} <button ?disabled=${!this.online||this.busy||fault||blocked.has(this.manualDevice)||!manualLamp?.available||!!this.pendingStart||!this.manualSelectionMatches} @click=${()=>this.manual(true)}>${this.ui("Ausschalten","Turn off lamp")}</button>`}
         </section>`:nothing}
         </div>
         </div>

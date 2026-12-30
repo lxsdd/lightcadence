@@ -201,4 +201,4 @@ class TimelineEditor extends LitElement {
     button:disabled{opacity:.5}
   `;
 }
-customElements.define("lightcadence-timeline",TimelineEditor);
+if (!customElements.get("lightcadence-timeline")) customElements.define("lightcadence-timeline",TimelineEditor);

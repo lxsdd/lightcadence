@@ -106,4 +106,4 @@ class LocalAudioPlayer extends LitElement {
     <p role="status">${this.message}</p><small>Browser geöffnet lassen. Keine bestätigte Synchronisation mit Cast-Lautsprechern oder Leuchten.</small>
     </section>`;}
 }
-customElements.define("lightcadence-local-audio",LocalAudioPlayer);
+if (!customElements.get("lightcadence-local-audio")) customElements.define("lightcadence-local-audio",LocalAudioPlayer);

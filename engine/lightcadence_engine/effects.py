@@ -302,7 +302,38 @@ class Effect:
             elif compact_bands == 2:
                 weights = (1. - position, .5, position)
             rgb = tuple(a * w for a, w in zip(bands, weights))
+            accent_factor=1.;scanner_mix=0.;beat_mix=0.
+            weight=audio.visual_weight if isinstance(audio,AudioSignal) else (0. if audio is None else 1.)
+            if isinstance(self,SpectrumPaletteEffect) and self.variation_seconds:
+                if type(weight) not in (int,float) or not isfinite(weight) or not 0<=weight<=1:
+                    raise ValueError("invalid DJ visual envelope")
+                focus, accent_factor, scanner_mix, beat_mix=dj_focus(elapsed,self.variation_seconds)
+                rgb=tuple(a*(1.+(w-1.)*weight) for a,w in zip(rgb,focus))
             peak = max(rgb)
+            if isinstance(self, SpectrumPaletteEffect) and peak:
+                color = (palette_rgb(self.spectrum_palette, rgb,self.custom_colors) if self.spectrum_palette is not None
+                         else tuple(v/peak for v in rgb))
+                raw_level=peak
+                # The actual measured envelope drives gain and a bounded beat
+                # accent. Unavailable/fading PCM cannot amplify standby light.
+                pulse=audio.beat_pulse if isinstance(audio,AudioSignal) else 0.
+                if any(type(v) not in (int,float) or not isfinite(v) or not 0<=v<=1 for v in (weight,pulse)):
+                    raise ValueError("invalid DJ visual envelope")
+                scaled=min(1.,raw_level*self.response_gain)
+                floor=self.base_light*min(1.,raw_level/.08)
+                tuned=floor+(1.-floor)*scaled
+                tuned+=(1.-tuned)*self.beat_emphasis*pulse*accent_factor
+                level=raw_level+(tuned-raw_level)*weight
+                if self.motion_style=="scanner":scanner_mix=1.
+                elif self.motion_style=="beat_glow":beat_mix=1.
+                if scanner_mix:
+                    phase=(elapsed%self.motion_period)/self.motion_period
+                    center=1.-abs(2.*phase-1.)
+                    beam=max(0.,1.-abs(position-center)/self.width)
+                    level*=1.-(.82*(1.-beam))*scanner_mix*weight
+                if beat_mix:
+                    level*=1.-(.75*(1.-pulse))*beat_mix*weight
+                return LightTarget(*color, self.brightness * min(1.,max(0.,level)))
             return LightTarget(*(v / peak if peak else 0. for v in rgb),
                                self.brightness * peak)
         phase = (elapsed % self.period_seconds) / self.period_seconds
@@ -315,6 +346,96 @@ class Effect:
         else:
             level = (1 - cos(2 * pi * phase)) / 2
         return LightTarget(*self.color, self.brightness * level)
+
+
+# Fixed, bounded colour maps of bass/mids/highs. No change to measured bands,
+# their spatial weighting, intensity envelope, or legacy renderer.
+DJ_PALETTES = {
+    "neon_rave": ((.48, 0., 1.), (0., .86, 1.), (1., 0., .30)),
+    "golden_groove": ((1., .015, 0.), (1., .32, 0.), (.40, 0., 1.)),
+    "midnight_galaxy": ((.015, 0., 1.), (0., 1., .46), (1., .58, 0.)),
+}
+
+
+def palette_rgb(name, contributions, custom=None):
+    colors = custom if name=="custom" else DJ_PALETTES[name]
+    mixed = tuple(sum(weight * color[channel] for weight, color in zip(contributions, colors))
+                  for channel in range(3))
+    low, high = min(mixed), max(mixed)
+    if name=="custom":return tuple(value/high for value in mixed) if high else (0.,0.,0.)
+    # Saturated themes: keep RGB chroma vivid rather than washing toward white.
+    # On a near-neutral mixture, retain the strongest measured band colour;
+    # no brightness or pulses are synthesized by a palette.
+    if high - low <= high * .08:
+        return colors[max(range(3), key=lambda index: contributions[index])]
+    return tuple((value-low)/(high-low) for value in mixed)
+
+
+# One continuous analyzer; only the rendering emphasis rotates. Smooth
+# transition in the first fifth of each interval, capped at three seconds.
+DJ_FOCUS_STYLES=(((1.,1.,1.),1.,0.,0.),((1.,.55,.45),.85,0.,0.),((.55,1.,.65),.55,0.,0.),((.45,.65,1.),.45,0.,0.),((1.,1.,1.),.8,1.,0.),((1.,1.,1.),1.,0.,1.))
+
+
+def dj_focus(elapsed,seconds):
+    if not seconds:return DJ_FOCUS_STYLES[0]
+    phase=int(elapsed//seconds);local=elapsed%seconds
+    current=DJ_FOCUS_STYLES[phase%len(DJ_FOCUS_STYLES)]
+    if phase==0:return current
+    previous=DJ_FOCUS_STYLES[(phase-1)%len(DJ_FOCUS_STYLES)]
+    x=min(1.,local/min(3.,.2*seconds));x=x*x*(3.-2.*x)
+    return (tuple(a+(b-a)*x for a,b in zip(previous[0],current[0])),*(a+(b-a)*x for a,b in zip(previous[1:],current[1:])))
+
+
+@dataclass(frozen=True, slots=True)
+class SpectrumPaletteEffect(Effect):
+    """Explicit live-only DJ colour palette. Default Effect/schema remains unchanged."""
+    spectrum_palette: str | None = None
+    response_gain: float = 1.
+    base_light: float = 0.
+    beat_emphasis: float = 0.
+    variation_seconds: int = 0
+    motion_style: str = "spectrum"
+    motion_period: float = 4.
+    custom_colors: tuple[tuple[float,float,float],...] | None = None
+
+    def __post_init__(self):
+        Effect.__post_init__(self)
+        if (self.kind is not EffectKind.AUDIO_SPECTRUM or self.spectrum_palette is not None and
+                (type(self.spectrum_palette) is not str or self.spectrum_palette not in (*DJ_PALETTES,"custom"))):
+            raise ValueError("invalid DJ spectrum palette")
+        if any(type(v) not in (int,float) or not isfinite(v) or not lo<=v<=hi for v,lo,hi in
+               ((self.response_gain,1.,4.),(self.base_light,0.,.25),(self.beat_emphasis,0.,.65))):
+            raise ValueError("invalid DJ visual adjustment")
+        if type(self.variation_seconds) is not int or (self.variation_seconds!=0 and not 15<=self.variation_seconds<=600):
+            raise ValueError("invalid DJ variation time")
+        if type(self.motion_style) is not str or self.motion_style not in ("spectrum","scanner","beat_glow") or type(self.motion_period) not in (int,float) or not isfinite(self.motion_period) or not 1.5<=self.motion_period<=12.:
+            raise ValueError("invalid DJ motion style")
+        if self.custom_colors is not None:
+            if not isinstance(self.custom_colors,tuple) or len(self.custom_colors)!=3 or any(not isinstance(c,tuple) or len(c)!=3 for c in self.custom_colors):
+                raise ValueError("invalid DJ custom palette")
+            for color in self.custom_colors:
+                LightTarget(*color,1.)
+                if not any(color):raise ValueError("invalid black palette band")
+        if self.spectrum_palette=="custom" and self.custom_colors is None:
+            raise ValueError("custom DJ colours required")
+
+
+def decode_dj_visual(raw):
+    required={"response_gain","base_light","beat_emphasis","variation_seconds"}
+    if not isinstance(raw,dict) or not required<=raw.keys() or not raw.keys()<=required|{"motion_style","motion_period","custom_colors"}:
+        raise ValueError("invalid DJ visual fields")
+    if any(type(raw[k]) not in (int,float) or not isfinite(raw[k]) or not lo<=raw[k]<=hi for k,lo,hi in
+           (("response_gain",1.,4.),("base_light",0.,.25),("beat_emphasis",0.,.65))):
+        raise ValueError("invalid DJ visual adjustment")
+    if type(raw["variation_seconds"]) is not int or (raw["variation_seconds"]!=0 and not 15<=raw["variation_seconds"]<=600):
+        raise ValueError("invalid DJ variation time")
+    values=raw.copy()
+    if "custom_colors" in raw:
+        colors=raw["custom_colors"]
+        if not isinstance(colors,list) or len(colors)!=3 or any(not isinstance(c,list) or len(c)!=3 for c in colors):
+            raise ValueError("invalid DJ custom palette")
+        values["custom_colors"]=tuple(tuple(c) for c in colors)
+    return values
 
 
 @dataclass(frozen=True, slots=True)
@@ -581,6 +702,17 @@ def blend_linear(base, target, opacity, blend):
 
 def decode_effect(value, *, template=False):
     """Shared API/preset parser. Persisted presets never contain live source IDs."""
+    if isinstance(value, dict) and ({"spectrum_palette","dj_visual"} & value.keys()):
+        if template or value.get("kind") != "audio_spectrum":
+            raise ValueError("DJ spectrum customization is live-only")
+        name = value.get("spectrum_palette")
+        if "spectrum_palette" in value and (type(name) is not str or name not in (*DJ_PALETTES,"custom")):
+            raise ValueError("invalid DJ spectrum palette")
+        tuning=decode_dj_visual(value["dj_visual"]) if "dj_visual" in value else {}
+        common = decode_effect({k:v for k,v in value.items() if k not in ("spectrum_palette","dj_visual")})
+        return SpectrumPaletteEffect(common.kind, period_seconds=common.period_seconds,
+            brightness=common.brightness, color=common.color, width=common.width,
+            audio_source=common.audio_source, spectrum_palette=name, **tuning)
     if isinstance(value,dict) and value.get("kind") == "mixed_static":
         return decode_mixed_static(value)
     if isinstance(value,dict) and "neutral_devices" in value:
@@ -672,6 +804,8 @@ def decode_effect(value, *, template=False):
 
 
 def encode_preset(spec):
+    if isinstance(spec,SpectrumPaletteEffect):
+        raise ValueError("DJ spectrum palette is live-only")
     if isinstance(spec,GroupStaticEffect):
         raise ValueError("live group must be authored as a scene before saving")
     result = {"kind": spec.kind.value, "period_seconds": spec.period_seconds,

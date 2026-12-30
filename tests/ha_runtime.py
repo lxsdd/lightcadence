@@ -1085,6 +1085,46 @@ async def physical_path(hass, session, admin, ordinary, old_entry, registry, a, 
             assert abs(beat.render(0,0,runtime.audio.signal(sid,onset+.3)).brightness-.04)<1e-9
             closed=await command(line_ws,4,"lightcadence/browser_audio",entry_id=entry_id,payload={"op":"close","instance_id":runtime.instance_id,"source_id":sid})
             assert closed["success"] and sid not in runtime.audio.sources,closed
+        # Exact HA WebSocket and engine route, native UNIX socket, real
+        # subprocess generating silence (never ALSA or physical device I/O).
+        import sys
+        sys.path.insert(0,str(ROOT/"deployment"/"capture"))
+        from capture_broker import Broker,listen
+        client=hass.data["lightcadence"][entry_id]
+        ctrl=client.dj_capture
+        with tempfile.TemporaryDirectory() as capture_tmp:
+            socket=Path(capture_tmp)/"dj.sock"
+            ctrl.socket_path=str(socket)
+            broker=Broker(lambda:[sys.executable,"-u","-c","import sys,time\nwhile True:\n sys.stdout.buffer.write(bytes(4096));sys.stdout.buffer.flush();time.sleep(.043)"])
+            service=await listen(socket,broker)
+            try:
+                async with await auth(session,ordinary) as forbidden_capture:
+                    denied=await command(forbidden_capture,1,"lightcadence/dj_capture",entry_id=entry_id,payload={"op":"status"})
+                    assert not denied["success"] and denied["error"]["code"]=="unauthorized",denied
+                async with await auth(session,admin) as capture_ws:
+                    status=await command(capture_ws,1,"lightcadence/dj_capture",entry_id=entry_id,payload={"op":"status"})
+                    assert status["success"] and status["result"]["broker_state"]=="idle" and broker.active is None,status
+                    denied=await command(capture_ws,2,"lightcadence/dj_capture",entry_id=entry_id,payload={"op":"start","profile":"dj_usb","consent":False})
+                    assert not denied["success"],denied
+                    started=await command(capture_ws,3,"lightcadence/dj_capture",entry_id=entry_id,payload={"op":"start","profile":"dj_usb","consent":True})
+                    assert started["success"],started
+                for _ in range(120):
+                    if ctrl.phase=="running" and ctrl.frames_confirmed>=3:break
+                    await asyncio.sleep(.05)
+                assert ctrl.phase=="running" and ctrl.frames_confirmed>=3,ctrl.status()
+                async with await auth(session,admin) as refreshed_capture:
+                    status=await command(refreshed_capture,1,"lightcadence/dj_capture",entry_id=entry_id,payload={"op":"status"})
+                    assert status["success"] and status["result"]["phase"]=="running",status
+                    denied=await command(refreshed_capture,2,"lightcadence/browser_audio",entry_id=entry_id,payload=line_open)
+                    assert not denied["success"],denied
+                    stopped=await command(refreshed_capture,3,"lightcadence/dj_capture",entry_id=entry_id,payload={"op":"stop"})
+                    assert stopped["success"] and stopped["result"]["cleanup"]=="confirmed",stopped
+                assert broker.active is None and client.browser_audio is None
+            finally:
+                await ctrl.stop()
+                service.close();await service.wait_closed();await broker.shutdown()
+                ctrl.socket_path="/config/.lightcadence-capture-ipc/dj.sock"
+        print("HA_RUNTIME_DJ_CAPTURE_NATIVE=PASS")
         print("HA_RUNTIME_LINE_INPUT_BEAT=PASS")
         assert len(authority.writes)==before_audio_writes
         print("HA_RUNTIME_BROWSER_PCM_SOURCE_OWNERSHIP=PASS")

@@ -85,6 +85,8 @@ class EngineClient:
         self._token = token
         self.browser_audio = None
         self.browser_audio_busy = False
+        self.audio_meter_busy = False
+        self.audio_meter_cache = None
 
     async def _request(self, method, path, payload=None):
         # A native manual operation may need three sequential two-second
@@ -163,6 +165,37 @@ class EngineClient:
                 return result
         except (ClientError, asyncio.TimeoutError, ValueError):
             raise EngineError("audio_unavailable") from None
+
+    async def audio_meter(self):
+        """Bounded lightweight read, independent of capture admission/control.
+        Reuse at most 90ms of same-workspace telemetry across admin panels;
+        no queued calls, and no retry of an unread or refused observation.
+        """
+        if self.simulation or not self.workspace_ready:
+            raise EngineError("audio_unavailable")
+        now=monotonic()
+        if self.audio_meter_cache is not None and 0<=now-self.audio_meter_cache[0]<.09:
+            return self.audio_meter_cache[1]
+        if self.audio_meter_busy:
+            raise EngineError("audio_meter_busy")
+        self.audio_meter_busy=True
+        try:
+            headers={"Authorization":"Bearer "+self._token}
+            async with self.session.request("GET",self.base+"/audio/meter",headers=headers,
+                    allow_redirects=False,timeout=ClientTimeout(total=1)) as response:
+                if response.status!=200:raise EngineError("audio_unavailable")
+                result=await response.json()
+                if (not isinstance(result,dict) or result.get("schema_version")!=1
+                        or not isinstance(result.get("instance_id"),str)
+                        or not isinstance(result.get("audio_sources"),list)):
+                    raise EngineError("audio_unavailable")
+            # Do not let a slow response masquerade as a newly measured sample.
+            self.audio_meter_cache=(now,result)
+            return result
+        except (ClientError,asyncio.TimeoutError,ValueError):
+            raise EngineError("audio_unavailable") from None
+        finally:
+            self.audio_meter_busy=False
 
     async def browser_audio_command(self, owner, body):
         """One explicit connection-owned stream. No token, filename or raw PCM retained."""

@@ -543,4 +543,4 @@ export class LightCadenceSceneDrafts extends LitElement{
     </details>`;
   }
 }
-customElements.define("lightcadence-scene-drafts",LightCadenceSceneDrafts);
+if (!customElements.get("lightcadence-scene-drafts")) customElements.define("lightcadence-scene-drafts",LightCadenceSceneDrafts);

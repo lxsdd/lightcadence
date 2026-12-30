@@ -133,6 +133,26 @@ def validate_floor_identity_review(hass,payload):
     return {k:v for k,v in payload.items() if k!="identity_review"}
 
 
+def validate_dj_member_bindings(hass,payload):
+    """Only new members require the exact visible registry + availability fence.
+
+    Existing member removal must remain available after registry changes.
+    HA device identifiers do not cross the physical engine boundary.
+    """
+    if payload.get("op")!="dj_members" or payload.get("action")!="add":
+        return payload
+    bindings=payload.get("expected_bindings")
+    devices=payload.get("devices")
+    visible=visible_light_bindings(hass)
+    if (not isinstance(devices,list) or not devices or not all(isinstance(d,str) for d in devices)
+            or len(set(devices))!=len(devices) or not isinstance(bindings,dict)
+            or set(bindings)!=set(devices) or any(visible.get(d)!=bindings[d]
+                or not isinstance(bindings[d],str) or (state:=hass.states.get(bindings[d])) is None
+                or state.state in ("unavailable","unknown") for d in devices)):
+        raise ValueError("DJ lamp selection changed")
+    return {k:v for k,v in payload.items() if k!="expected_bindings"}
+
+
 def validate_preview_selection(hass, payload):
     """Only new starts require a current catalog selection.
 

@@ -192,3 +192,5 @@ jobs:
           test "$(docker network inspect --format '{{.Internal}}' "$network")" = true
           docker run --rm --network "$network" --cap-drop ALL --entrypoint python -e PYTHONPATH=/src -e LIGHTCADENCE_TEST_HA_TARGET=2026.12.4 -v "$PWD:/src:ro" "$image" /src/tests/ha_runtime.py
           docker run --rm --network none --cap-drop ALL --entrypoint python -e PYTHONPATH=/src:/src/tests -v "$PWD:/src:ro" "$image" -B -m unittest -v ha_line_input_adapter
+          docker run --rm --network none --cap-drop ALL --entrypoint python -e LC_NATIVE_UNIX=1 -v "$PWD:/src:ro" "$image" -B /src/deployment/capture/test_capture_control.py
+          python3 -B deployment/capture/test_capture_ipc.py "$image"

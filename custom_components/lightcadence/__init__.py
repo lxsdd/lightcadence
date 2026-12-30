@@ -4,10 +4,11 @@ import probatio as vol
 from aiohttp import ClientError
 
 from homeassistant.components import websocket_api
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .catalog import light_catalog, validate_preview_selection, validate_floor_identity_review, prepare_dimmer_batch, physical_catalog, visible_light_bindings
+from .catalog import light_catalog, validate_preview_selection, validate_floor_identity_review, prepare_dimmer_batch, physical_catalog, visible_light_bindings, validate_dj_member_bindings
 from .client import EngineClient, EngineError, active_clients
 from .const import DOMAIN, CONF_PORT, CONF_TOKEN, CONF_PHYSICAL, CONF_SIMULATION, CONF_HA_CHANNEL_TOKEN
 from .panel import register_panel
@@ -20,6 +21,14 @@ async def async_setup(hass, config):
         return False
     websocket_api.async_register_command(hass, ws_state)
     websocket_api.async_register_command(hass, ws_browser_audio)
+    websocket_api.async_register_command(hass, ws_dj_capture)
+    async def stop_capture(event):
+        for client in tuple(active_clients(hass).values()):
+            controller=getattr(client,"dj_capture",None)
+            if controller is not None:
+                await controller.unload()
+    hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP,stop_capture)
+    websocket_api.async_register_command(hass, ws_audio_meter)
     websocket_api.async_register_command(hass, ws_quota_maintenance)
     websocket_api.async_register_command(hass, ws_preview)
     websocket_api.async_register_command(hass, ws_catalog)
@@ -57,6 +66,11 @@ async def async_setup_entry(hass, entry):
             client.quota_monitor.start()
             await hass.config_entries.async_forward_entry_setups(entry, ["switch"])
             await start_entry_ha_channel(hass,entry,client,state)
+        if client.physical and not client.simulation:
+            from .capture_controller import CaptureController
+            # Fixed local-only path in the *existing* HA configuration bind,
+            # no new Docker permissions or browser-controlled path.
+            client.dj_capture=CaptureController(client,"/config/.lightcadence-capture-ipc/dj.sock")
         client.workspace_ready = True
         return True
     finally:
@@ -109,6 +123,9 @@ async def async_unload_entry(hass, entry):
     client = clients.get(entry.entry_id)
     was_ready = client.workspace_ready if client is not None else False
     if client is not None:
+        controller=getattr(client,"dj_capture",None)
+        if controller is not None:
+            await controller.unload()
         client.workspace_ready = False
     unloaded = False
     try:
@@ -119,6 +136,8 @@ async def async_unload_entry(hass, entry):
     finally:
         if not unloaded and client is not None:
             client.workspace_ready = was_ready
+            if controller is not None:
+                controller.restore_admission_after_failed_unload()
     if client is not None and clients.get(entry.entry_id) is client:
         clients.pop(entry.entry_id)
     if client is not None and getattr(client, "quota_monitor", None) is not None:
@@ -147,6 +166,7 @@ async def _bridge(hass, connection, msg, mutate=False, physical=False, simulatio
                 payload=validate_floor_identity_review(hass,payload)
                 validate_preview_selection(hass, payload)
             if physical:
+                payload=validate_dj_member_bindings(hass,payload)
                 manual = payload.get("op") in ("manual_set", "manual_off", "manual_on", "manual_brightness")
                 if manual or payload.get("op") in ("recover", "maintenance_hold"):
                     entity = visible_light_bindings(hass).get(payload.get("device_id"))
@@ -193,6 +213,40 @@ async def ws_browser_audio(hass, connection, msg):
         connection.send_error(msg["id"], "audio_unavailable", "Local audio source unavailable")
     else:
         connection.send_result(msg["id"], result)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({"type":"lightcadence/dj_capture",vol.Required("entry_id"):str,
+                                  vol.Required("payload"):dict})
+@websocket_api.async_response
+async def ws_dj_capture(hass, connection, msg):
+    client=active_clients(hass).get(msg["entry_id"])
+    controller=getattr(client,"dj_capture",None)
+    if controller is None or client.simulation or not client.physical:
+        connection.send_error(msg["id"],"audio_unavailable","DJ capture unavailable")
+        return
+    try:
+        result=await controller.request(msg["payload"])
+    except (ValueError,EngineError):
+        connection.send_error(msg["id"],"audio_unavailable","DJ capture request refused")
+    else:
+        connection.send_result(msg["id"],result)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({"type":"lightcadence/audio_meter",vol.Required("entry_id"):str})
+@websocket_api.async_response
+async def ws_audio_meter(hass,connection,msg):
+    client=active_clients(hass).get(msg["entry_id"])
+    if client is None or client.simulation:
+        connection.send_error(msg["id"],"audio_unavailable","Primary audio workspace unavailable")
+        return
+    try:
+        result=await client.audio_meter()
+    except EngineError as exc:
+        connection.send_error(msg["id"],exc.code,"Audio meter unavailable")
+    else:
+        connection.send_result(msg["id"],result)
 
 
 @websocket_api.require_admin

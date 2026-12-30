@@ -262,6 +262,7 @@ class SimulationRuntime(PhysicalRuntime):
 
     def state(self):
         state=super().state()
+        state["audio_meter"]=False
         lights=lights_for(self,self.reference)
         state.update(output_mode="simulation", physical_output_enabled=False,
                      simulation_only=True, private_reference=True,

@@ -7,6 +7,7 @@ This is a cooperative in-process fence, not a lock on other LAN clients.
 """
 import asyncio
 from collections import deque
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field, fields
 from math import ceil, isfinite
 from time import monotonic
@@ -335,6 +336,49 @@ class OutputCoordinator:
                 return result
         finally:
             self._handover.discard(device)
+
+    async def dj_detach(self, session_id, revision, source, devices):
+        # Restore each selected member before releasing its lease/journal.
+        # Establish all fences before awaiting any per-device worker lock.
+        current = self.manager.dj_members(session_id, revision, source)
+        selected = tuple(devices)
+        if (not selected or len(set(selected)) != len(selected)
+                or not set(selected) < set(current.devices)
+                or any(d not in self.devices or d in self._handover for d in selected)):
+            raise ValueError("select owned DJ members; use normal Stop for the last lamp")
+        self._handover.update(selected)
+        try:
+            async with AsyncExitStack() as stack:
+                for d in sorted(selected):
+                    await stack.enter_async_context(self._locks[d])
+                current = self.manager.dj_members(session_id, revision, source)
+                for d in selected:
+                    intent = self.manager.dj_restore_intent(session_id,current.revision,source,d)
+                    self.manager.discard_latest(d)
+                    # Fence even if transport.close succeeds but the readback or
+                    # restore write fails. A full Stop remains available.
+                    self._terminal_owners[d]=session_id
+                    try:
+                        confirmed = await self.devices[d].adapter.apply_stop(intent)
+                    except Exception:
+                        confirmed = False
+                    if confirmed is not True:
+                        self.status[d]=OutputStatus(session_id,intent.generation,"stop_unconfirmed")
+                        raise OSError("DJ member restore unconfirmed; original lease retained")
+                    current=self.manager.snapshot(session_id)
+                    # Concurrent whole-show Stop owns restoration now; it
+                    # waits on these same locks and verifies native readback.
+                    if current.phase is not Phase.RUNNING:
+                        raise StaleRevision("show stopping; refresh actual members")
+                    self.manager.dj_members(session_id,current.revision,source)
+                    if not self._release_device(d,session_id,current.generation):
+                        raise OSError("DJ detach cleanup failure; refresh actual members")
+                    current=self.manager.detach(session_id,current.revision,d)
+                    self.status.pop(d,None)
+                    self._next_due.pop(d,None)
+                return current
+        finally:
+            self._handover.difference_update(selected)
 
     async def stop(self, session_id: str, revision: int) -> SessionSnapshot:
         """Fence render frames immediately; serialize stop writes per device.

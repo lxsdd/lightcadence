@@ -23,12 +23,13 @@ class AudioSignal:
     the existing three-band renderer contract. No predicted beat clock."""
     bands: tuple[float, float, float]
     beat_pulse: float = 0.
+    visual_weight: float = 1.  # fades to zero as real PCM goes stale
 
     def __iter__(self):
         return iter(self.bands)
 
     def without_beat(self):
-        return AudioSignal(self.bands)
+        return AudioSignal(self.bands, visual_weight=self.visual_weight)
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +48,8 @@ class Analyzer:
         self.previous_bands = None
         self.dj_flux = tuple(deque(maxlen=32) for _ in range(3))
         self.last_dj_bass_onset = None
+        self.last_dj_candidate = None
+        self.dj_candidate_intervals = deque(maxlen=4)
         self.np = np
         self.window = np.hanning(FRAME_SAMPLES)
         frequencies = np.fft.rfftfreq(FRAME_SAMPLES, 1 / SAMPLE_RATE)
@@ -91,20 +94,33 @@ class Analyzer:
             if strong[0] and rms > .008:self.last_dj_bass_onset = at
             recent_bass = self.last_dj_bass_onset is not None and at-self.last_dj_bass_onset < 1.35
             onset = strong[0] or (not recent_bass and (strong[1] or strong[2]))
-            beat = bool(previous is not None and rms > .008 and onset and
-                        (self.last_beat is None or at - self.last_beat >= .25))
+            # A short refractory interval is permitted only after at least
+            # three actual coherent fast onsets. A lone short tail never
+            # relaxes the guard in a slower track. No predicted beat.
+            observed = bool(previous is not None and rms > .008 and onset)
+            if observed and (self.last_dj_candidate is None or at-self.last_dj_candidate >= .12):
+                if self.last_dj_candidate is not None:
+                    dt = at-self.last_dj_candidate
+                    if .16 <= dt <= .29:self.dj_candidate_intervals.append(dt)
+                    else:self.dj_candidate_intervals.clear()
+                self.last_dj_candidate = at
+            coherent_fast = (len(self.dj_candidate_intervals)>=3 and
+                self.last_dj_candidate is not None and at-self.last_dj_candidate<=.29 and
+                max(self.dj_candidate_intervals)-min(self.dj_candidate_intervals)<=FRAME_SAMPLES/SAMPLE_RATE+1e-8)
+            min_interval = .16 if coherent_fast else .25
+            beat = bool(observed and (self.last_beat is None or at-self.last_beat>=min_interval))
             for history, rise in zip(self.dj_flux, rises):
                 history.append(rise)
             self.previous_bands = bands
         if beat:
             if self.last_beat is not None:
                 interval = at - self.last_beat
-                if .25 <= interval <= 2:
+                if (.16 if self.dj else .25) <= interval <= (2.1 if self.dj else 2.):
                     self.intervals.append(interval)
                 else:
                     self.intervals.clear()
             self.last_beat = at
-        if self.last_beat is not None and at - self.last_beat > 2.:
+        if self.last_beat is not None and at - self.last_beat > (2.1 if self.dj else 2.):
             self.intervals.clear()
             self.last_beat = None
         self.previous = bands[0]
@@ -112,7 +128,7 @@ class Analyzer:
         bpm = None
         if len(self.intervals) >= 3:
             typical = median(self.intervals)
-            if all(abs(i - typical) <= .15 * typical for i in self.intervals):
+            if all(abs(i - typical) <= (max(.15 * typical, FRAME_SAMPLES/SAMPLE_RATE+1e-8) if self.dj else .15 * typical) for i in self.intervals):
                 # Median is the stability gate, not a quantised beat clock.
                 # Summing consecutive intervals cancels intermediate rounding errors.
                 bpm = round(60 * len(self.intervals) / sum(self.intervals), 1)
@@ -262,7 +278,13 @@ class AudioHub:
                     0 <= age < BEAT_DECAY_SECONDS and 0 <= freshness <= FRESH_SECONDS):
                 x = 1 - age / BEAT_DECAY_SECONDS
                 pulse = x*x*(3-2*x)  # smooth bounded decay; no new onset.
-        return AudioSignal(bands, pulse)
+        weight=0.
+        if s is not None and s.features is not None and s.arrival is not None:
+            timestamp=s.read_time if s.read_time is not None else s.arrival
+            age=at-timestamp
+            if isfinite(age) and age>=0:
+                weight=1.-max(0.,min(1.,(age-FRESH_SECONDS)/FADE_SECONDS))
+        return AudioSignal(bands, pulse, weight)
 
     def snapshot(self):
         now = self.clock()

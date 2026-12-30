@@ -297,6 +297,55 @@ class SessionManager:
         self._requests[request_id] = (fingerprint, session.id)
         return session.snapshot()
 
+    @staticmethod
+    def dj_editable(snapshot):
+        # Only direct, non-persisted DJ shows have a mutable participant list.
+        return (snapshot.phase is Phase.RUNNING and snapshot.zone_id == "Musik · Direktauswahl"
+                and snapshot.stop_policy is StopPolicy.RESTORE
+                and snapshot.effect.kind in (EffectKind.AUDIO_BEAT, EffectKind.AUDIO_SPECTRUM)
+                and isinstance(snapshot.effect.audio_source, str) and bool(snapshot.effect.audio_source))
+
+    def dj_members(self, session_id, revision, source):
+        session = self._revision(session_id, revision)
+        if (not self.dj_editable(session.snapshot()) or session.comparison is not None
+                or session.effect.audio_source != source):
+            raise SessionError("not an editable direct DJ session")
+        return session.snapshot()
+
+    def dj_restore_intent(self, session_id, revision, source, device):
+        current = self.dj_members(session_id, revision, source)
+        session = self._get(session_id)
+        if self._owners.get(device) != session_id or device not in session.originals:
+            raise SessionError("not a current DJ member")
+        return StopIntent(session_id, current.generation, device, session.originals[device])
+
+    def dj_attach(self, session_id, revision, source, originals):
+        current = self.dj_members(session_id, revision, source)
+        session = self._get(session_id)
+        originals = dict(originals)
+        if not originals or any(not isinstance(state, DeviceState) for state in originals.values()):
+            raise SessionError("select exact new snapshots")
+        for d in originals:
+            self._identity(d)
+        conflicts = {d:self._owners[d] for d in originals if d in self._owners}
+        if conflicts:
+            raise Conflict(conflicts)
+        session.effect.validate_targets((*current.devices, *originals))
+        if self.audio_start_check is not None:
+            self.audio_start_check(session.effect)
+        # Keep previous positions, timing, mixer and generation byte-for-byte.
+        # New lamps use the existing spectrum positions cyclically; the next
+        # normal render publishes their first frame on this same session clock.
+        coordinates = {d:((len(current.devices)+i)%3)/2
+                       for i,d in enumerate(originals)}
+        session.positions.update(coordinates)
+        session.originals.update(originals)
+        session.detached.difference_update(originals)
+        self._owners.update((d,session_id) for d in originals)
+        self._mailbox_drops.update((d,0) for d in originals)
+        session.revision += 1
+        return session.snapshot()
+
     def detach(self, session_id: str, revision: int, device_id: str) -> SessionSnapshot:
         session = self._revision(session_id, revision)
         if self._owners.get(device_id) != session.id:
@@ -418,6 +467,38 @@ class SessionManager:
         for device in session.positions:
             self.discard_latest(device)
             session.latest.pop(device,None)
+        return session.snapshot()
+
+    def dj_beat_color(self, session_id, revision, color, validate):
+        """Change a live beat accent colour without lease or timing mutation."""
+        session=self._revision(session_id,revision)
+        if (session.phase is not Phase.RUNNING or session.comparison is not None or
+                session.effect.kind is not EffectKind.AUDIO_BEAT):
+            raise SessionError("session is not a running beat accent")
+        if (not isinstance(color,list) or len(color)!=3 or any(type(v) not in (int,float) or
+                not isfinite(v) or not 0<=v<=1 for v in color) or not any(color)):
+            raise SessionError("invalid positive beat accent color")
+        effect=replace(session.effect,color=tuple(color))
+        validate(effect,tuple(session.positions))
+        if effect==session.effect:return session.snapshot()
+        session.effect=effect;session.revision+=1;session.generation+=1
+        for device in session.positions:self.discard_latest(device);session.latest.pop(device,None)
+        return session.snapshot()
+
+    def dj_spectrum_control(self, session_id, revision, palette, tuning, validate):
+        """Change only a running, explicitly customized DJ spectrum. Same lease."""
+        from .effects import SpectrumPaletteEffect, decode_dj_visual
+        session=self._revision(session_id,revision)
+        if (session.phase is not Phase.RUNNING or session.comparison is not None or
+                not isinstance(session.effect,SpectrumPaletteEffect)):
+            raise SessionError("session is not a running customizable DJ spectrum")
+        effect=replace(session.effect,spectrum_palette=palette,**decode_dj_visual(tuning))
+        validate(effect,tuple(session.positions))
+        if effect==session.effect:return session.snapshot()
+        session.effect=effect
+        session.revision+=1;session.generation+=1
+        for device in session.positions:
+            self.discard_latest(device);session.latest.pop(device,None)
         return session.snapshot()
 
     def mix_state(self, session_id):

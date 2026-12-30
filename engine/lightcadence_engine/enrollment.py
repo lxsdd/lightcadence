@@ -301,6 +301,7 @@ class PhysicalSessions:
         self._reserved = set()
         self._pending = set()
         self._requests = {}
+        self._dj_requests = {}
         # Test-only effective output profiles, never persistent device bindings.
         self._trial_previous = {}
         self.trial_rates = {}
@@ -311,6 +312,7 @@ class PhysicalSessions:
         self.output.maintenance_observer = self._record_trial_maintenance
         self.white_preflight = None
         self.effect_preflight = None
+        self.dj_members_preflight = None
         self.state_allowed = None
 
     def ha_lease(self,device):
@@ -624,6 +626,97 @@ class PhysicalSessions:
         finally:
             self._reserved.difference_update(selected)
             self._pending.discard(request_id)
+
+    def dj_editable(self, snapshot):
+        return (self.journal is not None and not self.journal.fault
+                and snapshot.id not in self.trial_rates and self.manager.dj_editable(snapshot))
+
+    async def dj_edit(self, request_id, session_id, revision, source, devices, action):
+        if (not isinstance(devices,list) or not devices
+                or any(not isinstance(d,str) or d not in self._adapters for d in devices)
+                or len(set(devices))!=len(devices) or action not in ("add","remove")):
+            raise SessionError("select unique enrolled DJ members")
+        selected=tuple(devices)
+        fingerprint=(session_id,revision,source,selected,action)
+        previous=self._dj_requests.get(request_id)
+        if previous is not None:
+            if previous[0]!=fingerprint or previous[1]!="complete":
+                raise SessionError("DJ edit request conflict or unsettled; refresh members")
+            return self.manager.snapshot(session_id)
+        current=self.manager.dj_members(session_id,revision,source)
+        if not self.dj_editable(current):
+            raise SessionError("DJ membership edit requires healthy durable recovery")
+        self.journal.require_healthy()
+        if any(isinstance(self._adapters[d],HAReportedDimmerAdapter)
+                or self._adapters[d].profile.white_kelvin is not None for d in selected):
+            raise SessionError("select enrolled color lamps only")
+        if action=="remove":
+            self._dj_requests[request_id]=(fingerprint,"pending")
+            try:
+                session=await self.output.dj_detach(session_id,revision,source,selected)
+            except BaseException:
+                self._dj_requests[request_id]=(fingerprint,"failed")
+                raise
+            self._dj_requests[request_id]=(fingerprint,"complete")
+            return session
+        # Admission only for selected new, currently free lamps. Existing
+        # session members keep rendering and retain their original snapshots.
+        conflicts={d:self.manager.owner(d) or "admission_pending" for d in selected
+                   if self.manager.owner(d) is not None or d in self._reserved}
+        if conflicts:
+            raise Conflict(conflicts)
+        self._check_recovery(selected)
+        if any(self._adapters[d].terminal_failure() for d in current.devices):
+            raise SessionError("existing output uncertain; explicit stop first")
+        if self.manager.audio_start_check is not None:
+            self.manager.audio_start_check(current.effect)
+        if self.effect_preflight is not None:
+            self.effect_preflight(current.effect,(*current.devices,*selected))
+        for d in selected:
+            adapter=self._adapters[d]
+            check=getattr(adapter.state_port,"check_capacity",None)
+            if callable(check):
+                try:check(adapter.profile,"start")
+                except OSError as exc:
+                    exc.admission_details=AdmissionFailureDetails("capacity",[(d,exc)])
+                    raise
+        self._reserved.update(selected)
+        self._dj_requests[request_id]=(fingerprint,"pending")
+        attempted=[];recorded=False
+        try:
+            captured=await self._settle([self._adapters[d].observe() for d in selected],selected,"state_read")
+            originals=dict(zip(selected,captured,strict=True))
+            self.manager.dj_members(session_id,revision,source)
+            if self.manager.audio_start_check is not None:
+                self.manager.audio_start_check(current.effect)
+            self.journal.add(originals,StopPolicy.RESTORE)
+            recorded=True
+            attempted=[self._adapters[d] for d in selected]
+            await self._settle([self._adapters[d].acquire(originals[d]) for d in selected],selected,"transport_acquire")
+            self.manager.dj_members(session_id,revision,source)
+            if not self.dj_editable(current) or any(self._adapters[d].terminal_failure()
+                                          for d in (*current.devices,*selected)):
+                raise SessionError("DJ transport or recovery unavailable at publication")
+            # Calibration/related selection might have changed while awaiting.
+            if self.dj_members_preflight is not None:
+                self.dj_members_preflight((*current.devices,*selected))
+            if self.effect_preflight is not None:
+                self.effect_preflight(current.effect,(*current.devices,*selected))
+            session=self.manager.dj_attach(session_id,revision,source,originals)
+            self._dj_requests[request_id]=(fingerprint,"complete")
+            return session
+        except BaseException:
+            self._dj_requests[request_id]=(fingerprint,"failed")
+            cleanup_ok=True
+            for adapter in attempted:
+                try:adapter.release()
+                except Exception:cleanup_ok=False
+            if recorded:
+                if cleanup_ok:self.journal.remove(selected)
+                else:self.journal.recovery.update(selected)
+            raise
+        finally:
+            self._reserved.difference_update(selected)
 
     @staticmethod
     async def _settle(operations, devices, phase):

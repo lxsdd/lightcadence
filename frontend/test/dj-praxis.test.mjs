@@ -22,7 +22,7 @@ async function open(viewport){
   const lamps=[{id:'a',entity_id:'light.a',name:'Couchtisch Fixture',available:true,area_id:'wohn',area_name:'Wohnzimmer',transport:{kind:'yeelight_tcp',interval_seconds:.1,ct_min_kelvin:1700,ct_max_kelvin:6500},observation:{source:'ha_cache',status:'cached_kelvin',power:true,kelvin:2700,brightness:163}}];
   const state={schema_version:1,instance_id:'fixture',output_mode:'physical_candidate',physical_output_enabled:true,hardware_qualified:false,enrolled_devices:['a'],sessions:[],targets:{},library:{revision:1,zones:[{id:'wohn',name:'Wohnzimmer',revision:1,devices:['a']}],scenes:[],persistent:true,fault:false},audio_sources:[{id:'line',name:'Line-In (DJ-Audio)',kind:'ha_line_input',status:'live',rms:.12,bpm:128,bands:[.6,.3,.2],beat_count:18}]};
   const f=window.praxis={calls:[],writes:0,state,readError:false};
-  el.hass={callWS:async msg=>{
+  el.hass={callWS:async msg=>{if(msg.type==='lightcadence/dj_capture')return {phase:'idle',broker_state:'unavailable',cleanup:'confirmed'};
    if(msg.type==='lightcadence/catalog')return {schema_version:1,entries:['primary'],physical_output_enabled:true,lights:lamps};
    const p=msg.payload;if(!p)return structuredClone(state);
    f.calls.push(structuredClone(p));

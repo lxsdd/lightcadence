@@ -266,6 +266,7 @@ class PreviewRuntime:
             "sessions": [self.session_state(s) for s in self.manager.snapshots()],
             "targets": self.targets,
             "audio_sources": self.audio.snapshot(),
+            "audio_meter": True,
             "library": self.library.snapshot(),
         }
 
@@ -498,6 +499,16 @@ class PreviewRuntime:
                 self.scene_launches.finish(body, session, origin)
             self.tick()
             return self.state()
+        if isinstance(body, dict) and body.get("op") == "dj_beat_color":
+            fields(body,("op","session_id","revision","color"))
+            self.manager.dj_beat_color(identity(body["session_id"]),body["revision"],body["color"],
+                lambda effect,devices: effect.validate_targets(devices))
+            self.tick();return self.state()
+        if isinstance(body, dict) and body.get("op") == "dj_spectrum_control":
+            fields(body,("op","session_id","revision","palette","tuning"))
+            self.manager.dj_spectrum_control(identity(body["session_id"]),body["revision"],
+                body["palette"],body["tuning"],lambda effect,devices: effect.validate_targets(devices))
+            self.tick();return self.state()
         if isinstance(body, dict) and body.get("op") == "mix_control":
             fields(body, ("op", "session_id", "revision", "action", "value"), ("index",))
             if (body["action"] != "master") != ("index" in body):
@@ -598,6 +609,7 @@ class PhysicalRuntime(PreviewRuntime):
         self.targets = {}
         self.physical.white_preflight = self.validate_white_goals
         self.physical.effect_preflight = self.require_effect_compatibility
+        self.physical.dj_members_preflight = self.validate_primary_devices
         self._closing = False
         self._manual = {}
         # Bounded by the enrolled device set; the existing request-ID ledger
@@ -707,6 +719,9 @@ class PhysicalRuntime(PreviewRuntime):
                           if self.manager.owner(device) == status.session_id
                           and self.manager.snapshot(status.session_id).generation == status.generation
                       })
+        for row in result["sessions"]:
+            row["dj_members_editable"]=(row["id"] not in self.scene_launches.origins and
+                self.physical.dj_editable(self.manager.snapshot(row["id"])))
         # Last manual receipt per device, available in the existing read-only
         # snapshot. This is historical native readback, not a new device probe.
         result["manual_receipts"] = {}
@@ -1270,6 +1285,14 @@ class PhysicalRuntime(PreviewRuntime):
                 self.scene_launches.finish(body, session, origin)
             self.tick()
             return self.state()
+        if isinstance(body,dict) and body.get("op")=="dj_members":
+            fields(body,("op","request_id","session_id","revision","audio_source","devices","action"))
+            if body["session_id"] in self.scene_launches.origins:raise ValueError("saved scene membership is fixed")
+            if body["action"]=="add":self.validate_primary_devices(body["devices"])
+            await self.physical.dj_edit(identity(body["request_id"]),identity(body["session_id"]),body["revision"],
+                                        identity(body["audio_source"]),body["devices"],body["action"])
+            self.tick()
+            return self.state()
         if isinstance(body,dict) and body.get("op")=="live_static":
             fields(body,("op","session_id","revision","color","brightness"),("kelvin",))
             sid=identity(body["session_id"])
@@ -1295,6 +1318,31 @@ class PhysicalRuntime(PreviewRuntime):
                                      validate,kelvin=kelvin)
             self.tick()
             return self.state()
+        if isinstance(body, dict) and body.get("op") == "dj_beat_color":
+            fields(body,("op","session_id","revision","color"))
+            sid=identity(body["session_id"])
+            if sid in self.physical.trial_rates or sid in self._ending:
+                raise ValueError("fixed trial or ending session")
+            session=self.manager.snapshot(sid);self.validate_primary_devices(session.devices)
+            if any(self.physical._adapters[d].terminal_failure() for d in session.devices):
+                raise ValueError("uncertain output; stop and restore first")
+            def validate(effect,devices):
+                effect.validate_targets(devices);self.require_effect_compatibility(effect,devices)
+            self.manager.dj_beat_color(sid,body["revision"],body["color"],validate)
+            self.tick();return self.state()
+        if isinstance(body, dict) and body.get("op") == "dj_spectrum_control":
+            fields(body,("op","session_id","revision","palette","tuning"))
+            sid=identity(body["session_id"])
+            if sid in self.physical.trial_rates or sid in self._ending:
+                raise ValueError("fixed trial or ending session")
+            session=self.manager.snapshot(sid)
+            self.validate_primary_devices(session.devices)
+            if any(self.physical._adapters[d].terminal_failure() for d in session.devices):
+                raise ValueError("uncertain output; stop and restore first")
+            def validate(effect,devices):
+                effect.validate_targets(devices);self.require_effect_compatibility(effect,devices)
+            self.manager.dj_spectrum_control(sid,body["revision"],body["palette"],body["tuning"],validate)
+            self.tick();return self.state()
         if isinstance(body, dict) and body.get("op") == "mix_control":
             fields(body, ("op", "session_id", "revision", "action", "value"), ("index",))
             if (body["action"] != "master") != ("index" in body):
